@@ -65,31 +65,21 @@ the `numbers its own header names` column points at them.
 | patch | what it does | applies onto the base | numbers its own header names | evidence |
 |---|---|---|---|---|
 | **0053-turnip-gmem-tile-replay-cost** | Charge GMEM for replaying every draw once per tile (tile_replay autotune flag) | yes | — | `results/rp-mode-patch-check-k2m.log` `results/rp-mode-tile-replay.log` `scripts/rp-mode-map-fit.py` |
+| **0056-turnip-tile-replay-charge-default** | mode: turn the tile-replay charge on by default | after `0053` | — | `results/rp-many-hash.log` `results/rp-mode-map.log` |
 | **0057-turnip-gmem-rmw-coalesce-cost** | mode: credit GMEM only for the destination reads it keeps off memory | after `0056` | — | `results/rp-mode-feature.log` `scripts/rp-mode-flag-ab-report.py` `scripts/rp-mode-rmw-rule.py` |
+| **0058-turnip-gmem-rmw-coalesce-default** | mode: turn the RMW credit on by default | after `0056` | — | `results/rp-mode-rmw-rule.log` `scripts/rp-mode-rmw-rule.py` |
 | **0059-turnip-small-rp-bandwidth-decide** | mode: let the bandwidth estimator decide a render pass of fewer than five draws | after `0058` | — | `results/rp-mode-small-rp.log` `scripts/rp-mode-flag-ab-report.py` `scripts/rp-mode-rmw-rule.py` |
+| **0060-turnip-small-rp-decide-default** | mode: decide render passes of fewer than five draws by default | after `0058` | — | `results/rp-mode-rmw-rule.log` `results/rp-mode-small-rp.log` `scripts/rp-cs-smallrp-census.sh` `scripts/rp-mode-rmw-rule.py` |
 | **0061-turnip-tile-end-wfi-default-off** | tile: stop draining the 3D pipe before every RM6_BIN_RENDER_END | yes | — | `results/rp-preempt.log` `results/rp-tile-end-0061.log` `results/rp-tile-end-wfi.log` `scripts/tile-resolve-gate.sh` |
 
-### Release set - Command buffer prologue and device init
-
-| patch | what it does | applies onto the base | numbers its own header names | evidence |
-|---|---|---|---|---|
-| **0015-turnip-init-hw-clear-ccu-invalidates** | 0015: clear A7XX CCU invalidates already performed by tu_init_hw() from pending. | yes | `0004`, `0014` | `patches/0015-turnip-init-hw-clear-ccu-invalidates.patch` |
-
-### Release set - Command buffer state
-
-| patch | what it does | applies onto the base | numbers its own header names | evidence |
-|---|---|---|---|---|
-| **0023-turnip-narrow-secondary-dirty** | 0023: narrow the dirty-state reset after vkCmdExecuteCommands(). | yes | `0019`, `0022` | `tests/a740-secondary-dirty-probe.c` `patches/0023-turnip-narrow-secondary-dirty.patch` |
-
-### Release set - Device properties and the debug environment
+### Release set - Device init, state and the debug environment
 
 | patch | what it does | applies onto the base | numbers its own header names | evidence |
 |---|---|---|---|---|
 | **0007-turnip-force-props-env** | 0007: TU_FORCE_PROPS - force driver properties from an environment | yes | — | — |
 | **0008-turnip-gen2-generic-clear** | 0008: gen2 gets has_generic_clear + QCTDD12766770_r8g8_fc_alignment by | yes | — | — |
-| **0056-turnip-tile-replay-charge-default** | mode: turn the tile-replay charge on by default | after `0053` | — | `results/rp-many-hash.log` `results/rp-mode-map.log` |
-| **0058-turnip-gmem-rmw-coalesce-default** | mode: turn the RMW credit on by default | after `0056` | — | `results/rp-mode-rmw-rule.log` `scripts/rp-mode-rmw-rule.py` |
-| **0060-turnip-small-rp-decide-default** | mode: decide render passes of fewer than five draws by default | after `0058` | — | `results/rp-mode-rmw-rule.log` `results/rp-mode-small-rp.log` `scripts/rp-cs-smallrp-census.sh` `scripts/rp-mode-rmw-rule.py` |
+| **0015-turnip-init-hw-clear-ccu-invalidates** | 0015: clear A7XX CCU invalidates already performed by tu_init_hw() from pending. | yes | `0004`, `0014` | `patches/0015-turnip-init-hw-clear-ccu-invalidates.patch` |
+| **0023-turnip-narrow-secondary-dirty** | 0023: narrow the dirty-state reset after vkCmdExecuteCommands(). | yes | `0019`, `0022` | `tests/a740-secondary-dirty-probe.c` `patches/0023-turnip-narrow-secondary-dirty.patch` |
 
 ### Candidates (in no release)
 

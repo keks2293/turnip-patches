@@ -36,27 +36,33 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # about `tu6_render_tile()`), and by the file it touches when no known function matches.
 # The file list behind each row is the fact; these names are only how the rows are sorted.
 AREAS = [
-    (("tu_init_hw",), "Command buffer prologue and device init"),
+    # The four groups are also the four bisect stacks (patches/stacks/, --stacks), so a
+    # patch must land in the group of the mechanism it changes: a group has to build and
+    # run on its own, and the subsystem boundaries are what makes that answer mean
+    # something. Two rules below were wrong in ways that split one mechanism in two:
+    # the autotune default flips (0056/0058/0060, all of tu_autotune.cc) fell to the
+    # device rule, and a bare "tu_device" matched the parameter type of any function
+    # taking a tu_device pointer.
+    (("tu_init_hw",), "Device init, state and the debug environment"),
     (("tu6_render_tile", "tu_set_render_mode", "tu_render_pass", "tu_cmd_render",
-      "tu6_emit_flushes", "tu6_emit_sysmem", "get_optimal_mode"),
+      "tu6_emit_flushes", "tu6_emit_sysmem", "get_optimal_mode", "tu_autotune"),
      "Render mode, render passes and waits"),
     (("tu_copy", "tu_clear", "tu_blit", "tu_cmd_resolve", "tu_exec"),
      "Copy, clear and resolve"),
     (("tu_execute_commands", "tu_BeginCommandBuffer", "tu_EndCommandBuffer", "dirty"),
-     "Command buffer state"),
+     "Device init, state and the debug environment"),
     (("fd6_ubwc_compat_mode", "tu6_format", "tu_image", "tu6_layout", "fd6_layout",
       "vkGetPhysicalDeviceImageFormatProperties", "tu_CreateImage"),
      "Image layout, formats and UBWC compatibility"),
-    (("tu_force_props", "tu_physical", "tu_device"), "Device properties and the debug environment"),
+    (("tu_force_props", "tu_physical_device", "tu_device_properties", "tu_dri"),
+     "Device init, state and the debug environment"),
 ]
 
 GROUP_ORDER = [
     "Image layout, formats and UBWC compatibility",
     "Copy, clear and resolve",
     "Render mode, render passes and waits",
-    "Command buffer prologue and device init",
-    "Command buffer state",
-    "Device properties and the debug environment",
+    "Device init, state and the debug environment",
     "Other",
 ]
 
@@ -120,9 +126,9 @@ FILE_GROUPS = [
      "Image layout, formats and UBWC compatibility"),
     (("tu_clear_blit.cc", "tu_copy_blit", "tu_cmd_resolve"), "Copy, clear and resolve"),
     (("tu_pass.cc", "tu_autotune", "tu_pass.h"), "Render mode, render passes and waits"),
-    (("tu_cmd_buffer.cc", "tu_cmd_buffer.h", "tu_batch.cc"), "Command buffer state"),
-    (("freedreno_devices.py", "tu_dri.c", "tu_device.cc", "tu_physical_device"),
-     "Device properties and the debug environment"),
+    (("tu_cmd_buffer.cc", "tu_cmd_buffer.h", "tu_batch.cc", "tu_dri.c", "tu_device.cc",
+      "tu_physical_device", "freedreno_devices.py"),
+     "Device init, state and the debug environment"),
 ]
 
 
@@ -156,10 +162,8 @@ GROUP_SLUG = {
     "Image layout, formats and UBWC compatibility": "g1-image-formats",
     "Copy, clear and resolve": "g2-copy-clear-resolve",
     "Render mode, render passes and waits": "g3-render-mode-waits",
-    "Command buffer prologue and device init": "g4-cb-prologue-init",
-    "Command buffer state": "g5-cb-state",
-    "Device properties and the debug environment": "g6-props-env",
-    "Other": "g7-other",
+    "Device init, state and the debug environment": "g4-device-init-state",
+    "Other": "g5-other",
 }
 
 
