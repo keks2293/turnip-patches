@@ -1,3 +1,11 @@
+Diagnostic-only: WFI site census - the emission site is taken from the macro's
+expansion point, so every CP_WAIT_FOR_IDLE in a frame carries the call that emitted it
+(the 0027 census tagged 13 of 35 sites by hand, which is why the per-tile waits read
+site=unknown there). Also prints the render-mode marker, so a wait can be tied to a
+USES_GMEM / RM6_BIN_RENDER_END pair. Diagnostic only: never a release tree.
+Attribution and price: results/rp-tile-end-wfi.log, audit 12.19 of
+docs/a740-code-audit-2026-12-01.md.  Index: patches/diag/README.md.
+
 diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
 index cd7b3b0af3e..98a387a8f1c 100644
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc

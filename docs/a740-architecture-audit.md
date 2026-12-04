@@ -88,5 +88,5 @@ plus `tune_small` capture about -4.5% GPU p5 on `cmdbuf` while leaving
 `secondary` and `clear` at sysmem.
 
 No semantic driver change was made by this audit. The follow-up is the narrow
-opt-in autotuner change in `patches/0030-turnip-profiled-small-rp.patch`, with
+opt-in autotuner change in `patches/candidate/0030-turnip-profiled-small-rp.patch`, with
 CTS and deterministic A/B; no game/Wine run or FPS claim is implied.

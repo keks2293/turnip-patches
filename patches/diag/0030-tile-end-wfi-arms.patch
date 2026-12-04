@@ -1,3 +1,10 @@
+Diagnostic-only arms for the same tile-end wait: shipped CP_WAIT_FOR_IDLE,
+CP_WAIT_MEM_WRITES, or no wait, all three in one build (backlog 0055). The verdict is
+that a weaker wait is indistinguishable from not waiting, because CP_WAIT_MEM_WRITES
+does not order GMEM (adreno_pm4.xml:463) - only waiting less often is left. Diagnostic
+only: never a release tree, and mutually exclusive with
+0029-tile-end-wfi-cost-probe.patch (same hunk). Index: patches/diag/README.md.
+
 diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
 index cd7b3b0af3e..91590761230 100644
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc

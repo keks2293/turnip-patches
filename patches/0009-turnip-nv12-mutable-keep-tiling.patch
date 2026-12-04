@@ -90,6 +90,25 @@ says what the code does: the image loses UBWC, the plane geometry does not
 change, the tiles stay. Comment and message only - the behaviour, the
 measured numbers and the upstream-worthiness argument above are unchanged;
 the .so differs from p63 by that one string in the binary.
+Why the drop was safe for D3D12 even before it was priced. The drop note
+claimed the rejection this patch removes is not reachable from vkd3d, and
+checking vkd3d-proton confirms it: libs/vkd3d/utils.c probes format
+capabilities with "Planar and depth-stencil formats do not support sparse in
+D3D12" (it returns for plane_count > 1), and libs/vkd3d/resource.c refuses a
+multi-planar format for tiled resources outright ("Multi-planar format %u not
+supported for tiled resources"). So no D3D12 title through vkd3d ever asks for
+NV12 + SPARSE_RESIDENCY, and the FEATURE_NOT_PRESENT of the 0004 gate there
+(probe N2, re-measured on the p61 library in results/test-release-2700.log) is
+not on a path a game takes. The raw-Vulkan half is the inconsistent one the 0004
+gate exists to close: probe N3 shows the format query already answering
+FORMAT_NOT_SUPPORTED for NV12 with the sparse bit, with and without MUTABLE,
+while stock vkCreateImage succeeded for that shape - and probe N1 on the p61
+library reads back "bind partially effective", so NV12 sparse was not a clean
+success even where it was permitted.
+
+Build and probe results of the 0009-less stack stay in
+results/test-ship-no0009.log.
+
 Relations: builds on 0004 - it removes the only path reachable from
 vkd3d into the rejection that patch introduces. Applies standalone even
 without 0004.

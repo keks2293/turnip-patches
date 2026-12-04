@@ -1,3 +1,9 @@
+Diagnostic-only cost probe: guards the one tu_cs_emit_wfi() that tu6_render_tile()
+emits at the end of every tile, behind TU_DEBUG=nowait_tile_end, so a single .so
+measures that line against this driver. Diagnostic only, not a candidate: legality of
+dropping the wait is a separate question, answered later by 0061. Index:
+patches/diag/README.md.
+
 diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
 index cd7b3b0af3e..b8547029a86 100644
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc

@@ -81,7 +81,7 @@ can.
 
 ## Candidate change
 
-`patches/0030-turnip-profiled-small-rp.patch` lets `PROFILED` and
+`patches/candidate/0030-turnip-profiled-small-rp.patch` lets `PROFILED` and
 `PROFILED_IMM` tune small render passes without requiring the separate
 `tune_small` flag. Default bandwidth behaviour is unchanged. This is opt-in for
 users who already select a profiled algorithm.

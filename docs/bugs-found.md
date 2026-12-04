@@ -215,7 +215,7 @@ tu6_format_list_swaps_are_uniform(NULL)      = false
 
 i.e. "assume there is a swap and it is not uniform", and the image goes linear
 even when every format it can legally be viewed as describes the same memory.
-Measured on RE4 (`experiments/exp-14-image-inventory.patch`): of 7977 MiB of
+Measured on RE4 (`patches/diag/exp-14-image-inventory.patch`): of 7977 MiB of
 created images, 4062 MiB (50.9%) are `MUTABLE` with an empty list in linear.
 
 Upstream comment in `tu6_mutable_format_list_forces_linear()` says "we do not

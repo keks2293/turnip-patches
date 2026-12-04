@@ -40,7 +40,7 @@ gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-tile-resolve-probe a740
 # 12.19/12.20).  Needs no shaders: the long batch is generic clears, so what it measures is the
 # scheduler, not a render pass.
 gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-preempt-probe a740-preempt-probe.c -lvulkan
-# The NV12 pricing bench for the 0009 revisit gate (patches/dropped/README.md).  Its shaders
+# The NV12 pricing bench for the 0009 revisit gate (patches/0009-*.patch header).  Its shaders
 # come from the a740-nv12-*-spv.h files (scripts/gen-nv12-spv.sh regenerates them).
 gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-nv12-bench a740-nv12-bench.c -lvulkan
 ls -l /out/rp6-vkd3d-sparse-test /out/a740-copy-mutable-probe \

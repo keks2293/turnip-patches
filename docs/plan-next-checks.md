@@ -107,7 +107,7 @@ roundtrip BC1/BC3/BC7 EXACT on the base and on A+B.
   reader in one submit.** `TU_I2B_SYNC=1` (FD_CCU_CLEAN_COLOR + WFI before the
   readback) and the producer-side variant both give 91/91 EXACT; invalidate-only
   and clean-without-WFI still fail. Fix candidate:
-  `experiments/exp-13b-b2i-ccu-clean-candidate.patch` (validated as-is, no env:
+  `patches/diag/exp-13b-b2i-ccu-clean-candidate.patch` (validated as-is, no env:
   `results/test-BCcopy-0013cand.log`). The old "route BC through r3d" fallback is
   moot - the defect reproduces on r3d too and the fix is engine-agnostic.
 - **Shipped (19.11) as `patches/0013-turnip-b2i-ccu-clean.patch`**, in the form
@@ -118,7 +118,7 @@ roundtrip BC1/BC3/BC7 EXACT on the base and on A+B.
   work to a submit that does not already end in a flush point. Still no game
   fps A/B, and none is expected to show anything: RE4 submits between copy and
   use. Upstream remains the model form + a CTS repro, posted by the user (we do
-  not post to mesa); `experiments/exp-13*`, `exp-15` and the final section of
+  not post to mesa); `patches/diag/exp-13*`, `exp-15` and the final section of
   `bugs-found.md` carry everything needed for it.
 
 ---

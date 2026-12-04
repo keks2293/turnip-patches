@@ -13,7 +13,7 @@ Transfers to Python exactly those predicates that decide the fate of an image in
   NV12 branch                                -> patch 0009 removes force_linear_tile
   FD6_UBWC_B8G8R8A8_INT                      -> patch 0006
 
-Experiments (files exp-N in experiments/, flags --exp-N):
+Experiments (files exp-N in patches/diag/, flags --exp-N):
   --exp-9  a single-channel format (R32_UINT and the like) does not push the
              list into linear: it has no channel order to argue about.
              Changes tu6_format_list_swaps_are_uniform().

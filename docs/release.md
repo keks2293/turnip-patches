@@ -22,7 +22,7 @@ saves 1.5 MB of 11 MB and costs the symbols.
 ## Checklist before publishing
 
 1. The tree that gets built is the ship tree: no measurement code in it. The
-   experiment patches (`experiments/exp-14-image-inventory.patch`,
+   experiment patches (`patches/diag/exp-14-image-inventory.patch`,
    `exp-15-b2i-sync-env-bundle.patch`) are what must NOT be there - exp-14
    prints one line per image created, so a log of a game session becomes
    several megabytes and the driver is doing I/O in `vkCreateImage`.
@@ -106,12 +106,12 @@ logic of the shipped binary is reproduced by these patches byte for byte; the
 id-table row is what a rebuild would add, and an A740 never looks it up.
 
 **After p14.** 0009 was dropped from the working patch set on 30.11.2026
-(`patches/dropped/`, `docs/re4-nv12-ab-kit.md`). The published p14 and its
+(`docs/re4-nv12-ab-kit.md`). The published p14 and its
 hashes are historical and unchanged; no new release has been published for
 the 0009-less stack. A future release tag must not reuse the p14 note as if it
 described the current stack. 0009 was restored on 04.12.2026 after
-`tests/a740-nv12-bench.c` priced the layout natively (`results/nv12-0009-ab.log`,
-`patches/dropped/README.md`); the p62 stack is the first one to carry it again.
+`tests/a740-nv12-bench.c` priced the layout natively (`results/nv12-0009-ab.log`, the header of
+`patches/0009-turnip-nv12-mutable-keep-tiling.patch`); the p62 stack is the first one to carry it again.
 
 ## Provenance of `27.0.0-devel-p61`
 
@@ -173,8 +173,8 @@ ABBA against the p61 library, 3 rounds, all six runs dominant 680 MHz
 the candidate's own spread), the plain-tiled <-> mutable layout-mismatch copy -53.75%
 (216x), the untouched plain control -0.91% (inside noise), `mem_bytes` +0.5%. The
 bench also checks the byte-exactness of the plane views (`R8_UNORM` luma, `R8G8_UNORM`
-chroma) over the tiled mutable image on every run, which is the gate
-`patches/dropped/README.md` set for the restore.
+chroma) over the tiled mutable image on every run, which is the gate the drop note in the 0009
+header set for the restore.
 
 Two stack files moved for the round trip, each verified against the built tree rather
 than asserted: `0009` is the original file unchanged (its hunk lives in the pre-0050

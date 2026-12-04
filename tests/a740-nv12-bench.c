@@ -1,5 +1,5 @@
 /*
- * Native NV12 benchmark for the 0009 question (patches/dropped/README.md):
+ * Native NV12 benchmark for the 0009 question (patches/0009-*.patch header):
  * what does upstream's `force_linear_tile = true` on
  * VK_FORMAT_G8_B8R8_2PLANE_420_UNORM + VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT
  * actually cost on A740, and what would keeping the image tiled buy?

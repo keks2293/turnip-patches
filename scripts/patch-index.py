@@ -1,0 +1,453 @@
+#!/usr/bin/env python3
+"""Write patches/INDEX.md: what every patch file is, in which set it lives, and what it
+depends on.
+
+    scripts/patch-index.py                      # write INDEX.md without the apply test
+    scripts/patch-index.py --mesa <tree> --base <sha>   # also compute the apply order
+    scripts/patch-index.py --check              # fail if INDEX.md is stale or a link is dead
+
+Why a script and not a hand-written table: the hand-written one was the problem. The
+README carried a per-patch table of prose rows, half of it a copy of the patch headers, and
+it still did not answer "what needs what" - the answer lived in the `Relations:` line of
+each of 49 files. This script reads those lines, computes the apply constraint from the
+files themselves, and fails when a header names an evidence path that does not exist, which
+is the failure mode that had already happened twice (a `patches/dropped/` directory and an
+`experiments/` directory, both deleted, both still referenced as if they were there).
+
+The apply test answers one question per patch: does it apply cleanly onto a clean tree at
+--base, and if not, which is the earliest prefix of the release order it does apply onto.
+That is a structural fact about the diff (context lines), not the semantic relation: 0014's
+content check needs 0013 at run time and applies without it, so the `Relations:` column
+stays in the table and the computed column is labelled for what it is.
+
+The order used for the prefix test is patches/RELEASE-STACK.txt, which is the order the
+bundle applies them in (docs/release.md).
+"""
+import argparse
+import os
+import re
+import subprocess
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# Reading aid for the table, in this order. A patch is placed by the function its hunks sit
+# in (a `tu_cmd_buffer.cc` patch about `tu_init_hw()` is not about the same thing as one
+# about `tu6_render_tile()`), and by the file it touches when no known function matches.
+# The file list behind each row is the fact; these names are only how the rows are sorted.
+AREAS = [
+    (("tu_init_hw",), "Command buffer prologue and device init"),
+    (("tu6_render_tile", "tu_set_render_mode", "tu_render_pass", "tu_cmd_render",
+      "tu6_emit_flushes", "tu6_emit_sysmem", "get_optimal_mode"),
+     "Render mode, render passes and waits"),
+    (("tu_copy", "tu_clear", "tu_blit", "tu_cmd_resolve", "tu_exec"),
+     "Copy, clear and resolve"),
+    (("tu_execute_commands", "tu_BeginCommandBuffer", "tu_EndCommandBuffer", "dirty"),
+     "Command buffer state"),
+    (("fd6_ubwc_compat_mode", "tu6_format", "tu_image", "tu6_layout", "fd6_layout",
+      "vkGetPhysicalDeviceImageFormatProperties", "tu_CreateImage"),
+     "Image layout, formats and UBWC compatibility"),
+    (("tu_force_props", "tu_physical", "tu_device"), "Device properties and the debug environment"),
+]
+
+GROUP_ORDER = [
+    "Image layout, formats and UBWC compatibility",
+    "Copy, clear and resolve",
+    "Render mode, render passes and waits",
+    "Command buffer prologue and device init",
+    "Command buffer state",
+    "Device properties and the debug environment",
+    "Other",
+]
+
+EVIDENCE_RE = re.compile(
+    r"(?<![A-Za-z0-9._/-])(?:results|tests|scripts|docs|patches|image-build|container)/"
+    r"[A-Za-z0-9._*{}/-]+\.(?:patch|log|c|cc|py|sh|md|json|glsl|spv\.h)")
+
+# A name with a glob or an ellipsis in it names a family of files, not one file, so it
+# cannot be resolved: the examples in patch headers are written that way on purpose.
+def is_pattern(path):
+    return any(c in path for c in "*{?") or path.endswith("…")
+
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def header_of(text):
+    """Everything before the diff: the prose a patch file carries."""
+    lines = []
+    for line in text.splitlines():
+        if line.startswith("--- a/") or line.startswith("diff --git "):
+            break
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def subject_of(header):
+    for line in header.splitlines():
+        if line.strip():
+            return line.strip()
+    return "(no subject)"
+
+
+def relations_of(header):
+    m = re.search(r"^Relations:\s*(.*?)(?:\n\s*\n|\Z)", header, re.S | re.M)
+    if not m:
+        return ""
+    return " ".join(m.group(1).split())
+
+
+def functions_of(text):
+    """The enclosing function of each hunk, from the @@ header line."""
+    out = []
+    for m in re.finditer(r"^@@ [^@]+@@\s*(.*)$", text, re.M):
+        name = m.group(1).strip()
+        if name:
+            out.append(name)
+    return out
+
+
+def files_of(text):
+    return sorted({m.group(1) for m in re.finditer(r"^\+\+\+ b/(.+)$", text, re.M)
+                   if m.group(1) != "/dev/null"})
+
+
+FILE_GROUPS = [
+    (("freedreno_ubwc.h", "fd6_format_table.c", "fd6_format_table.h", "fd6_layout.c",
+      "tu_formats.cc", "tu_formats.h", "tu_image.cc", "tu_image.h", "tu_device_properties"),
+     "Image layout, formats and UBWC compatibility"),
+    (("tu_clear_blit.cc", "tu_copy_blit", "tu_cmd_resolve"), "Copy, clear and resolve"),
+    (("tu_pass.cc", "tu_autotune", "tu_pass.h"), "Render mode, render passes and waits"),
+    (("tu_cmd_buffer.cc", "tu_cmd_buffer.h", "tu_batch.cc"), "Command buffer state"),
+    (("freedreno_devices.py", "tu_dri.c", "tu_device.cc", "tu_physical_device"),
+     "Device properties and the debug environment"),
+]
+
+
+def group_of(files, funcs):
+    """The group of a patch: the first area whose function name appears in a hunk header,
+    else the first file rule that matches. Deterministic: both lists are ordered."""
+    joined = " ".join(funcs)
+    for keys, name in AREAS:
+        if any(k in joined for k in keys):
+            return name
+    for files_keys, name in FILE_GROUPS:
+        if any(os.path.basename(f) in files_keys for f in files):
+            return name
+    return "Other"
+
+
+def evidence_of(header):
+    return sorted(set(EVIDENCE_RE.findall(header)))
+
+
+def stack_order():
+    path = os.path.join(REPO, "patches", "RELEASE-STACK.txt")
+    names = [ln.strip() for ln in read(path).splitlines()
+             if ln.strip().endswith(".patch")]
+    return names
+
+
+def apply_facts(targets, prefixes, mesa, base):
+    """key -> (applies_standalone, how many patches of `prefixes` were needed)."""
+    def git(*args, **kw):
+        return subprocess.run(["git", *args], cwd=mesa, capture_output=True, text=True, **kw)
+
+    def clean():
+        git("checkout", "-f", base)
+        git("clean", "-qdf")
+        if git("status", "--porcelain").stdout.strip():
+            sys.exit(f"{mesa} is not clean after checkout {base}; refusing to test there")
+
+    facts = {}
+    for key, patch, prefixes_for_key in targets:
+        clean()
+        if git("apply", "--check", patch).returncode == 0:
+            facts[key] = (True, 0)
+            continue
+        result = (False, None)
+        for j, prev in enumerate(prefixes_for_key, start=1):
+            r = git("apply", prev)
+            if r.returncode != 0:
+                sys.exit(f"prefix broken: {prev} does not apply: {r.stderr[:200]}")
+            if git("apply", "--check", patch).returncode == 0:
+                result = (False, j)
+                break
+        facts[key] = result
+        if result[1] is None:
+            print(f"  !! {key} does not apply even after the whole release set", file=sys.stderr)
+    clean()
+    return facts
+
+
+def dead_links():
+    """Paths named in a patch header, a doc or the README that are not in the tree.
+
+    Evidence paths are how a claim is checked, so a path that does not resolve is a claim
+    nobody can check.  out/ and /var/ paths are excluded: they are build products, not
+    tracked files.
+    """
+    bad = []
+    targets = ["README.md"]
+    for root, dirs, files in os.walk(os.path.join(REPO, "patches")):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for f in files:
+            if f.endswith(".md") or f.endswith(".patch"):
+                targets.append(os.path.relpath(os.path.join(root, f), REPO))
+    for root, dirs, files in os.walk(os.path.join(REPO, "docs")):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for f in files:
+            if f.endswith(".md"):
+                targets.append(os.path.relpath(os.path.join(root, f), REPO))
+    # The shipped line is held to a harder standard than a dated report: a path in a patch
+    # header or in the release procedure has to resolve, because that is where a reader of a
+    # release goes to check a claim. An archived report is advisory.
+    strict_prefixes = ("README.md", "patches/", "docs/release.md", "docs/audit.md",
+                       "docs/measurements.md", "docs/README.md")
+    # The image trio and its provenance note quote paths from other projects' trees
+    # (ROCKNIX, batocera), so a path there that is not in this repository is not a defect.
+    advisory_prefixes = ("patches/armada/", "patches/PATCHES.md")
+    for rel in targets:
+        strict = (rel.startswith(strict_prefixes)
+                  and not rel.startswith(advisory_prefixes))
+        text = read(os.path.join(REPO, rel))
+        for path in sorted(set(EVIDENCE_RE.findall(text))):
+            if is_pattern(path):
+                continue
+            if path.startswith("results/raw/"):
+                continue      # full run logs are gitignored on purpose
+            if os.path.exists(os.path.join(REPO, path)):
+                continue
+            tracked = subprocess.run(["git", "ls-files", "--error-unmatch", path],
+                                     cwd=REPO, capture_output=True).returncode == 0
+            bad.append((rel, path, "missing" if strict else
+                        "missing (archived report)" if not strict and not tracked
+                        else "untracked"))
+            del tracked
+    return bad
+
+
+RELEASE_COLS = ["patch", "what it does", "applies onto the base",
+                "numbers its own header names", "evidence"]
+CANDIDATE_COLS = ["patch", "what it does", "applies onto the base",
+                  "line it was written against", "evidence"]
+
+
+def table(rows, header, cols):
+    out = [f"### {header}", "", "| " + " | ".join(cols) + " |",
+           "|" + "|".join("---" for _ in cols) + "|"]
+    for r in rows:
+        out.append("| " + " | ".join(r) + " |")
+    out.append("")
+    return out
+
+
+def cell(text, limit=150):
+    text = text.replace("|", "/").strip()
+    if len(text) > limit:
+        text = text[:limit - 1].rsplit(" ", 1)[0] + "…"
+    return text or "—"
+
+
+def base_from_stack():
+    """The base commit, from the header comment of patches/RELEASE-STACK.txt."""
+    text = read(os.path.join(REPO, "patches", "RELEASE-STACK.txt"))
+    for line in text.splitlines():
+        if not line.startswith("#"):
+            break
+        m = re.search(r"\b([0-9a-f]{9,40})\b", line)
+        if m and not re.search(r"release-|branch", line[:m.start()]):
+            return m.group(1)
+    return None
+
+
+def build(facts, lint, tested):
+    names = stack_order()
+    top = sorted(f for f in os.listdir(os.path.join(REPO, "patches"))
+                 if f.endswith(".patch"))
+    if set(top) != set(names) or len(top) != len(names):
+        sys.exit("patches/*.patch and RELEASE-STACK.txt disagree; "
+                 "fix one of them before generating the index")
+    cand = sorted(f for f in os.listdir(os.path.join(REPO, "patches", "candidate"))
+                  if f.endswith(".patch"))
+    diag = sorted(f for f in os.listdir(os.path.join(REPO, "patches", "diag"))
+                  if f.endswith(".patch"))
+    image = sorted(f for f in os.listdir(os.path.join(REPO, "patches", "armada"))
+                   if f.endswith(".patch"))
+
+    lines = []
+    lines.append("# Patch index")
+    lines.append("")
+    base = base_from_stack()
+    lines.append("Generated by `scripts/patch-index.py`"
+                 + (f", base Mesa `{base[:11]}`, apply test run" if tested
+                    else ", apply test not run (re-run with --mesa and --base)")
+                 + ". Do not edit it by hand. It lists every"
+                 "\n`.patch` file in this repository, which set it belongs to, and what the file"
+                 "\nitself says about its dependencies. The reasoning and the measured numbers are"
+                 "\nin each patch header, and the record of a measurement is the log in the last"
+                 "\ncolumn: this table is a map, not a summary.")
+    lines.append("")
+    lines.append(f"- `patches/*.patch` ({len(names)}) - the release set, applied in the order of"
+                 "\n  `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries."
+                 f"\n- `patches/candidate/` ({len(cand)}) - measured, not shipped, in no release."
+                 f"\n- `patches/diag/` ({len(diag)}) - instrumented builds that prove a hypothesis or"
+                 "\n  price a mechanism. Index and verdicts: `patches/diag/README.md`."
+                 f"\n- `patches/armada/` ({len(image)}) - device-image patches, substituted into the"
+                 "\n  mesa spec by `image-build/build.sh`. Not driver work, never in a bundle:"
+                 "\n  `patches/PATCHES.md`.")
+    lines.append("")
+    if tested:
+        lines.append("`applies onto the base` is computed: `yes` means the file applies cleanly to a"
+                     "\nclean tree at the base commit with nothing else applied; `after 00NN` names"
+                     "\nthe last patch of the release prefix that made its context fit. It is a fact"
+                     "\nabout hunks, so it is not the same as the relation a header states: a"
+                     " patch can apply alone and still need another at run time (0014"
+                     "\nreads the CCU state 0013 establishes).")
+        lines.append("")
+    strict = [b for b in lint if not b[2].startswith("missing (archived")]
+    if strict:
+        lines.append(f"**{len(strict)} evidence paths in the shipped line do not resolve** - a claim"
+                     " in those headers cannot be checked until they do. `scripts/patch-index.py`"
+                     " prints them.")
+        lines.append("")
+    if len(lint) > len(strict):
+        lines.append(f"{len(lint) - len(strict)} further path names in the archived reports do not"
+                     " resolve: they name files that were deleted or trees of other projects."
+                     " `scripts/patch-index.py` reports them as advisory.")
+        lines.append("")
+
+    def rows_for(file_list, where, fourth):
+        rows = []
+        for name in file_list:
+            text = read(os.path.join(REPO, "patches", where, name) if where
+                        else os.path.join(REPO, "patches", name))
+            head = header_of(text)
+            funcs = functions_of(text)
+            files = files_of(text)
+            number = name[:4]
+            if facts:
+                standalone, prefix = facts.get(name, (None, None))
+                if standalone:
+                    applies = "yes"
+                elif prefix:
+                    applies = f"after `{prefixes_used[prefix - 1][:4]}`"
+                else:
+                    applies = "not on this base"
+            else:
+                applies = "n/a"
+            ev = evidence_of(head)
+            # a log is the record of a measurement, a probe or script is how it is repeated:
+            # both are worth the column, a pointer back to a document is not.
+            rank = {"log": 0, "c": 1, "py": 1, "sh": 1, "cc": 1, "glsl": 2}
+            ev.sort(key=lambda p: (rank.get(p.rsplit(".", 1)[-1], 9), p))
+            named = sorted({n for n in re.findall(r"\b00\d\d\b", relations_of(head))}
+                           - {number})
+            src = re.search(r"Source base:\s*([0-9a-f]{7,40})", head)
+            written = f"`{src.group(1)[:11]}`" if src else "the current line"
+            rows.append((f"**{name[:-6]}**", cell(subject_of(head)), applies,
+                         fourth(named, written),
+                         " ".join(f"`{p}`" for p in ev[:4]) or "—"))
+        return rows
+
+    prefixes_used = names
+
+    by_group = {}
+    for name in names:
+        text = read(os.path.join(REPO, "patches", name))
+        by_group.setdefault(group_of(files_of(text), functions_of(text)), []).append(name)
+    order = GROUP_ORDER + [g for g in by_group if g not in GROUP_ORDER]
+    for group in order:
+        members = by_group.get(group)
+        if not members:
+            continue
+        members.sort()
+        lines += table(rows_for(members, None, lambda named, written:
+                                ", ".join(f"`{n}`" for n in named) or "—"),
+                       f"Release set - {group}", RELEASE_COLS)
+
+    lines += table(rows_for(cand, "candidate", lambda named, written: written),
+                   "Candidates (in no release)", CANDIDATE_COLS)
+    lines.append("A candidate that names another line is a file kept as it was measured: that"
+                 " commit is the tree it was written against, so the `applies onto the base` column"
+                 " is the answer to \"what has to happen before this can be measured again\" - most"
+                 " of them need nothing beyond a prefix of the release set, and the one marked"
+                 " `not on this base` needs its hunks redone.")
+    lines.append("")
+    lines.append("Diagnostic and image patches are indexed where they are explained:"
+                 " `patches/diag/README.md` (what each probe isolates and what it answered)"
+                 " and `patches/PATCHES.md` (where the four image patches come from).")
+    lines += ["", "## Applying the set", "",
+              "Sorted file name order is the release order, and the release order is what a bundle"
+              " applies:",
+              "",
+              "```sh",
+              "for p in patches/0*.patch; do git apply \"$p\"; done",
+              "```",
+              "",
+              "`scripts/apply-patch-stack.sh <mesa-tree> patches --list` prints the same list, and"
+              " with numbers given it lays them onto a tree as one commit per patch, using each"
+              " file's own header as the commit message (that is how a ship line is rebuilt, see"
+              " `docs/release.md`). A patch that does not apply cleanly stops the script: no"
+              " `--3way`, no fuzz, because a fuzzily applied stack is a tree nobody else can"
+              " reproduce."]
+    lines.append("")
+    return "\n".join(lines) + ""
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mesa", help="Mesa tree to run the apply test in")
+    ap.add_argument("--base", help="base commit of the release line")
+    ap.add_argument("--check", action="store_true",
+                    help="fail if patches/INDEX.md differs from the generated text")
+    args = ap.parse_args()
+
+    names = stack_order()
+    pdir = os.path.join(REPO, "patches")
+    stamp = os.path.join(pdir, "INDEX.md")
+    facts = {}
+    if args.mesa:
+        if not args.base:
+            sys.exit("--mesa needs --base")
+        cand = [os.path.join("candidate", f) for f in
+                sorted(os.listdir(os.path.join(pdir, "candidate")))
+                if f.endswith(".patch")]
+        targets = [(n, os.path.join(pdir, n),
+                    [os.path.join(pdir, p) for p in names[:i]])
+                   for i, n in enumerate(names)]
+        targets += [(os.path.basename(c), os.path.join(pdir, c),
+                     [os.path.join(pdir, p) for p in names]) for c in cand]
+        print(f"apply test in {args.mesa} at {args.base} ({len(targets)} patch files)")
+        facts = apply_facts(targets, names, args.mesa, args.base)
+
+    lint = dead_links()
+    strict = [b for b in lint if not b[2].startswith("missing (archived")]
+    for rel, path, why in lint:
+        print(f"{'DEAD ' if not why.startswith('missing (archived') else 'note '} {rel}: {path} ({why})",
+              file=sys.stderr)
+
+    text = build(facts, lint, bool(args.mesa))
+    generated = text
+    if args.check:
+        if not os.path.exists(stamp):
+            sys.exit("patches/INDEX.md does not exist; run without --check")
+        current = read(stamp)
+        if "apply test run" in current and not args.mesa:
+            sys.exit("patches/INDEX.md carries computed apply facts; --check needs --mesa and --base")
+        if current != generated:
+            sys.exit("patches/INDEX.md is stale; re-run scripts/patch-index.py")
+        if strict:
+            sys.exit(f"{len(strict)} dead evidence path(s) in the shipped line")
+        print("INDEX.md current, no dead paths")
+        return
+    with open(stamp, "w") as f:
+        f.write(generated)
+    print(f"wrote {stamp} ({len(names)} released, {len(strict)} dead paths in the shipped line,"
+          f" {len(lint) - len(strict)} advisory)")
+
+
+if __name__ == "__main__":
+    main()

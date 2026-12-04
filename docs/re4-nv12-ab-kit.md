@@ -9,8 +9,8 @@ before 0009. No FPS claim is made without the windowed MangoHud numbers below.
 All three ICDs are built from the pre-drop local ship stack `1b007224a0a`
 (0001-0014, including 0009), not from the later optimization branch, so the
 only differences are the ones listed here. Each ICD points to its own
-persistent `.so` in the same directory. The current working stack drops 0009
-(`patches/dropped/`), so `tiled` here describes the old p14 behavior, not the
+persistent `.so` in the same directory. The working stack dropped 0009 at the time
+(the drop note is in the 0009 patch header now), so `tiled` here describes the old p14 behavior, not the
 current stack.
 
 | variant | source change | expected NV12 + MUTABLE + SPARSE layout |
@@ -109,7 +109,7 @@ done in this series.
 **Decision after the runs:** 0009 is dropped from the working stack anyway,
 because it bought no measured FPS and the tiled NV12 + MUTABLE reinterpretation
 was never proven byte-exact on the sampling path. This is a conservative
-correctness choice, not an FPS result. See `patches/dropped/README.md`.
+correctness choice, not an FPS result. See the header of `patches/0009-turnip-nv12-mutable-keep-tiling.patch`.
 
 Raw CSVs, summaries and run logs stay in `results/raw` (gitignored). The
 curated `results/game-icd-nv12ab-*.log` files are local-only as well; they are

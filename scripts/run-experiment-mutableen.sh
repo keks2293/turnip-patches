@@ -2,7 +2,7 @@
 # Experiment: whether A740 (a7xx gen2) can reinterpret UBWC on a format change,
 # i.e. whether the MUTABLEEN bit works.
 #
-# The change is exactly one line in patches/../experiments/:
+# The change is exactly one line in patches/diag/:
 #   ubwc_all_formats_compatible = True  in the a7xx_gen2 block
 #
 # Expected result (measured on RP6, A740, Mesa 26.2.3):
@@ -14,7 +14,7 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="${WORK:-/var/home/armada/opencode/build}"
 MESA="$WORK/mesa-rp6"
-PATCH="$REPO/experiments/exp-1-ubwc-all-formats-compatible-a7xx-gen2.patch"
+PATCH="$REPO/patches/diag/exp-1-ubwc-all-formats-compatible-a7xx-gen2.patch"
 
 echo "### applying the experimental patch"
 cd "$MESA"

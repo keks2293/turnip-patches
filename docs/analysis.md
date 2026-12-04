@@ -175,7 +175,7 @@ harm is concentrated in non-sparse MUTABLEEN.
 Run logs: `results/test-mutableen.log` (experiment 1),
 `results/test-expC.log` (experiment 2), `results/test-patched.log` (the
 reference — any clean rebuild matches it byte for byte). The experiment patches
-are in `experiments/`; they are **not intended for commit** and are not part of
+are in `patches/diag/`; they are **not intended for commit** and are not part of
 0004–0006.
 
 ### Applicability scope of 0004 — gen1 and gen2
@@ -1425,7 +1425,7 @@ A/B on a single test binary, 0002 is applied in both cases:
 | `S-tr` | **16384/16384** | **0/16384** |
 
 Logs: `results/test-expD-control.log`, `results/test-expD.log`, patch
-`experiments/exp-4-force-wzyx-when-mutable.patch`.
+`patches/diag/exp-4-force-wzyx-when-mutable.patch`.
 
 **All the corruption from `MUTABLEEN` turned out to be in `swap`, and the old
 hack removes it.** Incidentally it turned out that 0004 alone (without 0002)
@@ -1449,7 +1449,7 @@ exp-5 keeps UBWC enabled for an incompatible list but doesn't raise
 | `H d1'` | not engaged | garbage `0x079d685e…` | **the same garbage, byte-for-byte** |
 
 Log: `results/test-expE.log`, patch
-`experiments/exp-5-ubwc-on-without-mutableen.patch`.
+`patches/diag/exp-5-ubwc-on-without-mutableen.patch`.
 
 **The answer: the capability is missing, not "the bit is harmful".** a740 can't
 read a UBWC-compressed image through a view of another format at all — with the
@@ -1708,7 +1708,7 @@ screenshots from 15.3.
 
 > Here and below "cross-order experiment" is **not patch 0006** (that one adds
 > `FD6_UBWC_B8G8R8A8_INT`, see §5 and `patches/`), but the probe
-> `experiments/exp-6-cross-order-list-tiled-ubwc.patch`. Experiments are
+> `patches/diag/exp-6-cross-order-list-tiled-ubwc.patch`. Experiments are
 > numbered `exp-N`, patches `000N`: which experiment went into which
 > patch - the lineage table in the main README.
 
@@ -1717,7 +1717,7 @@ block geometry but a different channel order —
 `{B8G8R8A8_UNORM, R8G8B8A8_UNORM}`. The control (stock and patches
 0004–0008): `swaps_are_uniform()` rejects such a list → `tu_image_init()`
 turns off UBWC and forcibly puts the image in linear. The cross-order
-experiment (`experiments/exp-6-cross-order-list-tiled-ubwc.patch`)
+experiment (`patches/diag/exp-6-cross-order-list-tiled-ubwc.patch`)
 introduces the predicate `tu6_format_list_same_shape()` (all formats of the
 list are the same texel block: channels, bits, shape) and in the mutable branch
 leaves such a list tiled+UBWC; the sparse query
@@ -1762,7 +1762,7 @@ What follows from this:
   `FORMAT_NOT_SUPPORTED` — create and query diverged. `F` (NULL list) was not
   touched, the rest of the test output didn't change (the same 6 `FAIL`s).
 
-Summary: rollback via `git apply -R experiments/exp-6-cross-order-…`,
+Summary: rollback via `git apply -R patches/diag/exp-6-cross-order-…`,
 rebuild the driver, a control run matched the control byte for byte
 (`postrev` == `control`), the mesa tree files were compared with the backup —
 identical. Conclusion: "cross-order tiled+UBWC" is mechanically achievable in
@@ -1887,7 +1887,7 @@ Later these two classes were added to the model (`B8G8R8A8_TYPELESS+UAV`,
 that the "linear is legitimate" rule is excessive here: only single-channel
 formats diverge, which have no channel order at all, so changing visibility
 through
-`R32_UINT` view is nothing to change. `experiments/exp-9-single-channel-swap-vacuous.patch`
+`R32_UINT` view is nothing to change. `patches/diag/exp-9-single-channel-swap-vacuous.patch`
 removes this rule, and tiling returns on the 740. Neither 0005 nor 0006 closes
 this case, see §21.3.
 
@@ -2089,7 +2089,7 @@ separate work, it hasn't been done and isn't used in the conclusion.
   and the demotion cost bandwidth and tiling.
 - The edit is not in the per-chip gate but in common code, hence a candidate for
   upstream: a standalone `tu_image.cc` edit without a quirk gate.
-- Rollback: `git apply -R patches/dropped/0009-turnip-nv12-mutable-keep-tiling.patch`.
+- Rollback: `git apply -R patches/0009-turnip-nv12-mutable-keep-tiling.patch`.
   An incremental `scripts/rebuild-turnip-msm.sh` is needed, **but** with the
   image `mesa-build-fedora44-wsi-glslang` rather than
   `mesa-build-fedora44-full` (section 19).
@@ -2104,8 +2104,9 @@ ordering between rounds; the 40-50 s menu control flipped as well. Raw numbers
 and interpretation are in `docs/re4-nv12-ab-kit.md`.
 
 With no measured FPS win, the conservative choice is to keep upstream's
-`force_linear_tile = true`. 0009 is therefore moved from `patches/` to
-`patches/dropped/` and is no longer part of the working stack. The published
+`force_linear_tile = true`. 0009 is therefore taken out of the working stack
+(restored 04.12.2026; the drop note now lives in the header of
+`patches/0009-turnip-nv12-mutable-keep-tiling.patch`). The published
 p14 release is unchanged historically: it shipped with 0009 and its binary
 hash still belongs to that stack.
 
@@ -2117,7 +2118,7 @@ silently wrong tiled/linear sparse interpretation. A vkd3d-side fix would be
 needed to avoid the refusal; none is applied here.
 
 Restore for a future experiment with
-`git apply patches/dropped/0009-turnip-nv12-mutable-keep-tiling.patch` after
+`git apply patches/0009-turnip-nv12-mutable-keep-tiling.patch` after
 0008 and before 0010. The whole set 0001-0008 and 0010-0026 applies in order
 without it.
 
@@ -2280,7 +2281,7 @@ wrong measurement setup, not a property of the hardware.
 ### 20.4 What was ultimately measured
 
 After warm-up, on the stock driver and with the experiment
-`experiments/exp-8-sfloat-int-ubwc-compat.patch`:
+`patches/diag/exp-8-sfloat-int-ubwc-compat.patch`:
 
 ```
                               stock (0004-0006)          with patch
@@ -2307,7 +2308,7 @@ numbers in the table above.
 
 ### 20.5 exp-8: `_FLOAT` into the integer compat classes
 
-`experiments/exp-8-sfloat-int-ubwc-compat.patch` adds `_FLOAT`
+`patches/diag/exp-8-sfloat-int-ubwc-compat.patch` adds `_FLOAT`
 members to `fd6_ubwc_compat_mode()` (`src/freedreno/common/freedreno_ubwc.h`):
 `R16G16_FLOAT`, `R32_FLOAT`, `R32G32_FLOAT`, `R16G16B16A16_FLOAT`,
 `R32G32B32A32_FLOAT` — into the same classes as their integer analogs.
@@ -2408,7 +2409,7 @@ hands out this same raw word with the swap.
 
 ### 21.3 exp-9: tiling obtained, BGRA8 untouched, the R32 reinterpretation changes
 
-`experiments/exp-9-single-channel-swap-vacuous.patch` removes the
+`patches/diag/exp-9-single-channel-swap-vacuous.patch` removes the
 over-cautiousness in `tu6_format_list_swaps_are_uniform()`: a single-channel
 format has no channel order to argue about with a foreign format; only block
 shape must match, because the tile layout is a function of
@@ -2434,7 +2435,7 @@ What this means in substance:
 
 ### 21.4 exp-10: MUTABLEEN without UBWC — worse than doing nothing
 
-`experiments/exp-10-is-mutable-without-ubwc.patch` sets
+`patches/diag/exp-10-is-mutable-without-ubwc.patch` sets
 `is_mutable = true` inside the `else if (!mutable_ubwc_fc)` branch
 (`tu_image.cc:558`), where UBWC is already off — i.e. exactly that combination
 `tiled + UBWC off + MUTABLEEN` that remained unmeasured in §14.
@@ -2490,7 +2491,7 @@ measurement shows, and precisely why the flag is useless as an optimization.
   on the machine.
 * **Ship status of 0009.** The tiling gain is measured, the BGRA8 side is
   untouched, but the change in visibility through the `R32` view is real, not an
-  artifact. Formally exp-9 belongs to `experiments/` until it is decided whether
+  artifact. Formally exp-9 belongs to `patches/diag/` until it is decided whether
   D3D11 code accesses the 32-bit raw reinterpretation of BGRA8. This is the
   same class of caveat as in §16 for the cross-order, and its risk is lower (it
   affects only raw-32 reads, not the picture).
@@ -2616,7 +2617,7 @@ The whole breakdown is reproducible with one command — `report_stack()` in
 
 #### 21.6.4 exp-11: rows for R16_* and R10G10B10A2_*
 
-`experiments/exp-11-ubwc-compat-r16-and-10bit.patch` adds two compat
+`patches/diag/exp-11-ubwc-compat-r16-and-10bit.patch` adds two compat
 classes to `fd6_ubwc_compat_mode()` that don't exist in the stock table:
 `FD6_UBWC_R16_INT` (5 formats) and `FD6_UBWC_A2B10G10R10_INT` (2 formats).
 
@@ -2804,7 +2805,7 @@ The candidates and the results:
   `fd6_format_table.c` are `_T_`, there is no color write). The patch: a
   fallback to `fd6_texture_format()`. Built (out-0013, sha256 `8c73a859`),
   run - **no change at all** -> rejected. The artifact:
-  `experiments/0013-experiment-r2d-dest-buffer-bc-format.patch`.
+  `0013-experiment-r2d-dest-buffer-bc-format.patch`.
 * **0013-A (the current candidate)**: reinterpret the dst buffer as a
   surrogate uncompressed format with the same number of bytes per 4x4 block:
   one block = one "texel" of the surrogate (an 8B block -> `R32G32_UINT`, a
@@ -2870,8 +2871,8 @@ The real UBWC levers of RE4 are not BC: the fast-clear R8G8 (block 1:
 of the quirk is ~0, the verdict - keep the blanket) and the 8bpp classes
 (§21.7 - there is corruption there, the lever is closed).
 
-**Final verdict (18.11): exp-12 (BC+UBWC) is retired, the files are removed from
-`experiments/` (restorable from history, `39e103d`).** Three independent reasons:
+**Final verdict (18.11): exp-12 (BC+UBWC) is retired, the files are removed
+(restorable from history, `39e103d`).** Three independent reasons:
 (a) not a perf lever - vkd3d creates RE4's BC textures sparse, and `ubwc_possible()`
 forbids UBWC for sparse images regardless of any format gate; (b) stacking lossless
 memory compression over block-compressed formats is a deliberate industry norm, not
@@ -2912,7 +2913,7 @@ CCU clean); r3d moves cases without fixing the class (same missing sync); the
 per-row path keeps the windows only in the first rows (traversal starts before the
 CCU has drained); CPU-FILL sees clean DRAM (the data does land - only the GPU read
 is too early). Fix candidate and the full evidence chain: `docs/bugs-found.md`
-final section, `experiments/exp-13b-b2i-ccu-clean-candidate.patch`, logs
+final section, `patches/diag/exp-13b-b2i-ccu-clean-candidate.patch`, logs
 `results/test-BCcopy-i2b*.log` and `results/test-BCcopy-0013cand*.log` (both the
 raw event-write form and the idiomatic `flush_bits |= CCU_CLEAN_COLOR |
 WAIT_FOR_IDLE; tu_emit_cache_flush()` form give 91/91). Closed without a game
@@ -2929,7 +2930,7 @@ form for this stack.
 
 ## 21.11. The form of the fix: the exp-15 matrix and why mode 7 (18.11)
 
-Rig: `experiments/exp-15-b2i-sync-env-bundle.patch` (NOT FOR COMMIT),
+Rig: `patches/diag/exp-15-b2i-sync-env-bundle.patch` (NOT FOR COMMIT),
 `TU_B2I_SYNC=0..15` selects what the driver does after every
 `vkCmdCopyBufferToImage`; `TU_B2I_COUNT` counts copies. `|8` is the deferred
 form: do nothing at the copy, flush what has accumulated once in the setup of
@@ -2994,7 +2995,7 @@ What follows from it:
 
 ## 21.12. A mutable image without a list: the compatibility class instead of NULL (18.11)
 
-The inventory (`experiments/exp-14-image-inventory.patch`, `TU_IMG_INV=1`,
+The inventory (`patches/diag/exp-14-image-inventory.patch`, `TU_IMG_INV=1`,
 `results/raw/game-patched-imginv4.log`): of 7977 MiB of created images,
 **4062 MiB (50.9%) are MUTABLE with `listn=0` in linear**. This is not the
 "one bad format in the list" case (that one is cured by
