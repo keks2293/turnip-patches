@@ -19,6 +19,37 @@ Do not ship a stripped `.so` as the primary asset: the point of publishing a
 devel build is that a bug report can be turned into a stack trace. Stripping
 saves 1.5 MB of 11 MB and costs the symbols.
 
+## Bisect releases
+
+A behaviour change nobody can attribute - a stutter, a wrong tiling, a regression in a
+game - is bisected by group, not by patch: the release set splits into the six subsystem
+groups of `patches/INDEX.md`, and `scripts/patch-index.py --stacks patches/stacks` writes
+one stack file per group (`clean.txt` is the empty stack, the base tree itself). Each file
+is the group's members in release order, so `make-release.sh --stack patches/stacks/<slug>.txt`
+bundles and verifies a one-group driver exactly the way it verifies the full line: the same
+install-before-publishing check, the same `--line` comparison against a branch that holds
+what the `.so` was built from.
+
+These are debug artefacts, not driver recommendations: the published notes say so, the
+releases are marked pre-release so the line's `Latest` stays the tested driver, and the
+level is a label (`bisect-clean`, `bisect-g1-image-formats`) rather than a number - the
+`p` prefix is only for numbered releases, and the tag follows the label
+(`27.0.0-devel-bisect-g3-render-mode-waits`). The tags live in this repository, as every
+release tag since p65 does.
+
+The builds share one Mesa worktree and one build directory and run one at a time: check
+the base out, apply one stack, commit the state as branch `bisect-<slug>` (that is what
+`--line` compares against), and let ninja rebuild only the files that differ from the
+previous group. Two rules from `build.md` apply to every round: the PHONY edge stays
+older than `git_sha1.h` (`touch -d @0 <builddir>/PHONY` after a fresh `meson setup`), and
+`MESA_GIT_SHA1_OVERRIDE` is set to the group's commit so `strings <so> | grep <sha>`
+proves the shipped library is the tree it claims.
+
+Set published 2026-12-04 (clean + six groups, for the frame-drop triage on an A740):
+`clean`, `g1-image-formats` (11), `g2-copy-clear-resolve` (13), `g3-render-mode-waits` (4),
+`g4-cb-prologue-init` (1), `g5-cb-state` (1), `g6-props-env` (5) - 35 patches over the six
+groups, every release-set patch in exactly one of them.
+
 ## Checklist before publishing
 
 1. The tree that gets built is the ship tree: no measurement code in it. The

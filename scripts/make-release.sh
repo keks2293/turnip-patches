@@ -5,6 +5,8 @@
 #     --line <ref>     the ship line in <mesa-tree>; the re-applied tree must equal it
 #     --work <dir>     staging directory (default /tmp/opencode/release-p<level>)
 #     --vulkan <ver>   Vulkan version the built library reports (vulkaninfo --summary)
+#     --stack <file>   the patch list to bundle (default patches/RELEASE-STACK.txt;
+#                      the bisect stacks of patches/stacks/ are for debug releases)
 #
 # It does what docs/release.md asks and nothing else:
 #
@@ -31,12 +33,13 @@ die() { echo "make-release: $*" >&2; exit 1; }
 [[ $# -ge 4 ]] || die "usage: make-release.sh <so> <mesa-tree> <base-sha> <level> [options]"
 so="$1"; tree="$2"; base="$3"; level="$4"; shift 4
 
-LINE="" WORK="" VULKAN="1.4"
+LINE="" WORK="" VULKAN="1.4" STACK=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --line) LINE="$2"; shift 2 ;;
         --work) WORK="$2"; shift 2 ;;
         --vulkan) VULKAN="$2"; shift 2 ;;
+        --stack) STACK="$2"; shift 2 ;;
         *) die "unknown option $1" ;;
     esac
 done
@@ -45,9 +48,12 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 [[ -f "$so" ]] || die "no library at $so"
 [[ -f "$tree/VERSION" ]] || die "$tree has no VERSION file"
 ver="$(tr -d '[:space:]' < "$tree/VERSION")"
-work="${WORK:-/tmp/opencode/release-p${level}}"
-zipname="Turnip_${ver}_p${level}.zip"
-bundle="turnip-p${level}-source-bundle.tar.gz"
+# The level is a number for a regular release (p65) and a label for a debug or bisect
+# one (bisect-clean, bisect-g1-image-formats); the "p" prefix is only for the numbers.
+if [[ "$level" =~ ^[0-9]+$ ]]; then pfx="p${level}"; else pfx="${level}"; fi
+work="${WORK:-/tmp/opencode/release-${pfx}}"
+zipname="Turnip_${ver}_${pfx}.zip"
+bundle="turnip-${pfx}-source-bundle.tar.gz"
 
 # 1. no measurement code in the source the library came from.
 knobs=$(grep -rl 'TU_IMG_INV\|TU_B2I_SYNC\|TU_DBG_RM_HIST' "$tree/src/freedreno/" 2>/dev/null || true)
@@ -55,13 +61,16 @@ knobs=$(grep -rl 'TU_IMG_INV\|TU_B2I_SYNC\|TU_DBG_RM_HIST' "$tree/src/freedreno/
 
 rm -rf "$work"; mkdir -p "$work/driver" "$work/bundle/patches"
 
-# 2. stage the bundle: exactly the files of RELEASE-STACK.txt, plus the provenance note.
-stack=("$repo/patches/RELEASE-STACK.txt")
-[[ -f "${stack[0]}" ]] || die "no patches/RELEASE-STACK.txt; run scripts/dump-patch-stack.py first"
+# 2. stage the bundle: exactly the files the stack list names - by default the release
+# set, with --stack a bisect stack (patches/stacks/, scripts/patch-index.py --stacks) -
+# plus the provenance note.
+stack=("${STACK:-$repo/patches/RELEASE-STACK.txt}")
+[[ -f "${stack[0]}" ]] || die "no stack file ${stack[0]}"
+stackname="$(basename "${stack[0]}")"
 n=0
 while read -r name; do
     [[ "$name" =~ ^#.*$ || -z "$name" ]] && continue
-    [[ -f "$repo/patches/$name" ]] || die "RELEASE-STACK lists missing patches/$name"
+    [[ -f "$repo/patches/$name" ]] || die "$stackname lists missing patches/$name"
     cp "$repo/patches/$name" "$work/bundle/patches/"
     n=$((n + 1))
 done < "${stack[0]}"
@@ -69,7 +78,7 @@ cp "$repo/patches/PATCHES.md" "$work/bundle/patches/"
 # The index of every patch file, so a reader of the bundle can see what each one is for and
 # what it depends on without the rest of the repository (scripts/patch-index.py writes it).
 [[ -f "$repo/patches/INDEX.md" ]] && cp "$repo/patches/INDEX.md" "$work/bundle/patches/"
-cp "${stack[0]}" "$work/bundle/RELEASE-STACK.txt"
+cp "${stack[0]}" "$work/bundle/$stackname"
 echo "$n patches staged"
 
 # 3. install the bundle into a detached branch at the base and hash the result.
@@ -83,7 +92,8 @@ cleanup() {
 trap cleanup EXIT
 g checkout -q -b release-bundlecheck "$base"
 g reset --hard "$base" >/dev/null
-( for p in "$work/bundle"/patches/0*.patch; do
+( shopt -s nullglob   # an empty (clean) stack applies nothing
+  for p in "$work/bundle"/patches/0*.patch; do
       g apply --check "$p" || die "$(basename "$p") does not apply to $base with plain git apply"
       g apply "$p"
   done )
@@ -106,8 +116,8 @@ cp "$so" "$work/driver/libvulkan_freedreno.so"
 cat > "$work/driver/meta.json" <<META
 {
   "schemaVersion": 1,
-  "name": "Turnip ${ver} +p${level} (A7xx Linux)",
-  "description": "Turnip A7xx Linux/glibc, MSM KMD. Mesa ${ver} (${base:0:9}) plus the patch stack of patches/RELEASE-STACK.txt. NOT an Android/Bionic build.",
+  "name": "Turnip ${ver} +${pfx} (A7xx Linux)",
+  "description": "Turnip A7xx Linux/glibc, MSM KMD. Mesa ${ver} (${base:0:9}) plus the patch stack of $stackname. NOT an Android/Bionic build.",
   "author": "keks2293",
   "packageVersion": "1",
   "vendor": "Mesa",
@@ -130,6 +140,11 @@ with zipfile.ZipFile(os.path.join(work, name), "w", zipfile.ZIP_DEFLATED) as z:
 PY
 
 # 5. HOW-TO-APPLY.txt with the numbers measured above, then the bundle itself.
+if [[ "$n" == "0" ]]; then
+    stackline="This bundle carries no patch files: the release is the base tree itself, a clean bisect artefact."
+else
+    stackline="$stackname is the ${n}-file stack, which is what the shipped library was built from;"
+fi
 cat > "$work/bundle/HOW-TO-APPLY.txt" <<TXT
 Base: mesa ${base} (VERSION ${ver})
 
@@ -137,9 +152,8 @@ Base: mesa ${base} (VERSION ${ver})
   git checkout ${base}
   for p in patches/0*.patch; do git apply --check "\$p" && git apply "\$p"; done
 
-patches/ is the ${n}-file stack, which is what the shipped library was built from;
-patches/INDEX.md says what each file does, which subsystem it touches and what it needs from
-another patch. Every
+$stackline patches/INDEX.md says what each file does, which subsystem it touches and what
+it needs from another patch. Every
 one of them passes \`git apply --check\` on the base commit above: the loop needs no
 --3way and no fuzz, and it changes ${changed} files. The loop applies the files in sorted
 order; that order was the one checked against the build branch on $(date -u +%Y-%m-%d),
@@ -175,7 +189,8 @@ Source, measurements, the test and the build rules:
   https://github.com/keks2293/turnip-patches, docs/release.md for how a release is made here.
 TXT
 
-( cd "$work/bundle" && sha256sum patches/*.patch patches/PATCHES.md patches/INDEX.md RELEASE-STACK.txt > SHA256SUMS-patches )
+( cd "$work/bundle" && shopt -s nullglob && { for p in patches/*.patch; do sha256sum "$p"; done
+    sha256sum patches/PATCHES.md patches/INDEX.md "$stackname"; } > SHA256SUMS-patches )
 ( cd "$work/bundle" && tar czf "$work/$bundle" . )
 
 echo
@@ -185,9 +200,9 @@ echo "so      ${so_hash}"
 echo "applied ${applied_hash}  (${changed} files)"
 echo
 echo "then, from $work:"
-echo "  git -C $tree tag -a ${ver}-p${level} -m 'Turnip ${ver}, patch stack p${level}' <commit>"
-echo "  git -C $tree push <github-remote> ${ver}-p${level}"
-echo "  gh release create ${ver}-p${level} --repo keks2293/turnip-patches \\"
-echo "      --title 'Turnip ${ver} + patch stack p${level} (Adreno A7xx)' \\"
+echo "  git tag -a ${ver}-${pfx} -m 'Turnip ${ver}, patch stack ${pfx}' <commit>"
+echo "  git push origin ${ver}-${pfx}"
+echo "  gh release create ${ver}-${pfx} --repo keks2293/turnip-patches \\"
+echo "      --title 'Turnip ${ver} + ${pfx} (Adreno A7xx)' \\"
 echo "      --notes-file <notes.md> \\"
 echo "      $work/$zipname#${zipname} $work/$bundle"
