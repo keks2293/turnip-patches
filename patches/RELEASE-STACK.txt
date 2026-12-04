@@ -1,11 +1,12 @@
 # The release set, in the order the commits sit in the ship line, onto Mesa
 # 27.0.0-devel adb5358d556
-# (2026-12-04, line fa0d73fd76e = branch release-27.0.0-p63). Written by
+# (2026-12-04, line 5aabec2fcda = branch release-27.0.0-p65). Written by
 # scripts/dump-patch-stack.py; the source bundle
 # carries exactly these files. Applying them in sorted file order - the loop in
 # HOW-TO-APPLY.txt - gives the same tree, and that is the order that is checked.
 # 0062 sits after 0048 in both orders on purpose: its hunk context is the layer
-# loop 0048 restructures.
+# loop 0048 restructures.  0064 is the correctness fix for the format-list
+# predicates introduced by 0004/0005/0010.
 # Everything else in patches/ is a candidate that is not in the shipped line -
 # see README "Relations between the patches".
 0004-turnip-sparse-residency-gate-lift.patch
@@ -42,3 +43,4 @@
 0061-turnip-tile-end-wfi-default-off.patch
 0048-turnip-msaa-store-setup-hoist.patch
 0062-turnip-gmem-store-ccu-clean-hoist.patch
+0064-turnip-mutable-list-base-format.patch

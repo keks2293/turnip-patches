@@ -312,6 +312,50 @@ passes on all four files, `VK_DRIVER_FILES` pointing at the extracted zip gives
 device, and the sparse/layout suite re-run on the extracted library gives 94 EXACT /
 0 MISMATCH. So the published bytes are the bytes that passed.
 
+## Provenance of `27.0.0-devel-p65`
+
+The first release published on the squashed history: the repository is one commit,
+and the tags, releases and assets of `p14`, `p61`, `p62`, `p63` and `p64` were removed
+on 2026-12-04. Their numbers below stay as the record of those stacks; each of them is a
+prefix of `patches/RELEASE-STACK.txt` minus the patches newer than it.
+
+| asset | sha256 |
+|---|---|
+| `Turnip_27.0.0-devel_p65.zip` | `4ac65440ee1e2be7a6276440ae50573163165bd0d41176b205ed3d8ab44c2126` |
+| `turnip-p65-source-bundle.tar.gz` | `c12bba3c988505fba549c42544429a54c78f0ea3d0085732c617e1b1b47b27b0` |
+
+Library: `sha256 40859994d9c1d559a5b3478167cf2c9ec3d529b9a6c3dd9adca484eafa7df7c0`,
+Mesa `27.0.0-devel` @ `adb5358d556`, Vulkan `1.4.368`, aarch64 + MSM KMD. Built twice
+from the same tree (`out/p65-a`, `out/p65-b`; `/tmp/opencode/build-p65-a.log`,
+`build-p65-b.log`) and the two `.so` files hash identical (checklist 2). Ship line:
+branch `release-27.0.0-p65` @ `5aabec2fcda`, tree `dd9bee7b7959fec33a2f2edd747832f0b7d791c3`.
+
+What is on the line: the p64 stack plus `patches/0064-turnip-mutable-list-base-format.patch`,
+35 files. 0064 is a correctness fix, not a perf change: the four format-list predicates
+answer about `{base} U pViewFormats` instead of the list alone, and the single-member UBWC
+bypass is gone. Measured on the device before shipping (`tests/a740-format-list-base-probe.c`,
+`results/fmt-list-base-0064.log`): the same format set spelled without the base was tiled
+and compressed and read back wrong - 1536/2048 words for `R8G8_UNORM+{R16_UNORM}`, 512/2048
+for `R16_UNORM+{R8G8_UNORM}` - while the spelling with the base was linear and byte-exact;
+with 0064 both spellings report the same memreq and 0/2048. The probe also catches the
+opposite sign of the same bug, `NV12+{NV12}` 0x4000 against `NV12+{NV12,NV12}` 0x2000 on
+p64, now both 0x4000.
+
+The gen3 part of that change (A750 and a8xx answer format-independently, and this device
+is gen2) is settled by enumeration rather than by hardware: `tests/host-format-list-gate-table.c`
+runs the old and the new predicate over the compat table under both property sets and the
+result is in `results/fmt-list-base-gate-table.log` - the gen3 branch is untouched, only
+the set of lists reaching it changes, and no self-list loses the gate.
+
+Bundle installed before publishing, as usual: 35/35 staged files pass plain `git apply
+--check` on `adb5358d556` with no `--3way` and no fuzz, the applied diff is
+`13f879f3c084ef3ee4b3793a8618053d980821082c6a78bca3c2a67d00ae9ea3` over 17 files, and that
+tree is identical to `release-27.0.0-p65` (`scripts/make-release.sh --line`). Gate on
+exactly this library: `rp6-vkd3d-sparse-test` 94 EXACT / 0 MISMATCH, `results/test-p65-ship.log`.
+Targeted Vulkan CTS: not run for this release. No timing was taken for 0064: the release
+claims no speed number, the line's number stays
+`results/bench-p63-stack-vs-stock27.log` (-13.24% forced GMEM, -9.61% default tuner).
+
 ## Publishing
 
 The release is created over the API, so it needs a token; SSH alone can push
@@ -345,3 +389,4 @@ that the release points at a commit that exists on the remote.
 | `27.0.0-devel-p62` | 04.12.2026 | the p61 stack plus 0009 restored (NV12 + MUTABLE keeps its tiles): 33 patches, same base `adb5358d556`, `.so` `6041d017ab96` built twice byte-identical, sparse and layout suite 94/94 on exactly that library, CTS not run. 0009 priced natively before shipping: mutable NV12 -17.55% gpu_ns, layout-mismatch copy -53.75%, control phase neutral - `results/nv12-0009-ab.log`. Line rebuilt from the patch files, not grown - see "Provenance of `27.0.0-devel-p62`". |
 | `27.0.0-devel-p63` | 04.12.2026 | the p62 stack plus 0062 (was candidate 0043): the multi-layer slow GMEM store defers its CCU clean to after the layer loop. 34 patches, same base `adb5358d556`, `.so` `4bbd4fb62879` built three times byte-identical, sparse and layout suite 94/94 on exactly that library plus both layer probes byte-exact, CTS not run. Priced on this base before shipping: -0.96% gpu_ns at 8 layers/517x293, -1.04% and -7.63% at 16 layers, neutral at 4 layers and in every SYSMEM control - `results/bench-0062-cp-store.log`, packets `results/rd-0062-counts.log`. Renumbered 0043 -> 0062 so the sorted apply order keeps it after 0048 - see "Provenance of `27.0.0-devel-p63`". |
 | `27.0.0-devel-p64` | 04.12.2026 | the same 34 patches as p63, text-only: the NV12 comment and the `TU_DEBUG=perf` message in 0009 now describe what 0009 does (UBWC off, tiles kept), with 0014 and 0050 re-exported because their hunks sit in that comment's context. `.so` `304b3e86fee3` built twice byte-identical, 94/94 on exactly that library - `results/test-p64-ship.log`. No behaviour or measurement change. |
+| `27.0.0-devel-p65` | 04.12.2026 | the p64 stack plus 0064 (a mutable image's own format counts in its format-list layout decision): 35 patches, same base `adb5358d556`, `.so` `40859994d9c1` built twice byte-identical, sparse and layout suite 94/94 on exactly that library, CTS not run, no timing claim - the gate is byte-exactness (`results/fmt-list-base-0064.log`, `results/test-p65-ship.log`). First release on the squashed history; the tags and assets of the rows above were deleted on 2026-12-04 and are not downloadable - see "Provenance of `27.0.0-devel-p65`". |

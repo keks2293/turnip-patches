@@ -13,14 +13,23 @@
 #   D base R16_UNORM,  list {R8G8_UNORM}             vs E {R8G8_UNORM, R16_UNORM}
 #
 # Layout must agree and readback must be EXACT for both pairs.  Exit code is
-# nonzero when either disagrees.  The self-list rows are informational: they
-# show that naming only the base still keeps the base's own tiled+UBWC layout.
+# nonzero when either disagrees.  The self-list rows are informational: they show
+# that naming only the base (or naming it twice) keeps the base's own layout.
+#
+# The NV12 rows are the one family where the fix moves the answer the permissive
+# way, and they show the bug had both directions: p64 gives 0x4000 for {NV12} and
+# 0x2000 for {NV12, NV12}, two spellings of one set, because NV12's entry in
+# fd6_ubwc_compat_mode() is UNKNOWN_COMPAT and the old predicate anchored on the
+# first list member.  With 0064 both spellings give 0x4000.
 
 === p64 (before) ===
 device: Turnip Adreno (TM) 740
 self-list R8G8_UNORM + {R8G8_UNORM}: memreq 0x2000
 self-list R16_UNORM  + {R16_UNORM}:  memreq 0x3000
 self-list BGRA8_UNORM + {BGRA8_UNORM}: memreq 0x3000
+self-list R8G8_UNORM + {R8G8,R8G8}: memreq 0x2000
+self-list NV12 + {NV12}: memreq 0x4000
+self-list NV12 + {NV12,NV12}: memreq 0x2000
 A base-omitted vs B control: memreq 0x2000 vs 0x1000 - layout DIFFERS
 D base-omitted vs E control: memreq 0x3000 vs 0x1000 - layout DIFFERS
   first diff at (16,0): 00000000 vs 3f004080
@@ -29,11 +38,14 @@ A base-omitted vs B control: 1536 of 2048 words differ - MISMATCH
 D base-omitted vs E control: 512 of 2048 words differ - MISMATCH
 exit=1
 
-=== p64 + 0064 (after) ===
+=== p65 release library (the +0064 build, sha256 40859994d9c1d559a5b3478167cf2c9ec3d529b9a6c3dd9adca484eafa7df7c0) ===
 device: Turnip Adreno (TM) 740
 self-list R8G8_UNORM + {R8G8_UNORM}: memreq 0x2000
 self-list R16_UNORM  + {R16_UNORM}:  memreq 0x3000
 self-list BGRA8_UNORM + {BGRA8_UNORM}: memreq 0x3000
+self-list R8G8_UNORM + {R8G8,R8G8}: memreq 0x2000
+self-list NV12 + {NV12}: memreq 0x4000
+self-list NV12 + {NV12,NV12}: memreq 0x4000
 A base-omitted vs B control: memreq 0x1000 vs 0x1000 - layout AGREES
 D base-omitted vs E control: memreq 0x1000 vs 0x1000 - layout AGREES
 A base-omitted vs B control: 0 of 2048 words differ - EXACT

@@ -17,3 +17,4 @@ results/game-patched-*.log
 results/rd/*.txt
 
 __pycache__/
+tests/host-format-list-gate-table

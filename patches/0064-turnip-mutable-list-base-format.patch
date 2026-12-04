@@ -4,7 +4,7 @@ Relations: applies after 0004 (which introduced the format-list predicates
 and the force-linear query), 0005 (uniform swaps) and 0050 (naming).  It is a
 correctness fix found while checking whether the image's own format may be
 missing from its pViewFormats; the deterministic suite shows no path that
-depended on the single-member bypass.  Candidate, not in the release set.
+depended on the single-member bypass.  Shipped in 27.0.0-devel-p65.
 
 What is wrong.  tu6_mutable_format_list_ubwc_compatible(),
 tu6_format_list_has_swaps(), tu6_format_list_swaps_are_uniform() and
@@ -52,9 +52,42 @@ What is untouched.  A list that already contains the base produces the same
 set and the same answer as before.  Self-lists keep UBWC and tiling: the probe
 reports R8G8+{R8G8} 0x2000, R16+{R16} 0x3000 and BGRA8+{BGRA8} 0x3000,
 identical to p64; B8G8R8A8+{R8G8B8A8} stays linear.  NV12 keeps the 0009
-split: UBWC off, tiles kept.  The gen3 format-independent path does not change
-its answer.  The deterministic suite is unchanged: 94 EXACT / 0 MISMATCH on
-the patched build (results/test-0064-fmtfix.log).
+split: UBWC off, tiles kept.  The deterministic suite is unchanged: 94 EXACT /
+0 MISMATCH on the release library (results/test-p65-ship.log).
+
+Parts that answer format-independently (ubwc_all_formats_compatible: gen3, so
+A750, and a8xx) keep their fast path exactly as it is: the branch
+tu6_tiled_layout_is_format_independent() -> is_mutable = true is not edited,
+tiles are still kept and UBWC is still decided by format_list_ubwc_possible().
+What changes there is only which lists reach it, because the gate in front of
+it now counts the base.  A750 with base B8G8R8A8_UNORM and list {R32_UINT}:
+before, the single-member bypass returned "compatible", so the block was
+skipped - UBWC kept and no MUTABLEEN; now the two compat types differ
+(FD6_UBWC_B8G8R8A8_INT vs FD6_UBWC_R32_INT, freedreno_ubwc.h:34), so the gen3
+branch is taken - still tiled, MUTABLEEN set, UBWC kept as long as the member
+compresses.  Both directions of that move are the gen3 model (one storage
+description for the whole set, stated in the descriptor); neither can reach the
+linear fallback, which these parts never take.
+
+Because A740 is gen2, that sentence cannot be measured on this device, so it is
+enumerated instead: tests/host-format-list-gate-table.c runs the old and the new
+predicate over every format fd6_ubwc_compat_mode() names plus the ones it leaves
+UNKNOWN, under the a7xx_gen2 and a7xx_gen3 property sets
+(results/fmt-list-base-gate-table.log).  Both parts change answer on 1266 of
+1369 one-member lists and 3235 of 50653 two-member ones; 4494 lists become
+incompatible and 7 become compatible.  Those 7 are one shape: a list that
+repeats the base of a format whose table entry is UNKNOWN_COMPAT (R8_UNORM,
+R8_UINT, B5G6R5_UNORM, A1R5G5B5_UNORM, Z24, Z32, NV12).  The depth entries are
+unreachable - tu_image_init() guards the mutable block with
+!vk_format_is_depth_or_stencil, and the create-refusal query answers depth right
+after the gate.  NV12 is reachable, and the probe measures it on the 740: p64
+reports memreq 0x4000 for {NV12} and 0x2000 for {NV12, NV12}, two spellings of
+one set, so the old code was wrong in both directions; with this patch both
+report 0x4000.  No self-list loses the gate: 0 of 37.
+
+For the record, the NV12 answer of the create-refusal query does not change its
+reach either: the only caller of tu6_mutable_format_list_forces_linear() already
+refuses every multi-planar format before it gets there (tu_formats.cc:950-952).
 
 diff --git a/src/freedreno/vulkan/tu_formats.cc b/src/freedreno/vulkan/tu_formats.cc
 index 3e5f0aade55..e037b9cb9f6 100644

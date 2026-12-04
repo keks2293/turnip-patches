@@ -440,7 +440,12 @@ main(void)
     */
    static const VkFormat self16[] = {VK_FORMAT_R16_UNORM};
    static const VkFormat self_r8g8[] = {VK_FORMAT_R8G8_UNORM};
+   static const VkFormat self_r8g8_twice[] = {VK_FORMAT_R8G8_UNORM,
+                                              VK_FORMAT_R8G8_UNORM};
    static const VkFormat self_bgra[] = {VK_FORMAT_B8G8R8A8_UNORM};
+   static const VkFormat self_nv12[] = {VK_FORMAT_G8_B8R8_2PLANE_420_UNORM};
+   static const VkFormat self_nv12_twice[] = {VK_FORMAT_G8_B8R8_2PLANE_420_UNORM,
+                                              VK_FORMAT_G8_B8R8_2PLANE_420_UNORM};
    printf("self-list R8G8_UNORM + {R8G8_UNORM}: memreq 0x%llx\n",
           (unsigned long long) query_size(VK_FORMAT_R8G8_UNORM, self_r8g8, 1));
    printf("self-list R16_UNORM  + {R16_UNORM}:  memreq 0x%llx\n",
@@ -448,6 +453,23 @@ main(void)
    printf("self-list BGRA8_UNORM + {BGRA8_UNORM}: memreq 0x%llx\n",
           (unsigned long long) query_size(VK_FORMAT_B8G8R8A8_UNORM, self_bgra,
                                           1));
+   printf("self-list R8G8_UNORM + {R8G8,R8G8}: memreq 0x%llx\n",
+          (unsigned long long) query_size(VK_FORMAT_R8G8_UNORM, self_r8g8_twice,
+                                          2));
+
+   /* The one family where the fix changes the answer in the permissive
+    * direction: a list that repeats the base of a format the compat table does
+    * not name.  p64 short-circuited the one-member spelling to "compatible"
+    * but answered "not compatible" for the same set written twice, because the
+    * base's own table entry is UNKNOWN.  The set is the same, so the two
+    * spellings must now agree here too.
+    */
+   printf("self-list NV12 + {NV12}: memreq 0x%llx\n",
+          (unsigned long long) query_size(VK_FORMAT_G8_B8R8_2PLANE_420_UNORM,
+                                          self_nv12, 1));
+   printf("self-list NV12 + {NV12,NV12}: memreq 0x%llx\n",
+          (unsigned long long) query_size(VK_FORMAT_G8_B8R8_2PLANE_420_UNORM,
+                                          self_nv12_twice, 2));
 
    /* A and B describe the same format set, and so do D and E: the layout must
     * not depend on whether the base was spelled out in the list.  This uses

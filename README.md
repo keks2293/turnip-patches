@@ -24,27 +24,38 @@ as zeros.
 ## Prebuilt driver
 
 Releases: <https://github.com/keks2293/turnip-patches/releases>. The current
-one is [`27.0.0-devel-p64`](https://github.com/keks2293/turnip-patches/releases/tag/27.0.0-devel-p64):
+one is [`27.0.0-devel-p65`](https://github.com/keks2293/turnip-patches/releases/tag/27.0.0-devel-p65):
 
 | asset | what it is |
 |---|---|
-| `Turnip_27.0.0-devel_p64.zip` | `libvulkan_freedreno.so` (the tested binary, unstripped), `freedreno_icd.json`, `meta.json` for driver managers, `README.txt`, `SHA256SUMS` |
-| `turnip-p64-source-bundle.tar.gz` | the 34 patch files of `patches/RELEASE-STACK.txt` + `HOW-TO-APPLY.txt`: the Mesa base commit, the sha256 of the applied diff, the build command |
+| `Turnip_27.0.0-devel_p65.zip` | `libvulkan_freedreno.so` (the tested binary, unstripped), `freedreno_icd.json`, `meta.json` for driver managers, `README.txt`, `SHA256SUMS` |
+| `turnip-p65-source-bundle.tar.gz` | the 35 patch files of `patches/RELEASE-STACK.txt` + `HOW-TO-APPLY.txt`: the Mesa base commit, the sha256 of the applied diff, the build command |
 
-The library is `sha256 304b3e86fee311cd0bad475ec7b272be5e68f327fc853c8da85e509e70f3f164`
-(Mesa `27.0.0-devel` @ `adb5358d556`, stack 0004-0026/0048/0050/0051/0053/0056-0062,
+The library is `sha256 40859994d9c1d559a5b3478167cf2c9ec3d529b9a6c3dd9adca484eafa7df7c0`
+(Mesa `27.0.0-devel` @ `adb5358d556`, stack 0004-0026/0048/0050/0051/0053/0056-0062/0064,
 aarch64 Linux/glibc + MSM KMD - not an Android build). It is the binary the 94 EXACT /
-0 MISMATCH matrix in `results/test-p64-ship.log` was run on, and re-applying the bundle's
+0 MISMATCH matrix in `results/test-p65-ship.log` was run on, and re-applying the bundle's
 patches in sorted order to a clean `adb5358d556` gives the applied diff
-`840d87eaf9ef36e911eef406d48f2ee684352266c014f74e0e1558b6bc63722a` (17 files) - the tree
-it was built from. p64 is a text-only step over p63: it folds the NV12 comment and the
-`TU_DEBUG=perf` message into 0009 (both described the linear fallback 0009 deletes) and
-re-exports 0014 and 0050 because their hunks sit in that comment's context; the p63 -> p64
-diff is 5 insertions / 4 deletions in one file. Two things are not claimed for it: targeted Vulkan CTS was not run, and
-the per-patch GPU numbers in the patch headers were measured on the pre-rebase branch. The
-line as a whole is measured on this base: against a clean no-patch build of the same
-commit it is **-13.24% gpu_ns with the render mode forced to GMEM and -9.61% under the
-default tuner** on a five-pass 1080p chain (`results/bench-p63-stack-vs-stock27.log`).
+`13f879f3c084ef3ee4b3793a8618053d980821082c6a78bca3c2a67d00ae9ea3` (17 files) - the tree
+it was built from, branch `release-27.0.0-p65` @ `5aabec2fcda`.
+
+p65 is one patch over p64, and it is a correctness fix. `VkImageFormatListCreateInfo`
+lists the *other* formats an image may be viewed as; the image's own format is always a
+legal view, so the set the layout has to describe is `{base} U pViewFormats`. The four
+format-list predicates compared only the list members, and the UBWC one short-circuited a
+one-member list to true, so an image whose list omitted its base kept tiled+UBWC while the
+same set written out went linear: on the 740 `R8G8_UNORM+{R16_UNORM}` reported memreq
+0x2000 against the control's 0x1000 and read back with 1536 of 2048 words differing
+through the shared view, and `R16_UNORM+{R8G8_UNORM}` was 0x3000 against 0x1000 with 512
+differing. With 0064 both spellings report the same memreq and 0 of 2048
+(`tests/a740-format-list-base-probe.c`, `results/fmt-list-base-0064.log`), a list that
+names only the base keeps the base's own layout, and the suite is unchanged at 94 EXACT /
+0 MISMATCH. 0064 claims no timing number. Two things are not claimed for the release
+either: targeted Vulkan CTS was not run, and the per-patch GPU numbers in the patch headers
+were measured on the pre-rebase branch. The line as a whole is measured on this base:
+against a clean no-patch build of the same commit it is **-13.24% gpu_ns with the render
+mode forced to GMEM and -9.61% under the default tuner** on a five-pass 1080p chain
+(`results/bench-p63-stack-vs-stock27.log`).
 
 0009 is back on the line since p62: an NV12 image created with
 `VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT` keeps its tiling instead of being forced linear.
@@ -57,24 +68,24 @@ the copy is TILE6_3<->TILE6_3 instead of TILE6_3<->linear) is **-53.75%**, 216x 
 candidate spread; and the plain phase (NV12 without MUTABLE, a code path 0009 does not
 touch) moves -0.91%, i.e. the internal control is flat. The ArmadOS
 device-image patches 0001-0003 are still not here - they live in `patches/armada/` and get
-0009 shipped in p63 with its two stale texts; p64 rewrites them inside the patch
-(comment says the image loses UBWC but keeps its tiles, message says "Disabling UBWC"),
-so the source line and the binary now describe the same behaviour. No measurement was
-re-run: the change is comment and format string, and the suite was re-run on the new
-library instead (`results/test-p64-ship.log`).
+substituted into a distro's mesa spec (see `image-build/README.md`).
 
-substituted into a distro's mesa spec (see `image-build/README.md`). The previous releases,
-[`27.0.0-devel-p62`](https://github.com/keks2293/turnip-patches/releases/tag/27.0.0-devel-p62)
-(the first line with 0009 back, `.so` `6041d017ab96`) and
-[`27.0.0-devel-p14`](https://github.com/keks2293/turnip-patches/releases/tag/27.0.0-devel-p14)
-(`.so` `c17d02bcaae9`, the stack that carried 0009 while it was still in the old form), stay
-published as the history of those stacks.
+p63 shipped 0009 with two stale texts; p64 rewrote them inside the patch (the comment says
+the image loses UBWC but keeps its tiles, the message says "Disabling UBWC"), so the source
+line and the binary describe the same behaviour; that release changed nothing else and
+re-ran the suite on the new library (`results/test-p64-ship.log`).
+
+The tags, releases and assets of the earlier stacks (`27.0.0-devel-p14`, `-p61`, `-p62`,
+`-p63`, `-p64`) were removed on 2026-12-04, when the repository history was squashed to one
+commit. Their composition, hashes and verdicts stay in the History table of
+`docs/release.md`, and every one of those stacks is a prefix of the patch set in this
+repository: `patches/RELEASE-STACK.txt` minus the patches newer than it.
 
 Run against it without installing anything:
 
 ```sh
-unzip Turnip_27.0.0-devel_p64.zip -d turnip-p64
-export VK_DRIVER_FILES=$PWD/turnip-p64/freedreno_icd.json
+unzip Turnip_27.0.0-devel_p65.zip -d turnip-p65
+export VK_DRIVER_FILES=$PWD/turnip-p65/freedreno_icd.json
 vulkaninfo --summary | grep -E 'deviceName|driverInfo'
 ```
 
@@ -89,9 +100,9 @@ release is made and what to check before publishing - `docs/release.md`.
 | `docs/analysis.md` | the analysis: symptom, cause, measurements, applicability boundaries, reproduction; `docs/rp6-vkd3d-analysis.md` - the original short analysis (21.09.2026) it grew out of; `docs/a740-cts-bench-validation.md` - targeted CTS and deterministic benchmark gate for 0015-0026; `docs/a740-architecture-audit.md` and `docs/a740-small-rp-autotune.md` - A740 render-mode/tiling and small-renderpass autotuner evidence |
 | `docs/mesa-27-plan.md` | the move to Mesa 27.0-devel: the rebase matrix of 0001-0014, what changed upstream, the build rules with the cache in `/tmp` |
 | `docs/release.md` | how a driver release is made here: the tree that must be built, the hashes to record, the checklist before publishing |
-| `patches/` | the release set is the 34 files listed in `patches/RELEASE-STACK.txt` (0004-0026, 0048, 0050, 0051, 0053, 0056-0062), regenerated from the shipped commits by `scripts/dump-patch-stack.py`; the other numbers in the directory (0030, 0033, 0034, 0036-0042, 0044-0047, 0052, 0064) are measured candidates that are in no release, and 0045/0046 are alternatives to each other; `patches/armada/` - the three ArmadOS image patches (0001-0003), which are not part of a release; `patches/diag/` - diagnostic-only 0027-0032 and the nv12-ab kit; `patches/dropped/` - retained provenance (the 0009 drop-and-restore note; 0035 and 0049 were deleted, their sha256 recorded under "Relations"); `PATCHES.md` - the origin of the armada trio and why the release files are generated |
+| `patches/` | the release set is the 35 files listed in `patches/RELEASE-STACK.txt` (0004-0026, 0048, 0050, 0051, 0053, 0056-0062, 0064), regenerated from the shipped commits by `scripts/dump-patch-stack.py`; the other numbers in the directory (0030, 0033, 0034, 0036-0042, 0044-0047, 0052) are measured candidates that are in no release, and 0045/0046 are alternatives to each other; `patches/armada/` - the three ArmadOS image patches (0001-0003), which are not part of a release; `patches/diag/` - diagnostic-only 0027-0032 and the nv12-ab kit; `patches/dropped/` - retained provenance (the 0009 drop-and-restore note; 0035 and 0049 were deleted, their sha256 recorded under "Relations"); `PATCHES.md` - the origin of the armada trio and why the release files are generated |
 | `experiments/` | `exp-1`-`exp-15` - **not** for commit: reproducible checks of the analysis' conclusions (exp-12 was retired 18.11, the verdict is in `analysis.md` §21.9) |
-| `tests/` | `rp6-vkd3d-sparse-test.c`, `a740-copy-mutable-probe.c`, `a740-format-list-base-probe.c`, `a740-clear-attachments-probe.c`, `a740-unaligned-i2b-probe.c`, `a740-secondary-dirty-probe.c`, `a740-secondary-tessellation-suspend-probe.c`, `a740-candidates-bench.c`, `a740-0018-copy-bench.c`, `a740-staged-copy-batch.c`, `a740-copy-buffer-regions-probe.c`, `a740-buffer-image-regions-probe.c`, `a740-query-reset-probe.c`, `a740-lrz-clear-probe.c`, `a740-image-copy-regions-probe.c`, `a740-blit-regions-probe.c`, `a740-gmem-store-layers-probe.c`, `a740-image-clear-ranges-probe.c`, `a740-depth-clear-mips-probe.c`, `a740-lrz-tile-probe.c`, `a740-rp-bench.c` (the
+| `tests/` | `rp6-vkd3d-sparse-test.c`, `a740-copy-mutable-probe.c`, `a740-format-list-base-probe.c`, `host-format-list-gate-table.c` (host-side, no GPU: the 0064 gate enumerated over the compat table for gen2 and gen3), `a740-clear-attachments-probe.c`, `a740-unaligned-i2b-probe.c`, `a740-secondary-dirty-probe.c`, `a740-secondary-tessellation-suspend-probe.c`, `a740-candidates-bench.c`, `a740-0018-copy-bench.c`, `a740-staged-copy-batch.c`, `a740-copy-buffer-regions-probe.c`, `a740-buffer-image-regions-probe.c`, `a740-query-reset-probe.c`, `a740-lrz-clear-probe.c`, `a740-image-copy-regions-probe.c`, `a740-blit-regions-probe.c`, `a740-gmem-store-layers-probe.c`, `a740-image-clear-ranges-probe.c`, `a740-depth-clear-mips-probe.c`, `a740-lrz-tile-probe.c`, `a740-rp-bench.c` (the
 many-tile / many-renderpass measurement vehicle, with `a740-rp-*.glsl` shaders) +
 shaders; every result was obtained with these probes/tests |
 | `scripts/` | build and runs, including the experiment script, game launch (`run-game.sh` with `GAME=re4|teardown`, `run-game-ab.sh` for alternating ICD rounds, `stutter-report.py` and `stall-cause-{sampler,report}.py` for the frametime tail and its system-side causes, `game-menu-ab-report.py` for a fixed-window game A/B with scene/clock/memory gates, `with-agent-off.sh` to run any command with the agent stopped and reopen it afterwards, `clean-tmp.sh` for the tmpfs-is-RAM precondition), and the CTS/benchmark runners (`run-cts.sh`, `select-cts-cases.py`, `summarize-cts.py`, `run-bench.sh`, `summarize-bench.py`, `run-staged-copy-ab.sh`, `run-rp-bench-ab.sh` + `curate-rp-bench-log.py` for the many-tile vehicle,
@@ -150,7 +161,7 @@ be lost.
 | **0041 candidate** | `vkCmdBlitImage2()` emits one A2D setup for regions with matching blit state | candidate only: `patches/0041-...`; five setup registers 16->1 with coordinates and CP_BLIT unchanged, byte-exact multi-region probe, targeted CTS green; no benchmark claim (`results/rd-0041-counts.log`) |
 | **0042 candidate** | slow CP_BLIT GMEM store emits one A2D setup per plane instead of per layer | candidate only: `patches/0042-...`; six setup registers 4->1 with destination writes and CP_BLIT unchanged, four-layer byte-exact probe, targeted CTS green; no benchmark claim (`results/rd-0042-counts.log`) |
 | **0062** shipped in p63 | a simple multi-layer GMEM store defers its CCU clean until after the layer loop instead of one after every `CP_BLIT` | `patches/0062-...`, numbered 0043 until it joined the release set. Packet side (both arms on `adb5358d556`): 16 `CP_BLIT` on both arms, in-render cleans 16 -> 1, totals 18 -> 3 (`results/rd-0062-counts.log`). Time side, `tests/a740-cp-store-bench.c` ABBA against the p62 library, `TU_DEBUG=gmem`, every run dominant 680 MHz: **-0.96% gpu_ns at 8 layers/517x293** (5.5x the run-to-run floor), **-1.04% at 16 layers/517x293** (7.7x), **-7.63% at 16 layers/13x11** (3.0x) - about 80-115 ns per deferred clean - and neutral at 4 layers/13x11. Controls: the same four shapes without `TU_DEBUG=gmem`, where the autotuner keeps the pass in SYSMEM and the code is not reached, all sit inside the floor. A single-layer store never meets the `layers > 1` gate, so the common case is untouched. Both layer probes byte-exact on the candidate, identical colour hash on the MSAA one; targeted CTS not re-run on this base (`results/bench-0062-cp-store.log`) |
-| **0064 candidate, correctness** | a mutable image's own format is a view too: the four format-list predicates answer about `{base} U list`, and the single-member UBWC bypass goes away | candidate only: `patches/0064-...`; on the 740 an image whose list omits the base (`R8G8_UNORM+{R16_UNORM}`, `R16_UNORM+{R8G8_UNORM}`) stayed tiled+UBWC and read back wrong through the shared view - 1536/2048 and 512/2048 words differ from the control, while the same set written out (`{R16,R8G8}` / `{R8G8,R16}`) is linear and EXACT; with the patch both spellings report the same memreq and 0/2048; self-lists keep UBWC (`R8G8+{R8G8}` 0x2000, `R16+{R16}` 0x3000, `BGRA8+{BGRA8}` 0x3000, identical to p64), suite 94 EXACT / 0 MISMATCH, no timing claim (`results/fmt-list-base-0064.log`, `results/test-0064-fmtfix.log`) |
+| **0064 shipped in p65, correctness** | a mutable image's own format is a view too: the four format-list predicates answer about `{base} U list`, and the single-member UBWC bypass goes away | `patches/0064-...`; on the 740 an image whose list omits the base (`R8G8_UNORM+{R16_UNORM}`, `R16_UNORM+{R8G8_UNORM}`) stayed tiled+UBWC and read back wrong through the shared view - 1536/2048 and 512/2048 words differ from the control, while the same set written out (`{R16,R8G8}` / `{R8G8,R16}`) is linear and EXACT; with the patch both spellings report the same memreq and 0/2048; self-lists keep UBWC (`R8G8+{R8G8}` 0x2000, `R16+{R16}` 0x3000, `BGRA8+{BGRA8}` 0x3000, identical to p64), suite 94 EXACT / 0 MISMATCH on the release library, no timing claim (`results/fmt-list-base-0064.log`, `results/test-p65-ship.log`). The bug is two-directional: `NV12+{NV12}` reads 0x4000 while `NV12+{NV12,NV12}` reads 0x2000 on p64, because NV12's compat entry is `UNKNOWN_COMPAT` and the old predicate anchored on the first member - with 0064 both are 0x4000. The gen3 half cannot be measured on a 740 (gen2), so it is enumerated instead: `tests/host-format-list-gate-table.c` runs both predicates over the compat table under the gen2 and gen3 property sets - 1266 of 1369 one-member lists change answer, 4494 become incompatible and 7 become compatible, and those 7 are all "list repeats a base the table does not name", the NV12 shape above; no self-list loses the gate (0 of 37). The gen3 branch itself (tiles kept + `is_mutable`) is untouched, only the set reaching it changes (`results/fmt-list-base-gate-table.log`) |
 | **0045 candidate** | `vkCmdClearColorImage()` emits one generic clear setup for all ranges | candidate only: `patches/0045-...`; RB_CLEAR_TARGET 9->2 and RB_RESOLVE_CNTL_0 8->1 with per-range state unchanged, eight-layer byte-exact probe, targeted CTS green; no benchmark claim (`results/rd-0045-counts.log`) |
 | **0046 candidate** | `vkCmdClearDepthStencilImage()` emits one generic clear setup for all ranges | candidate only: `patches/0046-...`; RB_CLEAR_TARGET 9->2 and RB_RESOLVE_CNTL_0 8->1 with per-range state unchanged, eight-mip byte-exact probe, targeted CTS green; standalone alternative to 0045; no benchmark claim (`results/rd-0046-counts.log`) |
 | **0047 candidate** | combined color+depth/stencil generic clear range setup hoist | candidate only: `patches/0047-...`; both clear submits show RB_CLEAR_TARGET 9->2 and RB_RESOLVE_CNTL_0 8->1, reuses 0045/0046 probes, targeted CTS green; supersedes 0045+0046 as a single patch; no benchmark claim (`results/rd-0047-counts.log`) |
@@ -182,7 +193,7 @@ frame — 120 of them `GROUP_ID 10`**), still unattributed. Decode pitfall kept:
 Relations between the patches (details in each header, the `Relations:`
 line): 0010 requires 0005 (which adds
 `tu6_format_list_swaps_are_uniform()`); 0064 requires 0004, 0005 and 0050 and
-is a candidate; 0009 builds on the 0004 refusal;
+ships in p65; 0009 builds on the 0004 refusal;
 0013 needs nothing; 0014 needs 0004 only because
 `tu6_mutable_format_list_forces_linear()` appears there; 0013 is required for
 the 0014 content check (the fill is a buffer->image copy);

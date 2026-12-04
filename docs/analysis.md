@@ -3147,3 +3147,33 @@ base format, not against the other entries (`radv_image.c:165-180`). A list
 that already contains the base produces the same set and the same answer as
 before; the deterministic suite is unchanged at 94 EXACT / 0 MISMATCH
 (`results/test-0064-fmtfix.log`).
+
+The same bug has the opposite sign too, which is what says the invariant (one
+set, one answer) is the thing to fix rather than the direction. NV12 has no entry
+in `fd6_ubwc_compat_mode()` - it answers `FD6_UBWC_UNKNOWN_COMPAT` - and the old
+predicate anchored on `pViewFormats[0]`, so it asked "is the first member known?"
+rather than "is the storage the same?". On the 740 (`results/fmt-list-base-0064.log`):
+
+| list on a mutable NV12 image | p64 memreq | with 0064 |
+|---|---|---|
+| `{NV12}` | 0x4000 | 0x4000 |
+| `{NV12, NV12}` | 0x2000 | 0x4000 |
+
+Two spellings of the same set, two layouts. The one-member bypass made the first
+one "compatible" without looking, the second fell on the UNKNOWN anchor. 0064
+skips members equal to the base before consulting the table, so both keep the
+base's own layout, which is also what the single-member spelling already gave.
+
+What 0064 does to the parts that answer format-independently cannot be measured
+here - A740 is gen2, `ubwc_all_formats_compatible` is false, the branch does not
+run on this device. `tests/host-format-list-gate-table.c` enumerates the two
+predicates over the compat table instead, under the `a7xx_gen2` and `a7xx_gen3`
+property sets (`results/fmt-list-base-gate-table.log`). Both parts: 1266 of 1369
+one-member lists and 3235 of 50653 two-member lists change answer; 4494 become
+incompatible, 7 become compatible, and those 7 are the shape above - a list that
+repeats a base the table does not name. No self-list loses the gate (0 of 37).
+The gen3 branch itself is untouched: `tu6_tiled_layout_is_format_independent()`
+still decides it, tiles are still kept, `is_mutable` is still set there and UBWC
+is still decided per format by `format_list_ubwc_possible()`. What changes on
+A750 is only which lists arrive there, and they arrive in the direction gen3
+models: one storage description for the whole set, stated in the descriptor.

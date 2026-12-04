@@ -1,0 +1,375 @@
+# tests/host-format-list-gate-table.c, 2026-12-04. Host-side enumeration, not a
+# GPU run: it needs no driver and no device.  It is here because A740 is gen2, so
+# no device measurement can say what patch 0064 does to the gen3 parts (A750 and
+# a8xx), whose fast path - keep tiles, set MUTABLEEN, decide UBWC per format -
+# sits behind the gate 0064 changes.
+#
+# For every format fd6_ubwc_compat_mode() names, plus formats it does not
+# (UNKNOWN_COMPAT) and NV12, it computes the answer of the p64 predicate (members
+# compared with each other, one-member list short-circuited to true) and of the
+# 0064 predicate ({base} U list, members equal to the base skipped).  The two
+# property sets are the ones freedreno_devices.py gives a7xx_gen2 and a7xx_gen3;
+# both set ubwc_unorm_snorm_int_compatible, so the compat types are the same and
+# the only difference between the two reports is what the driver does with the
+# answer: gen2 takes the linear fallback, gen3 keeps tiles and flags the
+# descriptor.
+#
+# Build and run line is in the header of the source file.
+#
+# Reading:
+#  - gen2 and gen3: 1266 of 1369 one-member lists change answer, 3235 of 50653
+#    two-member lists.  That is the size of the hole the single-member bypass
+#    covered, not a claim about how many of those lists an app can build: the
+#    predicate is asked about the set, and a list may only name formats of the
+#    same texel block class as the base unless EXTENDED_USAGE is set too.
+#  - direction: 4494 lists become incompatible, 7 become compatible.  The 7 are
+#    all the same shape, a list that repeats the base of a format whose table
+#    entry is UNKNOWN_COMPAT (R8_UNORM, R8_UINT, B5G6R5_UNORM, A1R5G5B5_UNORM,
+#    Z24, Z32, NV12), shown below each part.  The depth ones cannot be reached
+#    from tu_image_init() (the mutable block is guarded by
+#    !vk_format_is_depth_or_stencil) and from the create-refusal query the gate
+#    is followed by a depth check that returns before any decision.  NV12 is the
+#    reachable one, and the device probe measures it: p64 gives memreq 0x4000 for
+#    {NV12} and 0x2000 for {NV12, NV12}, two spellings of one set, so the old
+#    code was wrong in both directions; 0064 gives 0x4000 for both
+#    (results/fmt-list-base-0064.log).
+#  - "self-lists that lose the gate: 0 of 37": naming only the base never makes
+#    the driver drop compression it would otherwise use.
+
+domain: 37 formats
+
+== gen2 (A740): compat types of the domain
+   R8_UNORM                   UNKNOWN
+   R8_UINT                    UNKNOWN
+   R8G8_UNORM                 R8G8_INT
+   R8G8_SRGB                  R8G8_INT
+   R8G8_SNORM                 R8G8_INT
+   R8G8_UINT                  R8G8_INT
+   R8G8B8A8_UNORM             R8G8B8A8_INT
+   R8G8B8A8_SRGB              R8G8B8A8_INT
+   R8G8B8A8_SNORM             R8G8B8A8_INT
+   R8G8B8A8_UINT              R8G8B8A8_INT
+   B8G8R8A8_UNORM             B8G8R8A8_INT
+   B8G8R8A8_SRGB              B8G8R8A8_INT
+   B8G8R8A8_SNORM             B8G8R8A8_INT
+   B8G8R8A8_UINT              B8G8R8A8_INT
+   B5G6R5_UNORM               UNKNOWN
+   A1R5G5B5_UNORM             UNKNOWN
+   R16_UNORM                  R16_INT
+   R16_UINT                   R16_INT
+   R16_FLOAT                  R16_INT
+   R16G16_UNORM               R16G16_INT
+   R16G16_UINT                R16G16_INT
+   R16G16_FLOAT               R16G16_INT
+   R16G16B16A16_UNORM         R16G16B16A16_INT
+   R16G16B16A16_UINT          R16G16B16A16_INT
+   R16G16B16A16_FLOAT         R16G16B16A16_INT
+   R32_UINT                   R32_INT
+   R32_SINT                   R32_INT
+   R32_FLOAT                  R32_INT
+   R32G32_UINT                R32G32_INT
+   R32G32_FLOAT               R32G32_INT
+   R32G32B32A32_UINT          R32G32B32A32_INT
+   R32G32B32A32_FLOAT         R32G32B32A32_INT
+   R10G10B10A2_UNORM          A2B10G10R10_INT
+   R10G10B10A2_UINT           A2B10G10R10_INT
+   Z24_UNORM_S8_UINT          UNKNOWN
+   Z32_FLOAT                  UNKNOWN
+   G8_B8R8_420_UNORM (NV12)   UNKNOWN
+
+== gen2 (A740): one-member lists where 0064 changes the answer
+   (the old answer was always true here; rows are grouped by the
+    compat type of the base and of the member)
+   base UNKNOWN                member UNKNOWN                  42 pairs   true -> false
+   base UNKNOWN                member R8G8_INT                 28 pairs   true -> false
+   base UNKNOWN                member R8G8B8A8_INT             28 pairs   true -> false
+   base UNKNOWN                member B8G8R8A8_INT             28 pairs   true -> false
+   base UNKNOWN                member R16_INT                  21 pairs   true -> false
+   base UNKNOWN                member R16G16_INT               21 pairs   true -> false
+   base UNKNOWN                member R16G16B16A16_INT         21 pairs   true -> false
+   base UNKNOWN                member R32_INT                  21 pairs   true -> false
+   base UNKNOWN                member R32G32_INT               14 pairs   true -> false
+   base UNKNOWN                member R32G32B32A32_INT         14 pairs   true -> false
+   base UNKNOWN                member A2B10G10R10_INT          14 pairs   true -> false
+   base R8G8_INT               member UNKNOWN                  28 pairs   true -> false
+   base R8G8_INT               member R8G8B8A8_INT             16 pairs   true -> false
+   base R8G8_INT               member B8G8R8A8_INT             16 pairs   true -> false
+   base R8G8_INT               member R16_INT                  12 pairs   true -> false
+   base R8G8_INT               member R16G16_INT               12 pairs   true -> false
+   base R8G8_INT               member R16G16B16A16_INT         12 pairs   true -> false
+   base R8G8_INT               member R32_INT                  12 pairs   true -> false
+   base R8G8_INT               member R32G32_INT                8 pairs   true -> false
+   base R8G8_INT               member R32G32B32A32_INT          8 pairs   true -> false
+   base R8G8_INT               member A2B10G10R10_INT           8 pairs   true -> false
+   base R8G8B8A8_INT           member UNKNOWN                  28 pairs   true -> false
+   base R8G8B8A8_INT           member R8G8_INT                 16 pairs   true -> false
+   base R8G8B8A8_INT           member B8G8R8A8_INT             16 pairs   true -> false
+   base R8G8B8A8_INT           member R16_INT                  12 pairs   true -> false
+   base R8G8B8A8_INT           member R16G16_INT               12 pairs   true -> false
+   base R8G8B8A8_INT           member R16G16B16A16_INT         12 pairs   true -> false
+   base R8G8B8A8_INT           member R32_INT                  12 pairs   true -> false
+   base R8G8B8A8_INT           member R32G32_INT                8 pairs   true -> false
+   base R8G8B8A8_INT           member R32G32B32A32_INT          8 pairs   true -> false
+   base R8G8B8A8_INT           member A2B10G10R10_INT           8 pairs   true -> false
+   base B8G8R8A8_INT           member UNKNOWN                  28 pairs   true -> false
+   base B8G8R8A8_INT           member R8G8_INT                 16 pairs   true -> false
+   base B8G8R8A8_INT           member R8G8B8A8_INT             16 pairs   true -> false
+   base B8G8R8A8_INT           member R16_INT                  12 pairs   true -> false
+   base B8G8R8A8_INT           member R16G16_INT               12 pairs   true -> false
+   base B8G8R8A8_INT           member R16G16B16A16_INT         12 pairs   true -> false
+   base B8G8R8A8_INT           member R32_INT                  12 pairs   true -> false
+   base B8G8R8A8_INT           member R32G32_INT                8 pairs   true -> false
+   base B8G8R8A8_INT           member R32G32B32A32_INT          8 pairs   true -> false
+   base B8G8R8A8_INT           member A2B10G10R10_INT           8 pairs   true -> false
+   base R16_INT                member UNKNOWN                  21 pairs   true -> false
+   base R16_INT                member R8G8_INT                 12 pairs   true -> false
+   base R16_INT                member R8G8B8A8_INT             12 pairs   true -> false
+   base R16_INT                member B8G8R8A8_INT             12 pairs   true -> false
+   base R16_INT                member R16G16_INT                9 pairs   true -> false
+   base R16_INT                member R16G16B16A16_INT          9 pairs   true -> false
+   base R16_INT                member R32_INT                   9 pairs   true -> false
+   base R16_INT                member R32G32_INT                6 pairs   true -> false
+   base R16_INT                member R32G32B32A32_INT          6 pairs   true -> false
+   base R16_INT                member A2B10G10R10_INT           6 pairs   true -> false
+   base R16G16_INT             member UNKNOWN                  21 pairs   true -> false
+   base R16G16_INT             member R8G8_INT                 12 pairs   true -> false
+   base R16G16_INT             member R8G8B8A8_INT             12 pairs   true -> false
+   base R16G16_INT             member B8G8R8A8_INT             12 pairs   true -> false
+   base R16G16_INT             member R16_INT                   9 pairs   true -> false
+   base R16G16_INT             member R16G16B16A16_INT          9 pairs   true -> false
+   base R16G16_INT             member R32_INT                   9 pairs   true -> false
+   base R16G16_INT             member R32G32_INT                6 pairs   true -> false
+   base R16G16_INT             member R32G32B32A32_INT          6 pairs   true -> false
+   base R16G16_INT             member A2B10G10R10_INT           6 pairs   true -> false
+   base R16G16B16A16_INT       member UNKNOWN                  21 pairs   true -> false
+   base R16G16B16A16_INT       member R8G8_INT                 12 pairs   true -> false
+   base R16G16B16A16_INT       member R8G8B8A8_INT             12 pairs   true -> false
+   base R16G16B16A16_INT       member B8G8R8A8_INT             12 pairs   true -> false
+   base R16G16B16A16_INT       member R16_INT                   9 pairs   true -> false
+   base R16G16B16A16_INT       member R16G16_INT                9 pairs   true -> false
+   base R16G16B16A16_INT       member R32_INT                   9 pairs   true -> false
+   base R16G16B16A16_INT       member R32G32_INT                6 pairs   true -> false
+   base R16G16B16A16_INT       member R32G32B32A32_INT          6 pairs   true -> false
+   base R16G16B16A16_INT       member A2B10G10R10_INT           6 pairs   true -> false
+   base R32_INT                member UNKNOWN                  21 pairs   true -> false
+   base R32_INT                member R8G8_INT                 12 pairs   true -> false
+   base R32_INT                member R8G8B8A8_INT             12 pairs   true -> false
+   base R32_INT                member B8G8R8A8_INT             12 pairs   true -> false
+   base R32_INT                member R16_INT                   9 pairs   true -> false
+   base R32_INT                member R16G16_INT                9 pairs   true -> false
+   base R32_INT                member R16G16B16A16_INT          9 pairs   true -> false
+   base R32_INT                member R32G32_INT                6 pairs   true -> false
+   base R32_INT                member R32G32B32A32_INT          6 pairs   true -> false
+   base R32_INT                member A2B10G10R10_INT           6 pairs   true -> false
+   base R32G32_INT             member UNKNOWN                  14 pairs   true -> false
+   base R32G32_INT             member R8G8_INT                  8 pairs   true -> false
+   base R32G32_INT             member R8G8B8A8_INT              8 pairs   true -> false
+   base R32G32_INT             member B8G8R8A8_INT              8 pairs   true -> false
+   base R32G32_INT             member R16_INT                   6 pairs   true -> false
+   base R32G32_INT             member R16G16_INT                6 pairs   true -> false
+   base R32G32_INT             member R16G16B16A16_INT          6 pairs   true -> false
+   base R32G32_INT             member R32_INT                   6 pairs   true -> false
+   base R32G32_INT             member R32G32B32A32_INT          4 pairs   true -> false
+   base R32G32_INT             member A2B10G10R10_INT           4 pairs   true -> false
+   base R32G32B32A32_INT       member UNKNOWN                  14 pairs   true -> false
+   base R32G32B32A32_INT       member R8G8_INT                  8 pairs   true -> false
+   base R32G32B32A32_INT       member R8G8B8A8_INT              8 pairs   true -> false
+   base R32G32B32A32_INT       member B8G8R8A8_INT              8 pairs   true -> false
+   base R32G32B32A32_INT       member R16_INT                   6 pairs   true -> false
+   base R32G32B32A32_INT       member R16G16_INT                6 pairs   true -> false
+   base R32G32B32A32_INT       member R16G16B16A16_INT          6 pairs   true -> false
+   base R32G32B32A32_INT       member R32_INT                   6 pairs   true -> false
+   base R32G32B32A32_INT       member R32G32_INT                4 pairs   true -> false
+   base R32G32B32A32_INT       member A2B10G10R10_INT           4 pairs   true -> false
+   base A2B10G10R10_INT        member UNKNOWN                  14 pairs   true -> false
+   base A2B10G10R10_INT        member R8G8_INT                  8 pairs   true -> false
+   base A2B10G10R10_INT        member R8G8B8A8_INT              8 pairs   true -> false
+   base A2B10G10R10_INT        member B8G8R8A8_INT              8 pairs   true -> false
+   base A2B10G10R10_INT        member R16_INT                   6 pairs   true -> false
+   base A2B10G10R10_INT        member R16G16_INT                6 pairs   true -> false
+   base A2B10G10R10_INT        member R16G16B16A16_INT          6 pairs   true -> false
+   base A2B10G10R10_INT        member R32_INT                   6 pairs   true -> false
+   base A2B10G10R10_INT        member R32G32_INT                4 pairs   true -> false
+   base A2B10G10R10_INT        member R32G32B32A32_INT          4 pairs   true -> false
+   1266 of 1369 one-member lists change
+   the two pairs the device probe measures:
+      R8G8_UNORM     + { R16_UNORM      }  old 1 -> new 0
+      R16_UNORM      + { R8G8_UNORM     }  old 1 -> new 0
+   3235 of 50653 two-member lists change
+   becomes compatible: R8_UNORM                 + { R8_UNORM                 , R8_UNORM                 }
+   becomes compatible: R8_UINT                  + { R8_UINT                  , R8_UINT                  }
+   becomes compatible: B5G6R5_UNORM             + { B5G6R5_UNORM             , B5G6R5_UNORM             }
+   becomes compatible: A1R5G5B5_UNORM           + { A1R5G5B5_UNORM           , A1R5G5B5_UNORM           }
+   becomes compatible: Z24_UNORM_S8_UINT        + { Z24_UNORM_S8_UINT        , Z24_UNORM_S8_UINT        }
+   becomes compatible: Z32_FLOAT                + { Z32_FLOAT                , Z32_FLOAT                }
+   becomes compatible: G8_B8R8_420_UNORM (NV12) + { G8_B8R8_420_UNORM (NV12) , G8_B8R8_420_UNORM (NV12) }
+   direction: 4494 lists become incompatible, 7 become compatible
+   self-lists that lose the gate: 0 of 37
+
+== gen3 (A750): compat types of the domain
+   R8_UNORM                   UNKNOWN
+   R8_UINT                    UNKNOWN
+   R8G8_UNORM                 R8G8_INT
+   R8G8_SRGB                  R8G8_INT
+   R8G8_SNORM                 R8G8_INT
+   R8G8_UINT                  R8G8_INT
+   R8G8B8A8_UNORM             R8G8B8A8_INT
+   R8G8B8A8_SRGB              R8G8B8A8_INT
+   R8G8B8A8_SNORM             R8G8B8A8_INT
+   R8G8B8A8_UINT              R8G8B8A8_INT
+   B8G8R8A8_UNORM             B8G8R8A8_INT
+   B8G8R8A8_SRGB              B8G8R8A8_INT
+   B8G8R8A8_SNORM             B8G8R8A8_INT
+   B8G8R8A8_UINT              B8G8R8A8_INT
+   B5G6R5_UNORM               UNKNOWN
+   A1R5G5B5_UNORM             UNKNOWN
+   R16_UNORM                  R16_INT
+   R16_UINT                   R16_INT
+   R16_FLOAT                  R16_INT
+   R16G16_UNORM               R16G16_INT
+   R16G16_UINT                R16G16_INT
+   R16G16_FLOAT               R16G16_INT
+   R16G16B16A16_UNORM         R16G16B16A16_INT
+   R16G16B16A16_UINT          R16G16B16A16_INT
+   R16G16B16A16_FLOAT         R16G16B16A16_INT
+   R32_UINT                   R32_INT
+   R32_SINT                   R32_INT
+   R32_FLOAT                  R32_INT
+   R32G32_UINT                R32G32_INT
+   R32G32_FLOAT               R32G32_INT
+   R32G32B32A32_UINT          R32G32B32A32_INT
+   R32G32B32A32_FLOAT         R32G32B32A32_INT
+   R10G10B10A2_UNORM          A2B10G10R10_INT
+   R10G10B10A2_UINT           A2B10G10R10_INT
+   Z24_UNORM_S8_UINT          UNKNOWN
+   Z32_FLOAT                  UNKNOWN
+   G8_B8R8_420_UNORM (NV12)   UNKNOWN
+
+== gen3 (A750): one-member lists where 0064 changes the answer
+   (the old answer was always true here; rows are grouped by the
+    compat type of the base and of the member)
+   base UNKNOWN                member UNKNOWN                  42 pairs   true -> false
+   base UNKNOWN                member R8G8_INT                 28 pairs   true -> false
+   base UNKNOWN                member R8G8B8A8_INT             28 pairs   true -> false
+   base UNKNOWN                member B8G8R8A8_INT             28 pairs   true -> false
+   base UNKNOWN                member R16_INT                  21 pairs   true -> false
+   base UNKNOWN                member R16G16_INT               21 pairs   true -> false
+   base UNKNOWN                member R16G16B16A16_INT         21 pairs   true -> false
+   base UNKNOWN                member R32_INT                  21 pairs   true -> false
+   base UNKNOWN                member R32G32_INT               14 pairs   true -> false
+   base UNKNOWN                member R32G32B32A32_INT         14 pairs   true -> false
+   base UNKNOWN                member A2B10G10R10_INT          14 pairs   true -> false
+   base R8G8_INT               member UNKNOWN                  28 pairs   true -> false
+   base R8G8_INT               member R8G8B8A8_INT             16 pairs   true -> false
+   base R8G8_INT               member B8G8R8A8_INT             16 pairs   true -> false
+   base R8G8_INT               member R16_INT                  12 pairs   true -> false
+   base R8G8_INT               member R16G16_INT               12 pairs   true -> false
+   base R8G8_INT               member R16G16B16A16_INT         12 pairs   true -> false
+   base R8G8_INT               member R32_INT                  12 pairs   true -> false
+   base R8G8_INT               member R32G32_INT                8 pairs   true -> false
+   base R8G8_INT               member R32G32B32A32_INT          8 pairs   true -> false
+   base R8G8_INT               member A2B10G10R10_INT           8 pairs   true -> false
+   base R8G8B8A8_INT           member UNKNOWN                  28 pairs   true -> false
+   base R8G8B8A8_INT           member R8G8_INT                 16 pairs   true -> false
+   base R8G8B8A8_INT           member B8G8R8A8_INT             16 pairs   true -> false
+   base R8G8B8A8_INT           member R16_INT                  12 pairs   true -> false
+   base R8G8B8A8_INT           member R16G16_INT               12 pairs   true -> false
+   base R8G8B8A8_INT           member R16G16B16A16_INT         12 pairs   true -> false
+   base R8G8B8A8_INT           member R32_INT                  12 pairs   true -> false
+   base R8G8B8A8_INT           member R32G32_INT                8 pairs   true -> false
+   base R8G8B8A8_INT           member R32G32B32A32_INT          8 pairs   true -> false
+   base R8G8B8A8_INT           member A2B10G10R10_INT           8 pairs   true -> false
+   base B8G8R8A8_INT           member UNKNOWN                  28 pairs   true -> false
+   base B8G8R8A8_INT           member R8G8_INT                 16 pairs   true -> false
+   base B8G8R8A8_INT           member R8G8B8A8_INT             16 pairs   true -> false
+   base B8G8R8A8_INT           member R16_INT                  12 pairs   true -> false
+   base B8G8R8A8_INT           member R16G16_INT               12 pairs   true -> false
+   base B8G8R8A8_INT           member R16G16B16A16_INT         12 pairs   true -> false
+   base B8G8R8A8_INT           member R32_INT                  12 pairs   true -> false
+   base B8G8R8A8_INT           member R32G32_INT                8 pairs   true -> false
+   base B8G8R8A8_INT           member R32G32B32A32_INT          8 pairs   true -> false
+   base B8G8R8A8_INT           member A2B10G10R10_INT           8 pairs   true -> false
+   base R16_INT                member UNKNOWN                  21 pairs   true -> false
+   base R16_INT                member R8G8_INT                 12 pairs   true -> false
+   base R16_INT                member R8G8B8A8_INT             12 pairs   true -> false
+   base R16_INT                member B8G8R8A8_INT             12 pairs   true -> false
+   base R16_INT                member R16G16_INT                9 pairs   true -> false
+   base R16_INT                member R16G16B16A16_INT          9 pairs   true -> false
+   base R16_INT                member R32_INT                   9 pairs   true -> false
+   base R16_INT                member R32G32_INT                6 pairs   true -> false
+   base R16_INT                member R32G32B32A32_INT          6 pairs   true -> false
+   base R16_INT                member A2B10G10R10_INT           6 pairs   true -> false
+   base R16G16_INT             member UNKNOWN                  21 pairs   true -> false
+   base R16G16_INT             member R8G8_INT                 12 pairs   true -> false
+   base R16G16_INT             member R8G8B8A8_INT             12 pairs   true -> false
+   base R16G16_INT             member B8G8R8A8_INT             12 pairs   true -> false
+   base R16G16_INT             member R16_INT                   9 pairs   true -> false
+   base R16G16_INT             member R16G16B16A16_INT          9 pairs   true -> false
+   base R16G16_INT             member R32_INT                   9 pairs   true -> false
+   base R16G16_INT             member R32G32_INT                6 pairs   true -> false
+   base R16G16_INT             member R32G32B32A32_INT          6 pairs   true -> false
+   base R16G16_INT             member A2B10G10R10_INT           6 pairs   true -> false
+   base R16G16B16A16_INT       member UNKNOWN                  21 pairs   true -> false
+   base R16G16B16A16_INT       member R8G8_INT                 12 pairs   true -> false
+   base R16G16B16A16_INT       member R8G8B8A8_INT             12 pairs   true -> false
+   base R16G16B16A16_INT       member B8G8R8A8_INT             12 pairs   true -> false
+   base R16G16B16A16_INT       member R16_INT                   9 pairs   true -> false
+   base R16G16B16A16_INT       member R16G16_INT                9 pairs   true -> false
+   base R16G16B16A16_INT       member R32_INT                   9 pairs   true -> false
+   base R16G16B16A16_INT       member R32G32_INT                6 pairs   true -> false
+   base R16G16B16A16_INT       member R32G32B32A32_INT          6 pairs   true -> false
+   base R16G16B16A16_INT       member A2B10G10R10_INT           6 pairs   true -> false
+   base R32_INT                member UNKNOWN                  21 pairs   true -> false
+   base R32_INT                member R8G8_INT                 12 pairs   true -> false
+   base R32_INT                member R8G8B8A8_INT             12 pairs   true -> false
+   base R32_INT                member B8G8R8A8_INT             12 pairs   true -> false
+   base R32_INT                member R16_INT                   9 pairs   true -> false
+   base R32_INT                member R16G16_INT                9 pairs   true -> false
+   base R32_INT                member R16G16B16A16_INT          9 pairs   true -> false
+   base R32_INT                member R32G32_INT                6 pairs   true -> false
+   base R32_INT                member R32G32B32A32_INT          6 pairs   true -> false
+   base R32_INT                member A2B10G10R10_INT           6 pairs   true -> false
+   base R32G32_INT             member UNKNOWN                  14 pairs   true -> false
+   base R32G32_INT             member R8G8_INT                  8 pairs   true -> false
+   base R32G32_INT             member R8G8B8A8_INT              8 pairs   true -> false
+   base R32G32_INT             member B8G8R8A8_INT              8 pairs   true -> false
+   base R32G32_INT             member R16_INT                   6 pairs   true -> false
+   base R32G32_INT             member R16G16_INT                6 pairs   true -> false
+   base R32G32_INT             member R16G16B16A16_INT          6 pairs   true -> false
+   base R32G32_INT             member R32_INT                   6 pairs   true -> false
+   base R32G32_INT             member R32G32B32A32_INT          4 pairs   true -> false
+   base R32G32_INT             member A2B10G10R10_INT           4 pairs   true -> false
+   base R32G32B32A32_INT       member UNKNOWN                  14 pairs   true -> false
+   base R32G32B32A32_INT       member R8G8_INT                  8 pairs   true -> false
+   base R32G32B32A32_INT       member R8G8B8A8_INT              8 pairs   true -> false
+   base R32G32B32A32_INT       member B8G8R8A8_INT              8 pairs   true -> false
+   base R32G32B32A32_INT       member R16_INT                   6 pairs   true -> false
+   base R32G32B32A32_INT       member R16G16_INT                6 pairs   true -> false
+   base R32G32B32A32_INT       member R16G16B16A16_INT          6 pairs   true -> false
+   base R32G32B32A32_INT       member R32_INT                   6 pairs   true -> false
+   base R32G32B32A32_INT       member R32G32_INT                4 pairs   true -> false
+   base R32G32B32A32_INT       member A2B10G10R10_INT           4 pairs   true -> false
+   base A2B10G10R10_INT        member UNKNOWN                  14 pairs   true -> false
+   base A2B10G10R10_INT        member R8G8_INT                  8 pairs   true -> false
+   base A2B10G10R10_INT        member R8G8B8A8_INT              8 pairs   true -> false
+   base A2B10G10R10_INT        member B8G8R8A8_INT              8 pairs   true -> false
+   base A2B10G10R10_INT        member R16_INT                   6 pairs   true -> false
+   base A2B10G10R10_INT        member R16G16_INT                6 pairs   true -> false
+   base A2B10G10R10_INT        member R16G16B16A16_INT          6 pairs   true -> false
+   base A2B10G10R10_INT        member R32_INT                   6 pairs   true -> false
+   base A2B10G10R10_INT        member R32G32_INT                4 pairs   true -> false
+   base A2B10G10R10_INT        member R32G32B32A32_INT          4 pairs   true -> false
+   1266 of 1369 one-member lists change
+   the two pairs the device probe measures:
+      R8G8_UNORM     + { R16_UNORM      }  old 1 -> new 0
+      R16_UNORM      + { R8G8_UNORM     }  old 1 -> new 0
+   3235 of 50653 two-member lists change
+   becomes compatible: R8_UNORM                 + { R8_UNORM                 , R8_UNORM                 }
+   becomes compatible: R8_UINT                  + { R8_UINT                  , R8_UINT                  }
+   becomes compatible: B5G6R5_UNORM             + { B5G6R5_UNORM             , B5G6R5_UNORM             }
+   becomes compatible: A1R5G5B5_UNORM           + { A1R5G5B5_UNORM           , A1R5G5B5_UNORM           }
+   becomes compatible: Z24_UNORM_S8_UINT        + { Z24_UNORM_S8_UINT        , Z24_UNORM_S8_UINT        }
+   becomes compatible: Z32_FLOAT                + { Z32_FLOAT                , Z32_FLOAT                }
+   becomes compatible: G8_B8R8_420_UNORM (NV12) + { G8_B8R8_420_UNORM (NV12) , G8_B8R8_420_UNORM (NV12) }
+   direction: 4494 lists become incompatible, 7 become compatible
+   self-lists that lose the gate: 0 of 37
