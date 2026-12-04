@@ -1,0 +1,20 @@
+# Bisect groups: five libraries, one Mesa tree, five commits (2026-12-04)
+# Base Mesa 27.0.0-devel adb5358d556; one worktree (mesa27-bisect), one build dir
+# (/tmp/opencode/mesa27-build), podman -j2, ccache shared. Group commit per artefact, the
+# baked identity string, the resulting sha256. Reproduce: scripts/patch-index.py --stacks
+# patches/stacks, then apply one stack to the base and build it (docs/release.md, 'Bisect
+# releases'); the header of the round must be deleted so the git sha is baked (build.md).
+#
+clean                     0 patches  tree adb5358d556acb53ac6891675b0dbc65a24d0fb7  git-adb5358d55  so 50f5575a0c0c
+g1-image-formats         11 patches  tree 3b9434d301d618d86f7ef3ba1c3ac375cec9a14b  git-3b9434d301  so e765550ac09b
+g2-copy-clear-resolve    13 patches  tree 9ffee6ab6661e7d0792c73477e5721fd26abaf73  git-9ffee6ab66  so a05b0e8faa4a
+g3-render-mode-waits      7 patches  tree 1a12d561644bf38661226c3b6d99ff93354ce3e6  git-1a12d56164  so b4e1bf012f2d
+g4-device-init-state      4 patches  tree f0438c797657f23138a951b2bd41aed2f1b65040  git-f0438c7976  so 25475bd8f252
+#
+# ninja edge counts of the identity rounds (the header rebuild stays small: tu_device.cc,
+# freedreno_uuid.c, link):
+[10/10] Linking target src/freedreno/vulkan/libvulkan_freedreno.so
+[13/13] Linking target src/freedreno/vulkan/libvulkan_freedreno.so
+[15/15] Linking target src/freedreno/vulkan/libvulkan_freedreno.so
+[38/38] Linking target src/freedreno/vulkan/libvulkan_freedreno.so
+[40/40] Linking target src/freedreno/vulkan/libvulkan_freedreno.so

@@ -83,10 +83,21 @@ round about forty ninja edges. It also makes each artefact's pipeline-cache UUID
 so a cache written by one group is never reused by another - the first frames after a swap
 warm the cache and should not be measured.
 
-The set for the frame-drop triage on an A740, published 2026-12-04: `clean` plus
-`g1-image-formats` (11), `g2-copy-clear-resolve` (13), `g3-render-mode-waits` (7) and
-`g4-device-init-state` (4) - 35 patches, every release-set patch in exactly one group. The
-three small areas of the first split (`cb-prologue`, `cb-state`, `props-env`) never got a
+The set for the frame-drop triage on an A740, published 2026-12-04 as pre-releases
+(`27.0.0-devel-bisect-<slug>`): `clean` plus `g1-image-formats` (11), `g2-copy-clear-resolve`
+(13), `g3-render-mode-waits` (7) and `g4-device-init-state` (4) - 35 patches, every
+release-set patch in exactly one group. The `.so` sha256 of each, all five carrying their own
+version string so a wrong file cannot answer for another:
+
+| artefact | `.so` sha256 | reports |
+|---|---|---|
+| `clean` | `50f5575a0c0c` | `git-adb5358d55` |
+| `g1-image-formats` | `e765550ac09b` | `git-3b9434d301` |
+| `g2-copy-clear-resolve` | `a05b0e8faa4a` | `git-9ffee6ab66` |
+| `g3-render-mode-waits` | `b4e1bf012f2d` | `git-1a12d56164` |
+| `g4-device-init-state` | `25475bd8f252` | `git-f0438c7976` |
+
+The three small areas of the first split (`cb-prologue`, `cb-state`, `props-env`) never got a
 build; their four patches are the whole of `g4` now. A rebuild is only honest if the group's
 membership changed: prove it by applying the stack to the base in a scratch tree and
 diffing against the branch the old `.so` came from - an empty diff means that library is
