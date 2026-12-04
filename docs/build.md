@@ -151,9 +151,22 @@ touch -d @0 /tmp/opencode/mesa27-build/build/PHONY   # mtime must be OLDER than 
 
 Repeat after every fresh `meson setup`. A plain `touch PHONY` does not help: the order-only
 dependency is still newer. Verification rule: compare the `.so` mtime in the build tree
-against the one the loader points at. Stronger: build with `MESA_GIT_SHA1_OVERRIDE=<tag>`,
-the generator reads it, and `strings <so> | grep <tag>` proves the loaded driver is the
-built one.
+against the one the loader points at.
+
+Stronger: build with `MESA_GIT_SHA1_OVERRIDE=<commit>` so the driver carries its own tree
+identity. `src/bin/git_sha1_gen.py` reads that variable, but the target is the one ninja
+skips, so the variable alone changes nothing and the library keeps the identity of whatever
+build generated the header first - visible as two builds of different trees reporting the
+same `git-<sha>`. Delete the header to make the generator run:
+
+```sh
+rm -f /tmp/opencode/mesa27-build/build/src/git_sha1.h
+```
+
+The generator keeps the first ten characters (`" (git-adb5358d55)"`), so the check is
+`strings <so> | grep git-<sha10>`; grepping the full commit always fails. The header is
+included by `tu_device.cc` and `freedreno_uuid.c` in this configuration, so the rebuild is
+small - and it gives every build its own pipeline-cache UUID.
 
 ## Probes and tests
 

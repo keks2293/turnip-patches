@@ -51,17 +51,37 @@ done
 These are debug artefacts, not driver recommendations: the published notes say so, the
 releases are marked pre-release so the line's `Latest` stays the tested driver, and the
 level is a label (`bisect-clean`, `bisect-g1-image-formats`) rather than a number - the
-`p` prefix is only for numbered releases, and the tag follows the label
-(`27.0.0-devel-bisect-g3-render-mode-waits`). The tags live in this repository, as every
-release tag since p65 does.
+`p` prefix is only for numbered releases. `gh release create` needs an anchor tag, so one
+tag per artefact exists (`27.0.0-devel-bisect-<slug>`); it points at the repository commit
+that documents the series and carries no source of its own, and none of them enters the
+`pNN` sequence a reader counts on. The identity of an artefact is what the notes carry: the
+base commit, the group commit (branch `bisect-<slug>` in the Mesa worktree the library was
+compiled from), the sha256 of the `.so` and the version string the driver itself reports -
+plus `HOW-TO-APPLY.txt` in the bundle, which
+rebuilds that tree from the patch files, so the provenance does not depend on any branch
+being pushed.
 
 The builds share one Mesa worktree and one build directory and run one at a time: check
 the base out, apply one stack, commit the state as branch `bisect-<slug>` (that is what
 `--line` compares against), and let ninja rebuild only the files that differ from the
-previous group. Two rules from `build.md` apply to every round: the PHONY edge stays
-older than `git_sha1.h` (`touch -d @0 <builddir>/PHONY` after a fresh `meson setup`), and
-`MESA_GIT_SHA1_OVERRIDE` is set to the group's commit so `strings <so> | grep <sha>`
-proves the shipped library is the tree it claims.
+previous group.
+
+Every artefact has to say which group it is, or the person testing cannot tell five
+identical files apart: `MESA_GIT_SHA1_OVERRIDE=<group commit>` is passed to the build, but
+that alone does nothing - ninja skips the `git_sha1.h` custom target (the `PHONY`/`restat`
+behaviour of `build.md`), so the header of the first build survives every later one and all
+five libraries report the base commit. Delete the header before each build:
+
+```sh
+rm -f /tmp/opencode/mesa27-build/build/src/git_sha1.h
+```
+
+`bin/git_sha1_gen.py` keeps the first ten characters, so the check is
+`strings <so> | grep git-<sha10>`, not the full commit; in a Vulkan-only freedreno build
+the header's consumers are `tu_device.cc` and `freedreno_uuid.c`, which makes the whole
+round about forty ninja edges. It also makes each artefact's pipeline-cache UUID its own,
+so a cache written by one group is never reused by another - the first frames after a swap
+warm the cache and should not be measured.
 
 The set for the frame-drop triage on an A740, published 2026-12-04: `clean` plus
 `g1-image-formats` (11), `g2-copy-clear-resolve` (13), `g3-render-mode-waits` (7) and

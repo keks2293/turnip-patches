@@ -116,7 +116,7 @@ cp "$so" "$work/driver/libvulkan_freedreno.so"
 cat > "$work/driver/meta.json" <<META
 {
   "schemaVersion": 1,
-  "name": "Turnip ${ver} +${pfx} (A7xx Linux)",
+  "name": "Turnip ${ver} + ${pfx} (A7xx Linux)",
   "description": "Turnip A7xx Linux/glibc, MSM KMD. Mesa ${ver} (${base:0:9}) plus the patch stack of $stackname. NOT an Android/Bionic build.",
   "author": "keks2293",
   "packageVersion": "1",
