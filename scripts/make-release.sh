@@ -140,10 +140,27 @@ with zipfile.ZipFile(os.path.join(work, name), "w", zipfile.ZIP_DEFLATED) as z:
 PY
 
 # 5. HOW-TO-APPLY.txt with the numbers measured above, then the bundle itself.
+# An empty stack (the clean bisect artefact) gets its own wording: a paragraph about files
+# that are not in the bundle, ending in "Every one of them", would be a lie either way.
 if [[ "$n" == "0" ]]; then
-    stackline="This bundle carries no patch files: the release is the base tree itself, a clean bisect artefact."
+    stackpara="This bundle carries no patch files: this release is the base tree itself, a clean
+bisect artefact, so the loop above applies nothing. patches/PATCHES.md and patches/INDEX.md
+describe the full release set, none of which is in this library; clean.txt is the empty
+list, kept so the bundle has the same shape as the other artefacts of the series. The
+applied tree is the base commit, ${changed} files changed."
+    filespara=""
 else
-    stackline="$stackname is the ${n}-file stack, which is what the shipped library was built from;"
+    stackpara="${stackname} is the ${n}-file stack, which is what the shipped library was built
+from; patches/INDEX.md says what each file does, which subsystem it touches and what it
+needs from another patch. Every one of them passes \`git apply --check\` on the base commit
+above: the loop needs no --3way and no fuzz, and it changes ${changed} files. The loop
+applies the files in sorted order; that order was the one checked against the build branch
+on $(date -u +%Y-%m-%d), and ${stackname} lists the files in the order their commits sit in
+that branch."
+    filespara="
+The files the stack changes:
+${changed_files}
+"
 fi
 cat > "$work/bundle/HOW-TO-APPLY.txt" <<TXT
 Base: mesa ${base} (VERSION ${ver})
@@ -152,24 +169,16 @@ Base: mesa ${base} (VERSION ${ver})
   git checkout ${base}
   for p in patches/0*.patch; do git apply --check "\$p" && git apply "\$p"; done
 
-$stackline patches/INDEX.md says what each file does, which subsystem it touches and what
-it needs from another patch. Every
-one of them passes \`git apply --check\` on the base commit above: the loop needs no
---3way and no fuzz, and it changes ${changed} files. The loop applies the files in sorted
-order; that order was the one checked against the build branch on $(date -u +%Y-%m-%d),
-and RELEASE-STACK.txt lists the files in the order their commits sit in that branch.
+$stackpara
 
 The sha256 of \`git diff ${base}\` identifies the applied tree exactly. Re-applying this
 bundle into this repository's clone of the base commit on $(date -u +%Y-%m-%d) gives:
 
-  ${applied_hash}
+  ${applied_hash}$(if [[ "$n" == "0" ]]; then echo " (the hash of an empty diff: the base tree, unchanged)"; fi)
 $(if [[ -n "$LINE" ]]; then echo "and that tree is identical to the branch the library was built from
 (\`git diff ${LINE}\` empty), so rebuilding from these patches reproduces the shipped
 driver's source, not something close to it."; fi)
-
-The files the stack changes:
-${changed_files}
-
+$filespara
 Build (release, freedreno only, msm KMD):
   meson setup build --buildtype=release -Dvulkan-drivers=freedreno \\
     -Dfreedreno-kmds=msm -Dgallium-drivers= -Dllvm=disabled
