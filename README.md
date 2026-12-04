@@ -57,6 +57,12 @@ against a clean no-patch build of the same commit it is **-13.24% gpu_ns with th
 mode forced to GMEM and -9.61% under the default tuner** on a five-pass 1080p chain
 (`results/bench-p63-stack-vs-stock27.log`).
 
+Both assets were re-downloaded after publishing and checked on the device: hashes as above,
+`SHA256SUMS` inside the zip passes, the extracted library reports
+`Turnip Adreno (TM) 740` / `Mesa 27.0.0-devel`, the suite re-run on it gives 94 EXACT /
+0 MISMATCH, and the downloaded bundle re-applies onto `adb5358d556` to the same
+`13f879f3c084...` (`docs/release.md`, "Provenance of `27.0.0-devel-p65`").
+
 0009 is back on the line since p62: an NV12 image created with
 `VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT` keeps its tiling instead of being forced linear.
 Priced natively (`tests/a740-nv12-bench.c`, ABBA, all runs at the top pstate, plane bytes

@@ -356,6 +356,18 @@ Targeted Vulkan CTS: not run for this release. No timing was taken for 0064: the
 claims no speed number, the line's number stays
 `results/bench-p63-stack-vs-stock27.log` (-13.24% forced GMEM, -9.61% default tuner).
 
+Both assets were re-downloaded after publishing and checked: the zip hashes to the
+`4ac65440ee1e...` above and the bundle to `c12bba3c9885...`, `SHA256SUMS` inside the zip
+passes on all four files and `SHA256SUMS-patches` on the bundle's 35 patches plus
+`PATCHES.md` and `RELEASE-STACK.txt`, `VK_DRIVER_FILES` pointing at the extracted zip gives
+`deviceName = Turnip Adreno (TM) 740` with `driverInfo = Mesa 27.0.0-devel` and
+`apiVersion = 1.4.368`, and the sparse/layout suite re-run on the extracted library gives
+94 EXACT / 0 MISMATCH, with the 0064 probe EXACT on it too. The downloaded bundle was
+installed on its own: 35/35 files pass plain `git apply --check` on `adb5358d556` with no
+`--3way` and no fuzz, and `git diff adb5358d556` of the result is
+`13f879f3c084...`, identical to `release-27.0.0-p65` (`git diff release-27.0.0-p65` empty).
+So the published bytes are the bytes that passed, and the published patches rebuild them.
+
 ## Publishing
 
 The release is created over the API, so it needs a token; SSH alone can push
