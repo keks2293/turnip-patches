@@ -35,7 +35,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
 FDPERF="$REPO/../build/out/fdperf"
 
-[ -x "$FDPERF" ] || { echo "no $FDPERF (build it: see docs/mesa-27-plan.md)" >&2; exit 1; }
+[ -x "$FDPERF" ] || { echo "no $FDPERF (build it: see docs/fdperf-a7xx.md)" >&2; exit 1; }
 [ -f "$CFG" ] || { echo "no $CFG" >&2; exit 1; }
 
 WORK="$(mktemp -d /tmp/opencode/fdperf.XXXXXX)"

@@ -368,6 +368,21 @@ installed on its own: 35/35 files pass plain `git apply --check` on `adb5358d556
 `13f879f3c084...`, identical to `release-27.0.0-p65` (`git diff release-27.0.0-p65` empty).
 So the published bytes are the bytes that passed, and the published patches rebuild them.
 
+**Refactor note (2026-12-04, after publishing).** The repository layout and the prose around
+these patches changed later the same day: candidates moved to `patches/candidate/`, the
+diagnostic builds to `patches/diag/`, `patches/INDEX.md` was added, and the patch headers gained
+the measurement record they had been missing (`Measured:` / `Evidence:`, 14 candidates, a scope
+note on 0004, a `Relations:` line on 0045 and 0046). No hunk was touched: the 35 files staged
+from today's tree apply to the same applied diff `13f879f3c084...` over 17 files, verified again
+after the move, and a `.so` built from that tree is the released
+`40859994d9c1...`. What no longer reproduces is the **asset** hash: a bundle or zip built from
+this tree now differs in text (patch headers, `HOW-TO-APPLY.txt`, `README.txt`), so `4ac65440ee1e...`
+and `c12bba3c9885...` belong to the published files, not to a rebuild - measured today they are
+`af7f64f84527bb62a5c1dfd893ca3c7fbaa2b76c201bca5ff688039f7071caae` and
+`aef16a0d0f5b4c7838938f63e35e97396d13b891adb1f3b7691516b022fd0aa9`. The published assets were
+left as they are: they are the bytes that passed the checks above, and re-uploading them would
+replace a verified artefact to change no code. The next release carries the refactored text.
+
 ## Publishing
 
 The release is created over the API, so it needs a token; SSH alone can push

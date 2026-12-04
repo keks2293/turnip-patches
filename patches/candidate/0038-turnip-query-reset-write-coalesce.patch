@@ -6,6 +6,11 @@ zeroes both fields with one 6-dword CP_MEM_WRITE per query instead of separate
 4-dword writes.  Query types with non-contiguous result fields keep the
 existing reset loop.
 
+Measured: reset packet count 32->16, the zero/availability probe green, targeted CTS
+green. No benchmark claim. The file no longer applies onto the current base.
+
+Evidence: results/rd-0038-counts.log
+
 Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
 
 diff --git a/src/freedreno/vulkan/tu_query_pool.cc b/src/freedreno/vulkan/tu_query_pool.cc

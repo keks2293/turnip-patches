@@ -6,6 +6,11 @@ the region loop and once tear down afterwards instead of repeating setup and
 teardown per region.  The unaligned-store flush is still performed before the
 single setup and at most once per command.
 
+Measured: the five setup register writes go 16->1, the multi-region probe is byte-exact,
+targeted CTS green. No benchmark claim.
+
+Evidence: results/rd-0036-counts.log
+
 Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
 
 diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc

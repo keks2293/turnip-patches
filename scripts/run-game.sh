@@ -32,7 +32,7 @@ TIMEOUT="${2:-180}"
 # maximum rather than a clamp, and the median sits on that ceiling), its intro and load
 # screens contribute frames of 0.3-4 s, and during a run RAM reaches 5.8-6.7 GiB of 7.3
 # with 2.8-3.7 GiB swapped, so much of the tail belongs to the system and not to the
-# driver (docs/plan-next-checks.md, "what to measure on after RE4"). The installed build
+# driver (docs/archive/plan-next-checks.md, "what to measure on after RE4"). The installed build
 # has no benchmark mode - the string "benchmark" does not occur in teardown.exe - so the
 # deterministic window is the menu camera, which pans by itself and needs no input.
 # Teardown is DX12-only (D3D12/, amd_ags_x64.dll), i.e. the same vkd3d-proton path as RE4.

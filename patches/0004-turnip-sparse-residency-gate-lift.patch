@@ -5,6 +5,12 @@ Relations: standalone, applies on a clean HEAD. 0009 builds on the
 rejection introduced here - it removes the only path reachable from
 vkd3d into it.
 
+Scope: the feature was not exported on a7xx gen2 only (FD730/735/740, FD740v3, A32,
+X1-45, X1-85), so on gen3 and a8xx this patch changes nothing. Those two generations
+cannot be measured on this bench - it is an A740, gen2 - so the statement is read off
+the property tables, not tested (the same way 0064's gen3 half was settled, audit 12.36
+of docs/a740-code-audit-2026-12-01.md).
+
 Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_device.cc

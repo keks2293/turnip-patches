@@ -6,6 +6,11 @@ chosen.  Split the region work from setup/teardown and use the shared setup for
 those commands.  Staging copies, D32S8 aspect splitting and mixed aspects keep
 the original per-region path.
 
+Measured: the five setup registers go 16->1 with CP_BLIT unchanged, the multi-region probe
+byte-exact, targeted CTS green. No benchmark claim.
+
+Evidence: results/rd-0040-counts.log
+
 Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
 
 diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc

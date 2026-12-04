@@ -1,0 +1,89 @@
+# Measurements
+
+One line per finding, with the headline number, and a pointer to the section that explains
+the method and the log that holds the record. This is an index, not the evidence: if a row
+here is interesting, the section named at the end of it is where the workload, the arms and
+the spreads are written out.
+
+Per-patch numbers are not duplicated here. Each patch file carries its own measured numbers
+in its header, and [`../patches/INDEX.md`](../patches/INDEX.md) lists patch, group, apply
+constraint and evidence log in one generated table.
+
+## How a number is taken
+
+| rule | why it exists | where |
+|---|---|---|
+| GPU time (`gpu_ns`) and CPU record time, medians, ABBA rounds, 4-8 per cell | mean is dragged by the tail; ABBA cancels drift | `scripts/run-ab-bench.sh` |
+| one `.so` on both arms, the only difference a `TU_DEBUG` / `TU_AUTOTUNE_FLAGS` knob | two builds differ by more than the change under test | the arms of every row below |
+| the clock state is part of the number | `simple_ondemand`, 50 us polling, 220-680 MHz available: 15 of 16 runs dominant at 680 MHz agree to 2.1%, the one dominant at 475 MHz is 1.41x their median (clock ratio 1.43) | `scripts/gpu-clock-wrap.py`, `scripts/clock-attribution.py`, audit 12.6 |
+| the floor is the same-arm spread; a delta inside it is not a result | the vehicle has a real second mode, so a percentage without a floor is noise | audit 12.6, 12.32 |
+| the label is required, not sufficient | two "cold" November rounds printed the same median at 220 MHz, so a us-scale workload is not clock-explained by the label alone | audit 12.29 |
+| each arm's cluster is kept at its fastest top-pstate run, dropped runs are named | a 1 277 291 ns run inside a top-pstate cluster scored a real 13% delta as noise | `scripts/run-ab-bench.sh`, audit 12.32 |
+| no FPS claims from driver work | a game round measures clock ramping and scene state, not a driver change | audit 12.30 |
+| the vehicle exercises what the findings are about | checked first, before any of the rows below | audit 12.1 |
+
+## Formats, UBWC and sparse residency
+
+| finding | what it says | where |
+|---|---|---|
+| UBWC is enabled on A740 for regular images | probe G: `0x102000` against `0x100000` for the linear control; "UBWC is disabled" means mutable lists without a common compat type and the sparse path, not the device | `docs/analysis.md` |
+| sparse + UBWC is a structural blocker, not a hardware limit | the metadata lives in a separate `fdl_layout` plane while `vkGetImageSparseMemoryRequirements` and `fdl_sparse_miptail_*` compute from the data plane only, so no reported range covers the metadata | `docs/analysis.md` |
+| `MUTABLEEN` does not work on gen2 - the main result | the bit itself breaks reads, not something switched on with it: forced on, `T-tr` gives `261120/262144` mismatches with the format pair unchanged; the data is intact, the channel order is broken | `docs/analysis.md` §21.4, `patches/diag/exp-2-force-is-mutable.patch` |
+| 8-bit integer sampling is correct on A740 | probe R, real `R8G8B8A8_UINT` + `usampler`: EXACT; the apparent 8888-INT anomaly is the specified poison value for a UNORM image read with a usampler, a test artifact | `docs/analysis.md` |
+| the 41 stock classes without UBWC split 18 / 23 | 18 (BC, NV12, P010, P016) are cut off by `vk_format_is_compressed()` and the plane-count test before the gate is reached, so no edit of `fd6_ubwc_compat_mode()` touches them; only the 23 non-compressed ones are a target, and within them `has_8bpp_ubwc = false` is a workaround for a text corruption bug, not a ceiling | `docs/analysis.md` §21.6.3 |
+| A740 hardware does BC + UBWC, and it is still not a lever | CEIL: non-mutable > linear, BC1 `0x20000 -> 0x22000`, BC3/BC7 `0x40000 -> 0x44000`; not shipped because RE4's BC textures are sparse, where UBWC is forbidden regardless, and stacking lossless compression on block formats is the industry norm (AMD DCC, Intel CCS exclude them too) | `docs/analysis.md` §21.9, `patches/diag/` (exp-12 retired 18.11, restorable from `39e103d`) |
+| half the sampled image memory was linear for no reason | `TU_IMG_INV=1` inventory: 4062 of 7977 MiB (50.9%) are `MUT listn=0` in linear - the input to 0014 | `docs/analysis.md` §21.12 |
+| 0014 recovers most of it in-game | deposed linear 3801 -> 1631 MiB (-57.1%), against a model prediction of -57.9% | `docs/analysis.md` §21.12 |
+| the r2d readback defect is producer-side, and its fix is lazy | stock 19 MISMATCH -> 94/94 EXACT over 3 repeats; chosen out of 16 forms of the post-`b2i` cache operation, mode 7 (`CCU_CLEAN_COLOR | WAIT_FOR_IDLE` bits, nothing executed at the copy) | `docs/analysis.md` §21.10-21.11, `docs/bugs-found.md` Bug 1 |
+| NV12 + MUTABLE can keep its tiles | mutable phase -17.55% `gpu_ns`, layout-mismatch copy -53.75%, plane view byte-exact, 94/94 on the candidate | `results/nv12-0009-ab.log`, audit 12.34 |
+| what 0064 changes for a GPU this device does not have | enumerated rather than asserted: 1266 of 1369 one-member lists change answer, 4494 become incompatible and 7 become compatible - all seven are "the list repeats a base the table does not name", the NV12 shape - and 0 of 37 self-lists lose the gate | `results/fmt-list-base-gate-table.log`, audit 12.36, `tests/host-format-list-gate-table.c` |
+
+## The render-mode estimator
+
+| finding | what it says | where |
+|---|---|---|
+| the mode decision outweighs all record-time work | PS-1, PS-6 and PS-7 together are the majority of CPU per record, and one mode flip is worth more than all of them | audit 12.2, 12.5 |
+| the default algorithm is an analytic model with no term for what GMEM is for | `TU_AUTOTUNE_ALGO=BANDWIDTH`, per-pass: default 862,708 ns vs `prefer_sysmem` 652,630 (+32.2%) vs `prefer_gmem` 775,677 (+11.1% - the tuner's mix is worse than either pure mode), and `nolrz` 952,448 (LRZ is worth +10.3%) | audit 12.7, 12.10, `results/rp-bench-vehicle.log` §[7]-[9] |
+| a 60-cell crossover map: the estimator has no information on this GPU | over all 48 cells where it decides, it answers GMEM; with a depth-tested forward pass SYSMEM is 7% to 116% faster and it still says GMEM, while with a blended pass whose colour attachment is loaded GMEM is 5-37% faster. `tu_pass.cc:905-931` charges SYSMEM nothing for a loaded attachment; the GMEM side pays a binning pass and re-emits every draw per bin (48 `CP_DRAW_INDX_OFFSET` for 8 draws at 5 bins) | audit 12.12, `results/rp-mode-map.log` |
+| the terms the model can express cannot fit that map | the generalization `k * (tiles + alpha) * draws` admits exactly one alpha, -1, the shipped term; the measured marginal cost per draw (0.84-1.05x at 3+ tiles, 1.6-3.3x at one tile) says the term is a proxy for the regime, not a measurement of replay, and the eight 1-tile cells need a feature the model does not have. The tile count must be read out of the driver: it picks a tile size per framebuffer (640x512 with colour+depth renders in 1 tile) | audit 12.13, 12.16, `scripts/rp-mode-map-fit.py`, `scripts/rp-mode-draw-slope.py` |
+| the tile-replay charge, measured (0053, default since 0056) | five-pass chain -24.7% `gpu_ns` / -46% `cpu_ns`, landing on its forced-SYSMEM time; depth-tested forward pass -6..-36% with every multi-tile cell exactly at the forced optimum; blended shape unmoved (largest cell movement 0.9%); coefficient in a 1.22e6..3.69e6 window bounded by three workloads | audit 12.14, `results/rp-mode-tile-replay.log` |
+| sixteen renderpass identities in one frame: the estimator holds many at once | the vehicle is additive (the sum of the map's per-cell medians is within 0.28% of the measured cycle); the uncharged default converges to GMEM for all 12 decided identities, equal to `prefer_gmem` to -0.08%; the charge moves 5 depth cells to SYSMEM, breaks 0 of 6 blended cells and makes the frame -320 755 ns (-5.29%) where the map predicts -5.81% | audit 12.22, `results/rp-many-hash.log` |
+| the estimator's counter arrives late, and that is priced | `mean_samples` is a read-back counter ~3 frames late; free where SYSMEM is the measured optimum (a blind 1920x1080/8 depth pass runs 222-233 us against GMEM's 302 us), expensive only where GMEM is right (+27% on frames 0-1), one-off +1.67 ms = 2.7% of a 10-frame workload, 0.27% of a 100-frame one | audit 12.22 |
+| the family's headroom is now bounded | a perfect per-cell decision is -6.4% from the uncharged default and only -1.2% from the charged one | audit 12.22 |
+| the coefficient's uncertainty is bounded, not admitted | the boundary multiplier `r = (S - G0)/charge` puts the nearest blended break at 2.14x and the nearest flipped fallback at 0.27x against a fitted window of 0.58-1.76x, so no decision moves anywhere inside the window | audit 12.22, `scripts/rp-tile-replay-sensitivity.py` |
+| what the 10x draw discount actually buys is the read-modify-write, nothing else | feature matrix with both modes forced: blending alone loses 19-65%, eight surviving samples per pixel alone lose 10-21%, samples that survive *and* read what is there win 23-28%. Scored over the 57 cells whose own spread decides the sign, the discount is wrong in 31 (7.34% of the fastest achievable time), the discount plus the tile-replay charge in 15 (2.33%), the read-modify-write credit in 0 | audit 12.23, `results/rp-mode-rmw-rule.log`, `scripts/rp-mode-rmw-rule.py` |
+| a render pass of fewer than five draws is refused, not decided | `ignore_small_rp` guarantees the default answer for an estimator that keeps no history. Priced before being written, because `TU_AUTOTUNE_FLAGS=tune_small` is the behaviour minus the patch: a four-draw blended pass with a loaded colour attachment -22.0% at 1280x720 (172 708 -> 134 687 on an 11 406 ns floor, landing on the map's forced-GMEM 134 374), -12.1% at 2560x1440, and the estimator is right in 12 of 12 such cells | audit 12.24, `results/rp-mode-small-rp.log` |
+| deciding that costs a counter read | deciding emits a pair of `CP_EVENT_WRITE7` per render pass (24 -> 26, every render packet identical), worth +0.8% on a command buffer of 32 tiny clear passes that answer SYSMEM either way, ~170 ns per pass | audit 12.24, `scripts/rp-cs-smallrp-census.sh` |
+| the `profiled` lock is irreversible, and reaching it is not worth having | exploration costs 0.03-0.54% of median / 0.8-1.1% of mean `gpu_ns`; the recorded winner flips 22 times in 69 s because the winning mode is sampled 99 of 100 renderpasses, so the 30 s window never elapses, and where hysteresis made it elapse one round locked onto the **slower** mode: +18.2% at a clean clock, because locking writes `sysmem_prob = 0 or 100` and `update()` returns forever | audit 12.8, 12.18, `results/rp-profiled-lock.log` |
+
+## Waits, resolves and the command stream
+
+| finding | what it says | where |
+|---|---|---|
+| census of one rendered frame | one GMEM frame of the five-pass chain: 233 `CP_EVENT_WRITE7` (136 `CCU_RESOLVE`, 35 `CCU_END_RESOLVE_GROUP`), 141 draws for 40 logical ones, 27 `CP_WAIT_FOR_IDLE` - 16 of them between `CCU_END_RESOLVE_GROUP` and `SET_MARKER RM6_BIN_RENDER_END` - against 57 event writes and 12 waits for the same frame in SYSMEM | audit 12.15, `results/rp-lrz-flip-packet-census.log` §3, `scripts/rp-cs-census.sh` |
+| the biggest wait in a tiled frame is one line of the driver | those 16 waits are `tu_cmd_buffer.cc:3911` in `tu6_render_tile()`; guarding just that emit: chain 777 968 -> 712 916 ns (-8.36%) on a 4 505 ns floor, -8.34% at 640x512, -17.99% at 2560x1440, 3.5-8.0 us per wait, and the SYSMEM control (where the line never runs) moves +312 ns on a 1 146 ns floor | audit 12.19, `results/rp-tile-end-wfi.log` |
+| a weaker wait is indistinguishable from not waiting | three arms in one build: shipped WFI 774 270 ns, `CP_WAIT_MEM_WRITES` 706 302 (-8.78%), no wait 704 999 (-9.01%) - the two candidate arms 1 303 ns apart against 1.4-1.6 us floors, because `CP_WAIT_MEM_WRITES` does not order GMEM (`adreno_pm4.xml:463`). The 4 248 ns per tile is the pipeline draining, so only waiting *less often* is left | audit 12.20, `results/rp-tile-end-wait-arms.log` |
+| the per-tile wait, off by default (0061) | five-pass chain 783 177 -> 708 749 ns (-9.50%) at 1600x900 on a 12 344 ns floor, -8.21% at 640x512 on a 417 ns floor, 1 724 531 -> 1 419 322 (-17.70%) at 2560x1440, ~3.4/4.7/7.8 us per tile-end; SYSMEM control -312 ns (-0.05%) on a 1 407 ns floor; the licence is a store->load pixel gate, 12/12 arms clean over 39 096 320 000 checks | audit 12.26, `results/rp-tile-end-0061.log`, `scripts/tile-resolve-gate.sh` |
+| the waits that survive it are not worth another patch | the remaining eight, priced together: -0.45% / -0.05% (packets 11 -> 3 WFI, same `.so`) | audit 12.27, `results/rp-wfi-rest.log` |
+| the 136 "resolves" of a GMEM frame are not resolves | 133 ops in the tiled frame plus 3 in the sysmem tail of the same submit, 0 `BLIT_EVENT_RESOLVE`: 62 per-tile `STORE_AND_CLEAR`, 67 `CLEAR`, 2 loads, 2 whole-surface stores, and a `DONT_CARE` attachment already issues no per-tile store - nothing to delete. Decode pitfall: cffdump prints in-stream writes and end-of-stream state with identical text, so a raw grep finds 273 hits for 136 real ops | audit 12.28, `results/rp-gmem-resolve-census.log` |
+| nothing runs inside a batch that is already executing here | the two-device probe corrected (HIGH/MEDIUM share ring 0, raw `MSM_PARAM_PRIORITIES` is 12 = 4 rings) and extended with a GMEM long batch carrying the tile markers: cross-ring B-after-A 5/5, a 200-round stress 0 intrusions, the driver's histogram confirms 3336 passes all gmem/binned - the marker is not a switch point a cross-ring submit can take | audit 12.25, `results/rp-preempt.log` |
+| 157 `CP_SET_DRAW_STATE` inside the tiled frame, 120 of them `GROUP_ID 10` | the per-draw state traffic around the stores is the last unattributed category of the frame | audit 12.28 |
+
+## Levers closed by measurement
+
+| finding | what it says | where |
+|---|---|---|
+| the LRZ flip once per tile loop (0052) is a null | gpu_ns +0.0% with a 1.2 us baseline spread while `TU_DEBUG=nolrz` proves LRZ live in the same workload (+12.0%); the predicted bytes are verified (-9 `CP_COND_REG_EXEC`, -6 `CP_REG_TEST`, -4 `CP_EVENT_WRITE7`, -59 dwords per flipping pass) and worth nothing; re-measured on a pair differing by 0052 alone: +0.1% and -0.1%, both under 0.2x the floor; its functional gate was broken on the baseline and is fixed as the store->load gate above | audit 12.4, 12.15 |
+| concurrent binning works, is worth 8.4%, and the mode decision already beats it | mechanism verified without steering: the 13 `RM6_BIN_VISIBILITY` regions move from `CP_SET_THREAD_BR` to `CP_SET_THREAD_BV` while all 192 `RM6_BIN_RENDER_START` stay on BR. Chain/`prefer_gmem` 711 510 -> 651 614 (-8.42%, 7.5x the floor), forward depth pass +1.30%, blended -0.03%, chain/`prefer_sysmem` -0.04%, chain/default tuner +0.04% - the tuner runs that chain at 654 739, so forced-GMEM-with-CB recovers less than the mode error it would pay for | audit 12.31, `results/rp-concurrent-binning.log` |
+| the per-command-buffer prologue is 5.25 us of GPU per buffer, and its 2.0 us AMBLE block is not shippable | `tu_init_hw()` at `vkBeginCommandBuffer()`: 5 254 ns per empty buffer against 7 028 baseline, of which the four AMBLE setups 1 999, the invalidates 772, the register restore 563, WFI1 517, WFI2 357; hoisting only the two device-constant `BIN_PREAMBLE` ambles recovers the whole block (-1 920 / -1 965). Not shipped: the registers are per GPU context, a context is created per queue, and a command buffer is context-agnostic at record time, so the legal unit is the per-queue first submit. No gate can see the registers either - removing the bin preamble leaves the attachment hashes identical in both modes | audit 12.33, `results/rp-many-cb-prologue.log` |
+| one submit per buffer costs 4.6 us of GPU | +4 621 ns per buffer (634 583 -> 930 312, +46.6%), the same run | audit 12.33 |
+| a dead vertex output is real in the codegen and invisible in hardware | the depth-only pipeline keeps `outputs_written: 0,32-35` and its per-vertex body grows 36 -> 54 instructions, and the GPU does not care: +313 ns on a 1 042 ns floor at 786 432 vertices, where a calibration arm with 256 verified extra FMAs per vertex pins 2.29 ps per FMA per vertex (~640 FP32 FMAs/clock at 680 MHz), predicting 32 ns - 0.007% of a 436 us pass | `results/ir2-varying-dce-cost.log`, audit IR-2/IR-3 |
+| 0048 was bimodal because nobody labelled the clock | 20 572 -> 12 135 ns (-41.01%, floor 52 ns, 4/4 paired clock-clean rounds), and -42.08% on the 0061 line 5/5; MSAA layers probe byte-identical, curated CTS 572 Pass / 0 Fail with 0 case-by-case differences, MSAA-focused CTS 492 cases 76 Pass / 0 Fail both arms, tile gate 12/12 clean, neutral control on the non-MSAA frame +260 ns on a 6 718 ns floor | audit 12.29, `results/bench-0048-reprice.log` |
+| the RE4 menu shows no driver delta, and the reason is visible | measured with the memory precondition satisfied; the menu is not a workload these patches touch | audit 12.30 |
+
+## Facts about this host that decide a measurement
+
+| fact | consequence | where |
+|---|---|---|
+| two Mesa versions cannot share this GPU | a Mesa 26.2.6 client plus a second client gives `gpu fault ring 2 status 00E504E7` + `hangcheck recover`, device lost: 26.2.6 + 27-dev baseline 2/4 device-lost (+2 faults), 26.2.6 + 27-dev patched 4/4 (+4), 26.2.6 alone 0/4, and 27-dev + 27-dev 0/4 in twelve runs including the unpatched build, so the mechanism is the mixed versions. Nine faults and one retracted verdict cost us before this was pinned; every experiment process now names its driver | audit 12.21, `scripts/gpu-concurrency-matrix.sh` |
+| the tmpfs is RAM | a full `/tmp` is memory pressure inside a benchmark, which is why `scripts/clean-tmp.sh` is a precondition of a game series | audit 12.30 |

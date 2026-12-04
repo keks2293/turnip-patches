@@ -1,7 +1,7 @@
 /*
  * a740-rp-bench - a deterministic many-renderpass, many-tile Vulkan workload.
  *
- * Why this exists (docs/plan-next-checks.md, "what to measure on after RE4"):
+ * Why this exists (docs/archive/plan-next-checks.md, "what to measure on after RE4"):
  * every earlier microbench here runs at 512x512, which on A740 gives 1x4 or 1x1
  * tiles with binning_useful == 0, so per-tile and per-renderpass costs are
  * invisible in them *by construction* (docs/a740-code-audit-2026-12-01.md, P-3

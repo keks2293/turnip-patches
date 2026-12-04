@@ -47,6 +47,20 @@ census in scripts/run-lrz-tile-census.sh against the counts above, followed by
 that probe and the depth/LRZ subsets of CTS; both are deferred here because the
 host ran out of memory for device work on 2026-12-01.  No GPU-time or FPS claim.
 
+Measured (2026-12-02/03, after the Status paragraph above): a null. On the many-tile
+vehicle, 4 ABBA rounds, gpu_ns +0.0% against a 1.2 us baseline spread, while
+TU_DEBUG=nolrz proves LRZ live in the same workload (+12.0%); re-measured on a pair of
+builds differing by 0052 alone: +0.1% and -0.1%, both under 0.2x the floor. The predicted
+bytes are verified by an RD census: one pass at 5 tiles gives -9 CP_COND_REG_EXEC,
+-6 CP_REG_TEST, -4 CP_EVENT_WRITE7 and -59 dwords, and the chain frame -26/-19/-12 and
+-178 dwords, decomposing into the two passes that flip and the LOAD_OP_LOAD pass that only
+loses its predicate clears. tests/a740-lrz-tile-probe.c fails all four cases on the
+unpatched baseline too, so it cannot count until it is fixed; the store->load gate of
+scripts/tile-resolve-gate.sh now covers the same hazard (78 192 640 000 pixel checks).
+
+Evidence: results/rp-lrz-flip-packet-census.log, results/rp-bench-vehicle.log section [5],
+docs/a740-code-audit-2026-12-01.md 8 (L-1), 12.4 and 12.15
+
 Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
 Independent of 0050 and 0051: it touches tu_lrz.cc, tu_lrz.h and tu_common.h,
 which neither of them edits.

@@ -6,6 +6,12 @@ region gets a 4K-aligned slot in one scratch BO; the clean/invalidate/WFI
 chain is emitted once after all source->scratch blits and before any
 scratch->destination blits. All other copies use the existing path.
 
+Measured: path proof 96->6 staging warnings with a byte-exact readback, targeted CTS
+green, GPU and CPU p5 wins in 4/4 rounds at grids 4 and 8; the medians are bimodal, so no
+median claim is made.
+
+Evidence: results/bench-staged-copy-batch-rerun.log
+
 Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
 
 diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc

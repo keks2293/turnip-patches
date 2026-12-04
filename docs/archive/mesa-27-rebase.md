@@ -1,6 +1,13 @@
 # Mesa 27.0-devel: migration and rebase of the 0001-0012 stack
 
-Verification date: 17.11.2026.
+**Archived.** The record of moving the 0001-0012 stack from Mesa 26.2 onto `27.0-devel`,
+verified 17.11.2026. The ship line has moved on since; the release set is in
+[`../../patches/INDEX.md`](../../patches/INDEX.md). What of this document was still
+operative - the SD-card rules, the images, the driver and probe builds - lives in
+[`../build.md`](../build.md). Kept here: the rebase matrix, which upstream symbol made each
+patch conflict, and the dated reproductions.
+
+Original verification date: 17.11.2026.
 
 - Base: Mesa main, commit `6dfa32a85f91f2227e4003d13e51eb24be7892b8`
   (2026-11-17), `VERSION` = `27.0.0-devel`.
@@ -83,147 +90,13 @@ R8G8.
   upstream may have changed `tu_image_init()` and `tu_get_image_format_properties()`.
 - **0002.** Not testable on our A740: the patch is about A830.
 
-## Building: rules so as not to kill the SD card
+## Building
 
-`/var` is `mmcblk0p3` (btrfs, 58 GB, ~25 GB free), i.e. that very
-SD card. Every Mesa rebuild writes hundreds of megabytes of objects and cache;
-that is exactly what wears the card out. The rules are mandatory:
-
-1. **Compiler cache - `/tmp` only.**
-
-   ```sh
-   export CCACHE_DIR=/tmp/opencode/ccache
-   export CCACHE_MAXSIZE=1G
-   export CCACHE_COMPRESS=true
-   ```
-
-   `/tmp` is tmpfs, it does not write to the card. After a reboot the cache is
-   lost - that is fine, the sources and patches are restored in minutes.
-
-2. **Build directory - `/tmp` only.**
-
-   ```sh
-   BUILD=/tmp/opencode/mesa27-build
-   ```
-
-   This is where ninja writes `.o` files and binaries. Not a single
-   object file may land on the SD.
-
-3. **Sources - on the SD, read-only.** A one-off shallow clone
-   (`SRC=/var/home/armada/opencode/mesa27-src`, ~0.5 GB). The patches are applied
-   once. **Do not use** `git checkout` in this tree - it destroys
-   the uncommitted stack (that is how 0005-0010 were lost before); to roll back use
-   `git apply -R`.
-
-4. **Do not build while a game is running.** The script `scripts/build-turnip.sh`
-   already checks for `re4.exe`/`wine`. The 7.3 GiB of RAM is shared with the GPU; build + game =
-   OOM and a frozen cursor.
-
-5. **`-j2`, not `-j$(nproc)`.** With 7.3 GiB of RAM and zram a build on 8 threads
-   goes into swap and can hang the system. `-j2` is slower but safer.
-
-6. **Clean up after yourself.** `rm -rf /tmp/opencode/mesa27-build` after a session;
-   if the cache overflows - `ccache -C` and `ccache --trim-max-size 512M`.
-
-7. **The container - also in `/tmp`, if it is not there yet.** Otherwise the image layers (~1 GB)
-   land on the SD:
-
-   ```sh
-   podman --root /tmp/opencode/containers/storage \
-          --runroot /tmp/opencode/containers/run ...
-   ```
-
-   If the image `localhost/mesa-build-fedora44-wsi-glslang` already exists - just
-   mount the cache from `/tmp`.
-
-8. **No reboot is needed.** The driver is slipped in via `VK_DRIVER_FILES`
-   and its own ICD manifest; `/usr` is not touched.
-
-9. **Copy build artifacts out of `/tmp` immediately after build.** `/tmp` is
-   tmpfs: build dirs and ad-hoc output dirs under `/tmp/opencode/` can disappear
-   on reboot, tmp cleanup, or manual cleanup. After a successful build, copy the
-   final `libvulkan_freedreno.so` and its host ICD manifest to a persistent
-   location (for example, `turnip-patches/out/<name>/` or the repo's normal
-   `build/out/`), then update the ICD `library_path` to that persistent path.
-   Do not run games/benchmarks against a `/tmp`-only artifact when the result
-   needs to be reproducible later.
-
-### Pre-build check
-
-```sh
-df -h /tmp        # need >= 2.5 GB free
-free -h           # need >= 2 GB available
-pgrep -af 're4\.exe|wine' || true   # must be empty
-```
-
-### Space budget
-
-| Item | Where | Size |
-|---|---|---|
-| Mesa source (shallow) | SD, `/var/home/armada/opencode/mesa27-src` | ~0.5 GB, one-off |
-| build dir | tmpfs, `/tmp/opencode/mesa27-build` | ~0.4 GB |
-| ccache | tmpfs, `/tmp/opencode/ccache` | <= 1 GB |
-| container image (if rebuilding) | tmpfs, `/tmp/opencode/containers` | ~1 GB |
-| **total in `/tmp`** | | **~1.4-2.4 GB** |
-
-`/tmp` is currently 3.7 GB with ~2.2 GB free. Before a build, clean old artifacts
-out of `/tmp/opencode` (`fex32.core`, `full_disasm.txt`,
-`winebox`, `box64new`, tarballs - ~1.3 GB together); they are not needed for the build.
-
-State on 2026-12-03, so the "25 GB free" above is not read as current: `/var` is
-51 GB used of 58, 6.3 GB free. The mesa source rule above still holds - one repository
-(`mesa27-src`, 1.0 GB) plus worktrees created per measurement and removed afterwards -
-and it is worth noting that removing ten such copies returned 0.5 GB, not their `du`
-total, because btrfs shares extents between a copy and its origin. What fills the card
-is output, not source: `results/raw` 8 GB of deqp and game logs against 16 MB of
-committed results, `out/` 2 GB of driver builds, the container store 3.6 GB. Raw logs
-are text and gzip ~30x, so keeping a full CTS run costs a few hundred MB compressed;
-`git ls-files results` lists what the docs cite by name.
-
-## Build order
-
-```sh
-# 1. Sources (once, on the SD)
-cd /var/home/armada/opencode
-git clone --depth=1 https://gitlab.freedesktop.org/mesa/mesa.git mesa27-src
-cd mesa27-src
-git checkout 6dfa32a85f91f2227e4003d13e51eb24be7892b8   # or a fresh main
-for p in ../turnip-patches/patches/0*.patch; do git apply "$p"; done
-git apply --check ../turnip-patches/patches/0012-*.patch && echo "stack is in place"
-
-# 2. Configuration (build - in /tmp)
-export CCACHE_DIR=/tmp/opencode/ccache
-export CCACHE_MAXSIZE=1G
-export CC="ccache gcc"
-export CXX="ccache g++"
-meson setup /tmp/opencode/mesa27-build \
-    --buildtype=release \
-    --prefix=/usr \
-    -Dopengl=false \
-    -Dplatforms=x11,wayland \
-    -Dgallium-drivers= \
-    -Dvulkan-drivers=freedreno \
-    -Dfreedreno-kmds=msm \
-    -Dvulkan-layers= \
-    -Dshared-glapi=disabled \
-    -Dllvm=disabled \
-    -Dvalgrind=disabled \
-    -Dlibunwind=disabled \
-    -Dbuild-tests=false
-
-# 3. Build
-ninja -C /tmp/opencode/mesa27-build -j2 \
-    src/freedreno/vulkan/libvulkan_freedreno.so
-
-# 4. Check the KMD and the layout
-nm -D --undefined-only \
-    /tmp/opencode/mesa27-build/src/freedreno/vulkan/libvulkan_freedreno.so \
-  | grep -q drmGetVersion && echo "KMD=msm, ok"
-```
-
-The flags are the same as in `scripts/build-turnip.sh`; the reasons are written out in its
-header (KMD=msm, `-Dplatforms` not empty, `--prefix=/usr` for driconf).
-The only difference is the build directory: `/tmp` instead of `build/` on the SD.
+The rules (cache and build directory in `/tmp`, `-j2`, never `git checkout` in a patched
+tree, one worktree per line, artifacts off `/tmp` before a reboot), the pre-build check,
+the space budget and the meson options are in [`../build.md`](../build.md). What was
+new at the time of this rebase - the build directory in `/tmp` instead of `build/` on the
+SD card - is simply the rule now.
 
 ## Trap: ninja "succeeds" but the .so is not relinked (meson PHONY)
 
@@ -296,48 +169,12 @@ Optional reinforcement: build with
 the `<tag>` string lands in the .so, and `strings ... | grep <tag>` proves
 "the loaded driver = the built one", stronger than mtime.
 
-## Building the test (rp6-vkd3d-sparse-test)
+## Building the test
 
-There is no compiler on the device - the test is built only in the container,
-via `scripts/build-test.sh`:
-
-```sh
-podman run --rm \
-  -v /var/home/armada/opencode/turnip-patches/tests:/work:Z \
-  -v /var/home/armada/opencode/build:/out:Z \
-  -v /var/home/armada/opencode/turnip-patches:/repo:Z \
-  localhost/mesa-build-fedora44-wsi-glslang-vulkan \
-  bash /repo/scripts/build-test.sh
-```
-
-- **Mounts - absolute paths only.** A relative
-  `-v tests:/work:Z` breaks silently: the container starts, the script fails on
-  `/work`.
-- **Packages in the image.** `localhost/mesa-build-fedora44-wsi-glslang-vulkan`
-  (17.11.2026, `podman commit` on top of `mesa-build-fedora44-wsi-glslang`)
-  contains gcc + vulkan-headers + vulkan-loader-devel - dnf is no longer needed
-  to build the test. With `--rm` packages installed in one run
-  do not carry over to the next (analysis.md §19.3), so "install into the
-  image" means a commit of the image only, not an install into the container. Two pitfalls
-  were recorded when it was created: (a) `podman start` without `-a` does not wait for
-  dnf to finish - a commit in the middle of a transaction corrupts the rpm DB, wait for completion;
-  (b) dnf pulls weak dependencies (mesa-vulkan-drivers + llvm-libs
-  ~150 MB) - harmless for the build (the container does not run Vulkan,
-  `-Dllvm=disabled`). The line `dnf -y install ...` in `build-test.sh` remains
-  a no-op safety net for the old image.
-- Result: `/var/home/armada/opencode/build/rp6-vkd3d-sparse-test`
-  (`RP6_TEST_BIN` in `scripts/env.sh` points there too).
-- **BC formats: names and values.** The driver is compiled against the
-  vendored `mesa27-src/include/vulkan/vulkan_core.h`
-  (VK_HEADER_VERSION 368); it and the system vulkan-headers 1.4.341
-  (VK_HEADER_VERSION 341) have identical BC names/values (131-146):
-  `BC1_RGB_{UNORM,SRGB}_BLOCK`=131/132,
-  `BC1_RGBA_{UNORM,SRGB}_BLOCK`=133/134, BC2=135/136, BC3=137/138,
-  `BC4_{UNORM,SNORM}_BLOCK`=139/140, `BC5_{UNORM,SNORM}_BLOCK`=141/142,
-  `BC6H_{UFLOAT,SFLOAT}_BLOCK`=143/144, BC7=145/146. There are no names without the
-  `_BLOCK` suffix, no `*_SFLOAT_BLOCK` (BC4/5) and no `BC6H_*_SRGB_BLOCK`. vkd3d
-  maps DXGI BC1 to **BC1_RGBA**; the test (`tests/vkd3d-fmt-classes.h`) and the
-  driver agree on the values.
+In the container via `scripts/build-test.sh`, with absolute mount paths only; the images
+and the two rpm/podman pitfalls are in [`../build.md`](../build.md), which also carries the
+BC format enum values recorded here (the vendored header 368 and vulkan-headers 1.4.341
+agree on 131-146, and vkd3d maps DXGI BC1 to BC1_RGBA).
 
 ## A/B on RE4
 
@@ -348,7 +185,7 @@ podman run --rm \
   (closes the open question about `softfloat32`).
 - Per-block counters - done via `fdperf` (`meson -Dtools=freedreno`):
   methodology, domains/dividers, pitfalls and the RE4 result are in
-  [`docs/fdperf-a7xx.md`](fdperf-a7xx.md) (tools in
+  [`../fdperf-a7xx.md`](../fdperf-a7xx.md) (tools in
   `tools/fdperf/` + `scripts/fdperf-*.py`). Keep in mind:
   `TU_AUTOTUNE_FLAGS=preempt_optimize` occupies the last two
   CP counters and conflicts with `fdperf`.

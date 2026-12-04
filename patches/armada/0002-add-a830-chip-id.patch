@@ -14,7 +14,7 @@ duplicate. This file is the Mesa 27 form: the id that is still missing, the
 KGSL base `0x44050000`. The old form is kept next to it as
 `0002-add-a830-chip-id-mesa26.patch`, unchanged, because the image build
 (`image-build/build.sh`, Mesa 26.2.3) applies that one; the rebase is
-recorded in docs/mesa-27-plan.md.
+recorded in docs/archive/mesa-27-rebase.md.
 
 Not testable here: no A830 on the bench, the A740 does not read these ids.
 The change is a table row in freedreno_devices.py; the generated

@@ -15,7 +15,7 @@ source, `[hypothesis]` = needs a measurement before any code is written.
 * `[measured]` Driver knobs are exhausted on this hardware. Softfloat, FL 11_1, lower
   resolution, `prefer_gmem`, governor, autotune, `TU_MAX_DRAW_STATES`, inline-uniform
   preamble, gen3 props: zero effect; `big_gmem` -12 %, uncached-as-cache-coherent off
-  -8 %, `enable_tp_ubwc_flag_hint` produces artifacts. `turnip-patches/docs/findings-2026-11-19.md`
+  -8 %, `enable_tp_ubwc_flag_hint` produces artifacts. `turnip-patches/docs/archive/findings-2026-11-19.md`
   §6.1, §13, §15.7.
 * `[measured]` The RE4 wall is memory latency and L2 arbitration (UCHE 90 % busy, 39 %
   arbiter stall, ~220 ns to DRAM) at only ~30 % of DRAM bandwidth, with texture reads at

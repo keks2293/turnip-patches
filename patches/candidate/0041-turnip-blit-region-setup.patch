@@ -5,6 +5,11 @@ format, filter and transform state.  Split tu6_blit_image() into prepare,
 setup, per-region and teardown helpers and batch those regions.  D32S8 aspect
 splitting and regions with different setup state keep the original path.
 
+Measured: the five setup registers go 16->1 with the coordinates and CP_BLIT unchanged,
+the multi-region probe byte-exact, targeted CTS green. No benchmark claim.
+
+Evidence: results/rd-0041-counts.log
+
 Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
 
 diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc

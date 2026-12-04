@@ -7,7 +7,15 @@ color, coordinates, blit events and LRZ clear are unchanged, including the
 D32S8 depth/stencil split.  vkCmdClearColorImage and the non-generic path keep
 their original setup.
 
+Measured: RB_CLEAR_TARGET 9->2 and RB_RESOLVE_CNTL_0 8->1 with the per-range state
+unchanged, the eight-mip probe byte-exact, targeted CTS green. No benchmark claim.
+
+Evidence: results/rd-0046-counts.log
+
 Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
+
+Relations: alternative to 0045 - both refactor clear_image_event_blit(), so apply one
+of them; 0047 is the combined form of the two.
 
 diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
 index 7de5d087671..2c9152f7e03 100644

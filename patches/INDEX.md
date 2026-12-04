@@ -15,19 +15,22 @@ column: this table is a map, not a summary.
   mesa spec by `image-build/build.sh`. Not driver work, never in a bundle:
   `patches/PATCHES.md`.
 
-`applies onto the base` is computed: `yes` means the file applies cleanly to a
-clean tree at the base commit with nothing else applied; `after 00NN` names
-the last patch of the release prefix that made its context fit. It is a fact
-about hunks, so it is not the same as the relation a header states: a patch can apply alone and still need another at run time (0014
-reads the CCU state 0013 establishes).
+`applies onto the base` is computed by `git apply --check` in a clean tree:
+`yes` means nothing else is needed, `after `00NN` names the last patch of the
+release prefix whose context the hunks fit into. That is a fact about hunks.
+It is not the relation a patch needs at run time, which no apply test can see:
+0014's byte-exactness check reads the CCU clean state 0013 establishes, and
+0051 ships as one file because its three halves were measured apart and 962
+sparse cases fail without the layout half. Both are stated in the headers, and
+the `numbers its own header names` column points at them.
 
-9 further path names in the archived reports do not resolve: they name files that were deleted or trees of other projects. `scripts/patch-index.py` reports them as advisory.
+9 further names do not resolve and are reported as advisory: they are in an archived report or a dated audit section, they name a patch file that was deleted on purpose (see Numbering above), or they are paths in another project's tree.
 
 ### Release set - Image layout, formats and UBWC compatibility
 
 | patch | what it does | applies onto the base | numbers its own header names | evidence |
 |---|---|---|---|---|
-| **0004-turnip-sparse-residency-gate-lift** | 0004: lift the sparseResidencyImage2D gate and refuse creation of the hole | yes | `0009` | — |
+| **0004-turnip-sparse-residency-gate-lift** | 0004: lift the sparseResidencyImage2D gate and refuse creation of the hole | yes | `0009` | `docs/a740-code-audit-2026-12-01.md` |
 | **0005-turnip-mutable-uniform-swap-tiling** | 0005: a uniform-swap list stays tiled (upstream TODO in tu_formats.cc). | after `0004` | `0010` | — |
 | **0006-turnip-b8g8r8a8-int-compat-type** | 0006: the FD6_UBWC_B8G8R8A8_INT type in the compat table of freedreno_ubwc.h. | yes | `0011`, `0012` | — |
 | **0009-turnip-nv12-mutable-keep-tiling** | NV12 + MUTABLE_FORMAT: do not drop the image to linear, drop only UBWC | yes | `0004` | `results/nv12-0009-ab.log` `results/test-release-2700.log` `results/test-ship-no0009.log` `tests/a740-nv12-bench.c` |
@@ -92,24 +95,43 @@ reads the CCU state 0013 establishes).
 
 | patch | what it does | applies onto the base | line it was written against | evidence |
 |---|---|---|---|---|
-| **0030-turnip-profiled-small-rp** | Let profiled autotune algorithms tune small renderpasses without requiring | yes | `dc235840b19` | — |
-| **0033-turnip-d32s8-clear-common-hoist** | Hoist the layer/rect-invariant generic clear setup for D32S8. | after `0026` | `dc235840b19` | — |
-| **0034-turnip-staged-copy-batch** | Batch same-format staged vkCmdCopyImage2 regions in one setup/flush/teardown. | after `0018` | `dc235840b19` | — |
-| **0036-turnip-copy-buffer-region-setup** | Hoist copy_buffer() setup out of the vkCmdCopyBuffer2() region loop. | yes | `dc235840b19` | — |
-| **0037-turnip-buffer-image-region-setup** | Hoist buffer<->image setup out of the multi-region command loops. | after `0022` | `dc235840b19` | — |
-| **0038-turnip-query-reset-write-coalesce** | Coalesce contiguous query reset writes. | not on this base | `dc235840b19` | — |
-| **0039-turnip-lrz-clear-setup-hoist** | Hoist invariant LRZ slow-clear setup out of the buffer loop. | yes | `dc235840b19` | — |
-| **0040-turnip-image-copy-region-setup** | Hoist direct image-copy setup out of the multi-region loop. | after `0018` | `dc235840b19` | — |
-| **0041-turnip-blit-region-setup** | Hoist invariant blit setup out of the multi-region loop. | yes | `dc235840b19` | — |
-| **0042-turnip-gmem-store-layer-setup** | Hoist invariant slow GMEM store setup out of the layer loop. | after `0024` | `dc235840b19` | — |
-| **0045-turnip-image-clear-range-setup** | Hoist invariant generic image clear setup out of the range loop. | yes | `dc235840b19` | — |
-| **0046-turnip-depth-clear-range-setup** | Hoist invariant generic depth/stencil image clear setup out of the range loop. | yes | `dc235840b19` | — |
-| **0047-turnip-clear-range-setup-combined** | Hoist invariant generic image and depth/stencil clear range setup. | yes | `dc235840b19` | — |
-| **0052-turnip-lrz-flip-once-per-tile-loop** | Emit the LRZ buffer flip once per tile loop instead of once per tile. | yes | `dc235840b19` | `scripts/run-lrz-tile-census.sh` `tests/a740-lrz-tile-probe.c` |
+| **0030-turnip-profiled-small-rp** | Let profiled autotune algorithms tune small renderpasses without requiring | yes | `dc235840b19`; — | `results/bench-0030-small-rp.log` |
+| **0033-turnip-d32s8-clear-common-hoist** | Hoist the layer/rect-invariant generic clear setup for D32S8. | after `0026` | `dc235840b19`; — | `results/bench-d32s8-clear.log` |
+| **0034-turnip-staged-copy-batch** | Batch same-format staged vkCmdCopyImage2 regions in one setup/flush/teardown. | after `0018` | `dc235840b19`; — | `results/bench-staged-copy-batch-rerun.log` |
+| **0036-turnip-copy-buffer-region-setup** | Hoist copy_buffer() setup out of the vkCmdCopyBuffer2() region loop. | yes | `dc235840b19`; — | `results/rd-0036-counts.log` |
+| **0037-turnip-buffer-image-region-setup** | Hoist buffer<->image setup out of the multi-region command loops. | after `0022` | `dc235840b19`; — | `results/rd-0037-counts.log` |
+| **0038-turnip-query-reset-write-coalesce** | Coalesce contiguous query reset writes. | not on this base | `dc235840b19`; — | `results/rd-0038-counts.log` |
+| **0039-turnip-lrz-clear-setup-hoist** | Hoist invariant LRZ slow-clear setup out of the buffer loop. | yes | `dc235840b19`; — | `results/rd-0039-counts.log` |
+| **0040-turnip-image-copy-region-setup** | Hoist direct image-copy setup out of the multi-region loop. | after `0018` | `dc235840b19`; — | `results/rd-0040-counts.log` |
+| **0041-turnip-blit-region-setup** | Hoist invariant blit setup out of the multi-region loop. | yes | `dc235840b19`; — | `results/rd-0041-counts.log` |
+| **0042-turnip-gmem-store-layer-setup** | Hoist invariant slow GMEM store setup out of the layer loop. | after `0024` | `dc235840b19`; — | `results/rd-0042-counts.log` |
+| **0045-turnip-image-clear-range-setup** | Hoist invariant generic image clear setup out of the range loop. | yes | `dc235840b19`; alternative to 0046 - both refactor clear_image_event_blit(), so apply one of them; 0047 is the combined form of the two. | `results/rd-0045-counts.log` |
+| **0046-turnip-depth-clear-range-setup** | Hoist invariant generic depth/stencil image clear setup out of the range loop. | yes | `dc235840b19`; alternative to 0045 - both refactor clear_image_event_blit(), so apply one of them; 0047 is the combined form of the two. | `results/rd-0046-counts.log` |
+| **0047-turnip-clear-range-setup-combined** | Hoist invariant generic image and depth/stencil clear range setup. | yes | `dc235840b19`; — | `results/rd-0047-counts.log` |
+| **0052-turnip-lrz-flip-once-per-tile-loop** | Emit the LRZ buffer flip once per tile loop instead of once per tile. | yes | `dc235840b19`; — | `results/rp-bench-vehicle.log` `results/rp-lrz-flip-packet-census.log` `scripts/run-lrz-tile-census.sh` `scripts/tile-resolve-gate.sh` |
 
 A candidate that names another line is a file kept as it was measured: that commit is the tree it was written against, so the `applies onto the base` column is the answer to "what has to happen before this can be measured again" - most of them need nothing beyond a prefix of the release set, and the one marked `not on this base` needs its hunks redone.
 
 Diagnostic and image patches are indexed where they are explained: `patches/diag/README.md` (what each probe isolates and what it answered) and `patches/PATCHES.md` (where the four image patches come from).
+
+## Numbering
+
+The `00NN` numbers are this repository's queue, not upstream's: a commit in the mesa
+fork carries no number. A number is never reused, so the sequence has gaps and each
+gap is a decision:
+
+- `0001`-`0003` are the device-image patches, in `patches/armada/`.
+- `0035` and `0049` were deleted on 2026-12-01: each of them alone is a worse state
+  than 0051, which is their combination. Their measurements stay in the backlog and
+  in `results/`, together with the sha256 of the deleted files.
+- `0043` was renamed `0062` when it joined the release set, which is why a number
+  from further along the line had to be taken for it.
+- `0063` was withdrawn before it was released.
+- The next free number is `0065`.
+
+`patches/diag/` numbers are a separate series and may repeat a release number -
+`0028-`, `0029-` and `0031-` each name two diagnostic files - because nothing orders
+them and no release contains them.
 
 ## Applying the set
 

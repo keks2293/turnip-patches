@@ -6,6 +6,11 @@ destination view, source base and blit itself depend on the layer.  Split it
 into a per-plane setup and a per-layer emit, and share the setup across layers.
 The per-layer destination, source base, CP_BLIT and CCU clean are unchanged.
 
+Measured: six setup registers 4->1 with the destination writes and CP_BLIT unchanged, the
+four-layer probe byte-exact, targeted CTS green. No benchmark claim.
+
+Evidence: results/rd-0042-counts.log
+
 Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
 
 diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc

@@ -2,7 +2,7 @@
 # Mesa 27.0-devel + patches 0001-0012, turnip only (Vulkan), KMD=msm.
 #
 # Differences from build-turnip.sh are the "Build: rules so the SD card
-# survives" rules (README.md, docs/mesa-27-plan.md):
+# survives" rules (README.md, docs/build.md):
 #   1. The build directory lives on tmpfs: /out is mounted from
 #      /tmp/opencode/mesa27-build.  Not a single .o lands on the SD card.
 #   2. ccache is on tmpfs too: /ccache from /tmp/opencode/ccache, cap 1G.

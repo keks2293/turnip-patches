@@ -12,7 +12,7 @@ Renumbered from 0043 to 0062 on 2026-12-04, when it joined the release set: its
 hunk context sits in the layer loop that 0048 restructured, so the sorted apply
 order - the one HOW-TO-APPLY.txt uses and docs/release.md checks - has to see it
 after 0048.  The next number after 0048, 0049, is not reused: that number belongs
-to the deleted sparse-layout-gate candidate (README "Relations", sha256 recorded).  The body is unchanged, and it applies onto Mesa 27.0.0-devel
+to the deleted sparse-layout-gate candidate (the deletion is recorded in the backlog and in patches/INDEX.md).  The body is unchanged, and it applies onto Mesa 27.0.0-devel
 adb5358d556 with the p62 stack without a context edit.
 
 Priced on that base (turnip-patches `results/bench-0062-cp-store.log`):

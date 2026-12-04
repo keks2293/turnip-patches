@@ -1,0 +1,230 @@
+# Building and running on the device
+
+Everything a build or a run needs to know: where files may be written, which image
+compiles, how a driver is handed to the loader, and the traps that produce a silently
+wrong result. The release procedure itself - what must be built, hashed and published - is
+[`release.md`](release.md); how a number is measured once you have a driver is
+[`measurements.md`](measurements.md).
+
+Device: Retroid Pocket 6, aarch64, Fedora 44, **Adreno 740 (FD740, a7xx gen2)**, 7.3 GiB
+RAM shared with the GPU, `/var` on an SD card (`mmcblk0p3`, btrfs). There is no compiler on
+the device: the driver and every probe are built in podman.
+
+## The rules
+
+The card is the thing that wears out and the RAM is the thing that OOMs, so these are not
+style points.
+
+1. **ccache and the build directory in `/tmp` (tmpfs)** - not one `.o` on the card:
+   `CCACHE_DIR=/tmp/opencode/ccache`, `CCACHE_MAXSIZE=1G`, `CCACHE_COMPRESS=true`,
+   `BUILD=/tmp/opencode/mesa27-build`. Sources live on the card, once (~1 GB).
+2. **`-j2`, never `-j$(nproc)`.** 8 threads with 7.3 GiB of RAM and zram goes into swap and
+   can hang the system.
+3. **Never build or benchmark while a game runs, and only one GPU workload at a time.**
+   `scripts/build-turnip.sh` refuses when it sees `re4.exe`/`wine`. A build plus a game is
+   an OOM, a frozen cursor and a reboot.
+4. **`git checkout` is forbidden in a patched tree** - it destroys the uncommitted stack
+   (that is how 0005-0010 were lost once). Roll back with `git apply -R`.
+5. **One working tree per built line, made with `git worktree add`, never `cp -a`.**
+   `/var/home/armada/opencode/mesa27-src` is the only repository; a line is a branch there
+   and a worktree. A copied tree keeps its parent's `.git` *file*, so copies share HEAD and
+   index and `git status` then describes a different tree than the directory it runs in.
+   The unit of comparison is the artifact in `out/<name>` (`.so` + ICD + sha256).
+6. **Everything meant to be measured twice goes on the card.** Benchmarks, probe binaries
+   and driver artifacts under `/var/home/armada/opencode` (`out/<name>/`); `/tmp` holds only
+   the build directory, the ccache and raw logs. `/tmp` is wiped by a reboot: on 2026-12-01
+   two driver binaries that the docs cite by sha were lost with it. Copy the `.so` and its
+   ICD into `out/<name>` straight after linking, and keep the measured source state as a
+   commit in `mesa27-src`. Back up the ccache before a reboot:
+   `tar -C /tmp/opencode -cf /var/home/armada/opencode/backups/ccache-a740.tar ccache`
+   (~190 MB; without it a turnip rebuild is 40-60 min at `-j1`).
+   Worktrees are cheap - removing ten of them on 2026-12-03 returned 0.5 GB, not their `du`
+   total, because btrfs shares extents with the origin. What fills the card is output:
+   `results/raw` (~8 GB of deqp and game logs against 16 MB of committed results), `out/`,
+   the container store. Raw logs are text and gzip ~30x, so keeping a full CTS run costs a
+   few hundred MB compressed; `git ls-files results` lists the ones the docs cite by name.
+7. **Clean up**: `rm -rf $BUILD` after a session, `ccache -C` plus
+   `ccache --trim-max-size 512M` when the cache overflows.
+8. **No reboot is ever needed to try a driver**: it is handed to the loader through
+   `VK_DRIVER_FILES` and its own ICD manifest. `/usr` is not touched, `sudo` needs a
+   password anyway (`docs/analysis.md` §7).
+
+Pre-build check:
+
+```sh
+df -h /tmp                                  # >= 2.5 GB free
+free -h                                     # >= 2 GB available
+pgrep -af 're4\.exe|wine' || true           # must be empty
+```
+
+## Images
+
+`localhost/mesa-build-fedora44-wsi-glslang`, built from the two Containerfiles in
+`container/`. The `-wsi-glslang` variant is the one that links: the older
+`mesa-build-fedora44-full` (a `podman commit`, `docs/analysis.md` §19) lacks the WSI-devel
+packages and ninja fails at link time. `localhost/mesa-build-fedora44-wsi-glslang-vulkan`
+additionally has gcc + vulkan-headers + vulkan-loader-devel, so the probes build without
+dnf. If an image has to be pulled again, keep its layers off the card:
+
+```sh
+podman --root /tmp/opencode/containers/storage --runroot /tmp/opencode/containers/run ...
+```
+
+Two pitfalls from building that image, kept because they recur: `podman start` without `-a`
+does not wait for dnf, and committing mid-transaction corrupts the rpm DB; dnf pulls weak
+dependencies (~150 MB of mesa-vulkan-drivers + llvm-libs), harmless because the container
+never runs Vulkan.
+
+## Build the driver
+
+Both the driver and the probes expect the same three mounts - the Mesa tree at `/src`, the
+build directory at `/out`, this repository at `/repo` - and **absolute paths only**: a
+relative `-v tests:/work:Z` starts the container and fails on `/work`.
+
+```sh
+REPO=/var/home/armada/opencode/turnip-patches
+WORK=/var/home/armada/opencode/build
+IMG=localhost/mesa-build-fedora44-wsi-glslang
+source $REPO/scripts/env.sh          # paths, ICD, VK_DRIVER_FILES
+
+scripts/build-turnip.sh              # Mesa + the release set, turnip only, KMD=msm
+scripts/build-turnip-mesa27.sh       # same for 27.0-devel, build dir and ccache in /tmp
+scripts/rebuild-turnip-msm.sh        # incremental, when only flags changed
+
+# or by hand, e.g. to measure one patch:
+cd $WORK/mesa-rp6
+git apply $REPO/patches/<patch>.patch
+podman run --rm -v "$PWD":/src:Z -v "$WORK":/out:Z -v "$REPO":/repo:Z \
+    $IMG bash /repo/scripts/rebuild-turnip-msm.sh
+git apply -R $REPO/patches/<patch>.patch
+```
+
+The meson options are in `scripts/build-turnip.sh`, whose header states the three that must
+not change and why: `freedreno-kmds=msm`, a non-empty `platforms=` (without WSI the driver
+fails `vkCreateInstance` under proton, `docs/analysis.md` §9) and `--prefix=/usr` (the
+driconf path is baked in from the prefix; a `/out/usr` prefix means the driver never reads
+`/usr/share/drirc.d`, which is what made RE4 refuse the device, §10).
+
+Output is `$WORK/out/libvulkan_freedreno.so` + `freedreno_icd.json` - copy both to
+`out/<name>/` and point the ICD's `library_path` there. Look for the result in `out/`, not
+in the build root: a stale copy is indistinguishable from "the patch was not applied"
+(`docs/analysis.md` §6).
+
+A manual setup, when a build directory must be created from scratch:
+
+```sh
+meson setup /tmp/opencode/mesa27-build --buildtype=release --prefix=/usr \
+    -Dopengl=false -Dplatforms=x11,wayland -Dgallium-drivers= \
+    -Dvulkan-drivers=freedreno -Dfreedreno-kmds=msm -Dvulkan-layers= \
+    -Dshared-glapi=disabled -Dllvm=disabled -Dvalgrind=disabled \
+    -Dlibunwind=disabled -Dbuild-tests=false
+ninja -C /tmp/opencode/mesa27-build -j2 src/freedreno/vulkan/libvulkan_freedreno.so
+nm -D --undefined-only /tmp/opencode/mesa27-build/src/freedreno/vulkan/libvulkan_freedreno.so \
+  | grep -q drmGetVersion && echo "KMD=msm, ok"
+```
+
+## A build that did not happen (meson PHONY)
+
+`RC=0` and ninja's output are not proof of a build. On a clean tree ninja reports a 7-edge
+plan, runs the first edge, and drops the other six: the `.so` is not relinked, its mtime
+does not change. Cause: Mesa declares `git_sha1.h` with `build_always_stale: true`, meson
+turns that into an order-only dependency on `PHONY`, the generator writes nothing when the
+contents are unchanged (no git in the container), and the rule's `restat = 1` drops the
+dependents mid-run - visible as a shrinking denominator, `[1/8] ... [3/3]`.
+
+```sh
+touch -d @0 /tmp/opencode/mesa27-build/build/PHONY   # mtime must be OLDER than git_sha1.h
+```
+
+Repeat after every fresh `meson setup`. A plain `touch PHONY` does not help: the order-only
+dependency is still newer. Verification rule: compare the `.so` mtime in the build tree
+against the one the loader points at. Stronger: build with `MESA_GIT_SHA1_OVERRIDE=<tag>`,
+the generator reads it, and `strings <so> | grep <tag>` proves the loaded driver is the
+built one.
+
+## Probes and tests
+
+```sh
+podman run --rm -v "$REPO/tests":/work:Z -v "$WORK":/out:Z -v "$REPO":/repo:Z \
+    $IMG bash /repo/scripts/build-test.sh          # installs missing devel packages itself
+source $REPO/scripts/env.sh
+$REPO/scripts/run-test.sh ""                $REPO/results/test-stock.log
+$REPO/scripts/run-test.sh "$RP6_TURNIP_ICD" $REPO/results/test-patched.log
+```
+
+`tests/` holds one probe per mechanism, named for it (`a740-copy-mutable-probe.c`,
+`a740-lrz-tile-probe.c`, `a740-rp-bench.c` with its `a740-rp-*.glsl` shaders, ...); the
+probe named in a patch header is the one that gate was built from. Runs take seconds and
+write the log in full - do not filter it. `results/` keeps the logs the docs cite;
+`results/raw/` is gitignored.
+
+GPU-time benchmarks: `scripts/run-ab-bench.sh` (ABBA, clock-wrapped),
+`scripts/run-rp-bench-ab.sh` (the many-tile vehicle), `scripts/run-bench.sh` and
+`scripts/summarize-bench.py`. Their rule is in [`measurements.md`](measurements.md): the
+clock state is part of the number.
+
+CTS: `scripts/run-cts.sh` with `scripts/select-cts-cases.py` and
+`scripts/summarize-cts.py`; the curated case list and the gate its results are read
+against are described in `docs/a740-cts-bench-validation.md`.
+
+## Without hardware
+
+The gate model computes the layout of all 72 vkd3d format classes straight from the Mesa
+sources, and the 0064 predicate change is enumerated the same way for both gen sets:
+
+```sh
+python3 scripts/fmt-list-gate-check.py --stack              # 0004-0010 + 0012: 36/0/36
+python3 scripts/fmt-list-gate-check.py --stack --exp-0011    # + 0011: 44/0/28
+python3 scripts/fmt-list-gate-check.py --no-list <imginv-log>
+gcc -o /tmp/table tests/host-format-list-gate-table.c && /tmp/table   # gen2 vs gen3
+python3 scripts/patch-index.py --check                      # index current, no dead paths
+```
+
+## Diagnostic patches
+
+Every file in `patches/diag/` follows the same loop, apply - rebuild - run - revert; what
+each one isolates and what it answered is in
+[`../patches/diag/README.md`](../patches/diag/README.md):
+
+```sh
+cd $WORK/mesa-rp6
+git apply $REPO/patches/diag/<patch>.patch
+# rebuild (see above), run the probe it names, then:
+git apply -R $REPO/patches/diag/<patch>.patch
+```
+
+A diagnostic file is never added to a release tree and never to
+`patches/RELEASE-STACK.txt`.
+
+## Games
+
+Only for the questions a driver cannot answer, and never together with a build:
+
+```sh
+$REPO/scripts/run-game.sh patched 300      # RE4 (DX12) on the built driver
+$REPO/scripts/run-game.sh stock 300        # RE4 on the packaged driver
+$REPO/scripts/run-game-ab.sh               # alternating ICD rounds
+$REPO/scripts/run-wtno.sh 180              # WNO (OpenGL, turnip not involved)
+```
+
+`CWD` must be the game folder, otherwise RE4 writes an empty `local_config.ini` to the wrong
+place and shows a black screen (`docs/analysis.md` §8). `run-game-ab.sh` writes the
+`so_sha256` next to every CSV it keeps, because a game round without the driver's hash is
+not attributable. Frametime tail: `scripts/stutter-report.py`,
+`scripts/stall-cause-{sampler,report}.py`, `scripts/game-menu-ab-report.py` (fixed-window
+A/B with scene, clock and memory gates); run any of them under
+`scripts/with-agent-off.sh` so a background agent is not the confounder.
+
+## Reference
+
+GPU counters (`docs/fdperf-a7xx.md`, needs root): `scripts/fdperf-sample.sh 140 1000 out
+[fdperf.cfg]`, `scripts/fdperf-analyze.py <file> [tsv]`, `scripts/fdperf-align.py <tsv>
+<freq> <csv> <epoch>`.
+
+BC format enum values, recorded because the probes and the driver must agree on them: the
+vendored `mesa27-src/include/vulkan/vulkan_core.h` (VK_HEADER_VERSION 368) and the system
+vulkan-headers 1.4.341 (341) name them identically - `BC1_RGB_{UNORM,SRGB}` 131/132,
+`BC1_RGBA_{UNORM,SRGB}` 133/134, BC2 135/136, BC3 137/138, `BC4_{UNORM,SNORM}` 139/140,
+`BC5_{UNORM,SNORM}` 141/142, `BC6H_{UFLOAT,SFLOAT}` 143/144, BC7 145/146. There is no name
+without the `_BLOCK` suffix, no `*_SFLOAT_BLOCK` for BC4/5 and no `BC6H_*_SRGB_BLOCK`; vkd3d
+maps DXGI BC1 to **BC1_RGBA** (`tests/vkd3d-fmt-classes.h`).

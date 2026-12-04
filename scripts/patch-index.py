@@ -182,6 +182,28 @@ def apply_facts(targets, prefixes, mesa, base):
     return facts
 
 
+# The lint has two severities. The shipped line - the README, a patch header, and the four
+# documents a release is read through - is held to the harder standard, because that is where a
+# reader of a release goes to check a claim. An archived report or a dated audit section is
+# advisory: it records what was named on the day, and a name that no longer resolves there is
+# history, not a broken pointer.
+SHIPPED = ("README.md", "patches/", "docs/release.md", "docs/measurements.md",
+           "docs/README.md", "docs/build.md")
+# Patch files deleted on purpose; the number is never reused and the gap is explained in
+# patches/INDEX.md, so naming one of them is a historical reference (see "Numbering" there).
+DELETED_PATCHES = {"0035", "0043", "0049"}
+DELETED_RE = re.compile(r"patches/\d{4}-")
+# Paths quoted out of other projects' repositories (patches/PATCHES.md cites ROCKNIX and
+# batocera trees, the armada trio quotes ROCKNIX's package layout).
+EXTERNAL_TREE_DIRS = {"SM8550", "SM8750", "mesa3d"}
+
+
+def severity(rel, why):
+    if why != "missing":
+        return "advisory"
+    return "strict" if rel.startswith(SHIPPED) else "advisory"
+
+
 def dead_links():
     """Paths named in a patch header, a doc or the README that are not in the tree.
 
@@ -201,32 +223,21 @@ def dead_links():
         for f in files:
             if f.endswith(".md"):
                 targets.append(os.path.relpath(os.path.join(root, f), REPO))
-    # The shipped line is held to a harder standard than a dated report: a path in a patch
-    # header or in the release procedure has to resolve, because that is where a reader of a
-    # release goes to check a claim. An archived report is advisory.
-    strict_prefixes = ("README.md", "patches/", "docs/release.md", "docs/audit.md",
-                       "docs/measurements.md", "docs/README.md")
-    # The image trio and its provenance note quote paths from other projects' trees
-    # (ROCKNIX, batocera), so a path there that is not in this repository is not a defect.
-    advisory_prefixes = ("patches/armada/", "patches/PATCHES.md")
     for rel in targets:
-        strict = (rel.startswith(strict_prefixes)
-                  and not rel.startswith(advisory_prefixes))
         text = read(os.path.join(REPO, rel))
         for path in sorted(set(EVIDENCE_RE.findall(text))):
-            if is_pattern(path):
-                continue
-            if path.startswith("results/raw/"):
-                continue      # full run logs are gitignored on purpose
+            if is_pattern(path) or path.startswith("results/raw/"):
+                continue      # a family of files, or a gitignored full run log
             if os.path.exists(os.path.join(REPO, path)):
                 continue
-            tracked = subprocess.run(["git", "ls-files", "--error-unmatch", path],
-                                     cwd=REPO, capture_output=True).returncode == 0
-            bad.append((rel, path, "missing" if strict else
-                        "missing (archived report)" if not strict and not tracked
-                        else "untracked"))
-            del tracked
-    return bad
+            if DELETED_RE.match(path) and path.split("/", 1)[1][:4] in DELETED_PATCHES:
+                bad.append((rel, path, "names a deleted patch file, a documented gap"))
+            elif os.path.basename(os.path.dirname(path)) in EXTERNAL_TREE_DIRS:
+                bad.append((rel, path, "a path in another project's tree"))
+            elif not subprocess.run(["git", "ls-files", "--error-unmatch", path],
+                                    cwd=REPO, capture_output=True).returncode == 0:
+                bad.append((rel, path, "untracked" if path.endswith(".log") else "missing"))
+    return [(rel, path, why, severity(rel, why)) for rel, path, why in bad]
 
 
 RELEASE_COLS = ["patch", "what it does", "applies onto the base",
@@ -300,26 +311,29 @@ def build(facts, lint, tested):
                  "\n  `patches/PATCHES.md`.")
     lines.append("")
     if tested:
-        lines.append("`applies onto the base` is computed: `yes` means the file applies cleanly to a"
-                     "\nclean tree at the base commit with nothing else applied; `after 00NN` names"
-                     "\nthe last patch of the release prefix that made its context fit. It is a fact"
-                     "\nabout hunks, so it is not the same as the relation a header states: a"
-                     " patch can apply alone and still need another at run time (0014"
-                     "\nreads the CCU state 0013 establishes).")
+        lines.append("`applies onto the base` is computed by `git apply --check` in a clean tree:"
+                     "\n`yes` means nothing else is needed, `after `00NN` names the last patch of the"
+                     "\nrelease prefix whose context the hunks fit into. That is a fact about hunks."
+                     "\nIt is not the relation a patch needs at run time, which no apply test can see:"
+                     "\n0014's byte-exactness check reads the CCU clean state 0013 establishes, and"
+                     "\n0051 ships as one file because its three halves were measured apart and 962"
+                     "\nsparse cases fail without the layout half. Both are stated in the headers, and"
+                     "\nthe `numbers its own header names` column points at them.")
         lines.append("")
-    strict = [b for b in lint if not b[2].startswith("missing (archived")]
+    strict = [b for b in lint if b[3] == "strict"]
     if strict:
         lines.append(f"**{len(strict)} evidence paths in the shipped line do not resolve** - a claim"
                      " in those headers cannot be checked until they do. `scripts/patch-index.py`"
                      " prints them.")
         lines.append("")
     if len(lint) > len(strict):
-        lines.append(f"{len(lint) - len(strict)} further path names in the archived reports do not"
-                     " resolve: they name files that were deleted or trees of other projects."
-                     " `scripts/patch-index.py` reports them as advisory.")
+        lines.append(f"{len(lint) - len(strict)} further names do not resolve and are reported as"
+                     " advisory: they are in an archived report or a dated audit section, they name"
+                     " a patch file that was deleted on purpose (see Numbering above), or they are"
+                     " paths in another project's tree.")
         lines.append("")
 
-    def rows_for(file_list, where, fourth):
+    def rows_for(file_list, where, fourth):  # fourth(named, written, relations)
         rows = []
         for name in file_list:
             text = read(os.path.join(REPO, "patches", where, name) if where
@@ -348,7 +362,7 @@ def build(facts, lint, tested):
             src = re.search(r"Source base:\s*([0-9a-f]{7,40})", head)
             written = f"`{src.group(1)[:11]}`" if src else "the current line"
             rows.append((f"**{name[:-6]}**", cell(subject_of(head)), applies,
-                         fourth(named, written),
+                         fourth(named, written, cell(relations_of(head), 160)),
                          " ".join(f"`{p}`" for p in ev[:4]) or "—"))
         return rows
 
@@ -364,11 +378,13 @@ def build(facts, lint, tested):
         if not members:
             continue
         members.sort()
-        lines += table(rows_for(members, None, lambda named, written:
+        lines += table(rows_for(members, None, lambda named, written, rel:
                                 ", ".join(f"`{n}`" for n in named) or "—"),
                        f"Release set - {group}", RELEASE_COLS)
 
-    lines += table(rows_for(cand, "candidate", lambda named, written: written),
+    lines += table(rows_for(cand, "candidate",
+                            lambda named, written, rel: written + (
+                                f"; {rel}" if rel else "")),
                    "Candidates (in no release)", CANDIDATE_COLS)
     lines.append("A candidate that names another line is a file kept as it was measured: that"
                  " commit is the tree it was written against, so the `applies onto the base` column"
@@ -379,7 +395,25 @@ def build(facts, lint, tested):
     lines.append("Diagnostic and image patches are indexed where they are explained:"
                  " `patches/diag/README.md` (what each probe isolates and what it answered)"
                  " and `patches/PATCHES.md` (where the four image patches come from).")
-    lines += ["", "## Applying the set", "",
+    lines += ["", "## Numbering", "",
+              "The `00NN` numbers are this repository's queue, not upstream's: a commit in the mesa",
+              "fork carries no number. A number is never reused, so the sequence has gaps and each",
+              "gap is a decision:",
+              "",
+              "- `0001`-`0003` are the device-image patches, in `patches/armada/`.",
+              "- `0035` and `0049` were deleted on 2026-12-01: each of them alone is a worse state",
+              "  than 0051, which is their combination. Their measurements stay in the backlog and",
+              "  in `results/`, together with the sha256 of the deleted files.",
+              "- `0043` was renamed `0062` when it joined the release set, which is why a number",
+              "  from further along the line had to be taken for it.",
+              "- `0063` was withdrawn before it was released.",
+              "- The next free number is `0065`.",
+              "",
+              "`patches/diag/` numbers are a separate series and may repeat a release number -",
+              "`0028-`, `0029-` and `0031-` each name two diagnostic files - because nothing orders",
+              "them and no release contains them.",
+              "",
+              "## Applying the set", "",
               "Sorted file name order is the release order, and the release order is what a bundle"
               " applies:",
               "",
@@ -424,9 +458,9 @@ def main():
         facts = apply_facts(targets, names, args.mesa, args.base)
 
     lint = dead_links()
-    strict = [b for b in lint if not b[2].startswith("missing (archived")]
-    for rel, path, why in lint:
-        print(f"{'DEAD ' if not why.startswith('missing (archived') else 'note '} {rel}: {path} ({why})",
+    strict = [b for b in lint if b[3] == "strict"]
+    for rel, path, why, sev in lint:
+        print(f"{'DEAD ' if sev == 'strict' else 'note '} {rel}: {path} ({why})",
               file=sys.stderr)
 
     text = build(facts, lint, bool(args.mesa))

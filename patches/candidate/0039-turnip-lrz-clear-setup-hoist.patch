@@ -4,6 +4,11 @@ tu6_clear_lrz() clears the two A7XX LRZ buffers with identical 2D setup and
 clear-value state; only the destination buffer and coordinates change.  Emit
 that state once before the loop and the teardown once after it.
 
+Measured: setup registers 3->2 with the destination writes and CP_BLIT unchanged, the
+depth-clear readback probe green, targeted CTS green. No benchmark claim.
+
+Evidence: results/rd-0039-counts.log
+
 Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
 
 diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc

@@ -7,6 +7,11 @@ RB_RESOLVE_OPERATION per plane, because D32S8 uses different formats and
 resolve IDs for depth and stencil.  Single-plane and non-generic clear
 paths are unchanged.
 
+Measured: packets per clear 20->17 and 22->19; the D32S8 depth-clear readback probe and
+targeted CTS green; the clear benchmark flat, so the claim is packet-side only.
+
+Evidence: results/bench-d32s8-clear.log
+
 Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
 
 diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc

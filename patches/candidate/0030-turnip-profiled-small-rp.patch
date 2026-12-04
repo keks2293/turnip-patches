@@ -1,5 +1,11 @@
 Let profiled autotune algorithms tune small renderpasses without requiring
 TU_AUTOTUNE_FLAGS=tune_small. Default bandwidth behaviour is unchanged.
+Measured: targeted CTS green; repeated tiny clear passes -4.65% GPU p5 but +10.46% CPU
+p5 under TU_AUTOTUNE_ALGO=profiled, 4/4 rounds. Not a default change: the profiled
+algorithm still has to be asked for, and the lock in it is priced separately (audit 12.18).
+
+Evidence: results/bench-0030-small-rp.log
+
 Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
 
 diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc

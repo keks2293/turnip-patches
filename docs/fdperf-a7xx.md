@@ -14,7 +14,7 @@ or geometry/vertices" with per-block kernel counters (not `VK_KHR_performance_qu
 | `scripts/fdperf-sample.sh [sec] [window-ms] [file] [cfg]` | background sampler: loop `sudo fdperf -r <window> -d` |
 | `scripts/fdperf-analyze.py <file> [tsv] [--freq MHz]` | per-window busy%/latencies/traffic |
 | `scripts/fdperf-align.py <tsv> <freq-track> <csv> <csv-start>` | overlay windows onto the MangoHud CSV and cur_freq |
-| `build/out/fdperf` | binary (Mesa 27, `meson -Dtools=freedreno`, build - in `docs/mesa-27-plan.md`) |
+| `build/out/fdperf` | binary (Mesa 27, `meson -Dtools=freedreno`, build - in `docs/build.md`) |
 
 Run artifacts (RE4, Mesa 27):
 - `results/fdperf-mesa27/` (17.11 16:01, main cfg): `fdperf-raw.txt`,

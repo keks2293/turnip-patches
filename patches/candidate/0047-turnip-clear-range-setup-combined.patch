@@ -10,6 +10,11 @@ path keeps its original setup.
 This replaces the standalone 0045 and 0046 patches, which both refactor
 clear_image_event_blit() and cannot be applied together.
 
+Measured: both clear submits show RB_CLEAR_TARGET 9->2 and RB_RESOLVE_CNTL_0 8->1, the
+0045 and 0046 probes reused and green, targeted CTS green. No benchmark claim.
+
+Evidence: results/rd-0047-counts.log
+
 Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
 
 diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc

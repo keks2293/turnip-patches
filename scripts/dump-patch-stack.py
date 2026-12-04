@@ -154,9 +154,10 @@ def main(argv):
         files = len(re.findall(r"^--- a/", text, re.M))
         print("%s  %-11s..%-11s  %d file(s)  %s" % (number, first[:11], last[:11], files, path))
 
-    # The bundle follows this list, not a glob: patches/ also carries candidates that are
-    # not in the line (0030, 0033, 0034, 0036-0047, 0052), and 0045/0046 are alternatives
-    # to each other, so `patches/0*.patch` is not a set that can be applied in order.
+    # The bundle follows this list, not a glob. patches/*.patch is the release set today, but
+    # the list is the authority: it is the order the ship commits sit in, it is what a bundle
+    # is checked against, and a glob would silently include a candidate dropped into the
+    # directory. Candidates live in patches/candidate/, diagnostics in patches/diag/.
     order = "%s/RELEASE-STACK.txt" % pdir
     with open(order, "w", encoding="utf-8") as f:
         f.write("# The release set, in the order the commits sit in the ship line, onto Mesa\n"
@@ -165,8 +166,10 @@ def main(argv):
                 % (date, git(tree, "rev-parse", "--short", line).strip()))
         f.write("# carries exactly these files. Applying them in sorted file order - the loop in\n"
                 "# HOW-TO-APPLY.txt - gives the same tree, and that is the order that is checked.\n")
-        f.write("# Everything else in patches/ is a candidate that is not in the shipped line -\n"
-                "# see README \"Relations between the patches\".\n")
+        f.write("# Everything else is in a subdirectory: patches/candidate/ (measured, in no\n"
+                "# release), patches/diag/ (instrumented builds) and patches/armada/ (the image\n"
+                "# patches). The map of all of it, with the apply constraint measured on the base,\n"
+                "# is patches/INDEX.md.\n")
         for name in stack_list:
             f.write(name + "\n")
     print("%s/RELEASE-STACK.txt  %d entries" % (pdir, len(stack_list)))

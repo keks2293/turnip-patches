@@ -7,6 +7,11 @@ parts and use the shared setup for those commands.  The image->buffer
 unaligned-store flush is still resolved before setup and finalized once after
 the loop; every other path keeps the original per-region behavior.
 
+Measured: four common setup writes and SP_A2D_OUTPUT_INFO 32->2, CCU clean 17->2, the
+aligned and unaligned probes byte-exact, targeted CTS green. No benchmark claim.
+
+Evidence: results/rd-0037-counts.log
+
 Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
 
 diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc

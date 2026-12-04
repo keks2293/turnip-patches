@@ -30,7 +30,7 @@ RUN dnf -y install \
 # and survives container recreation if ~/.cache/ccache is mounted.
 #
 # libconfig-devel + ncurses-devel are only for fdperf (per-block GPU counters,
-# docs/mesa-27-plan.md): without them meson silently skips fdperf
+# docs/fdperf-a7xx.md): without them meson silently skips fdperf
 # (build_by_default stays false) and the build does not fail.
 ENV CCACHE_DIR=/ccache
 ENV CC="ccache gcc"

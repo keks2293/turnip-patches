@@ -72,6 +72,9 @@ while read -r name; do
     n=$((n + 1))
 done < "${stack[0]}"
 cp "$repo/patches/PATCHES.md" "$work/bundle/patches/"
+# The index of every patch file, so a reader of the bundle can see what each one is for and
+# what it depends on without the rest of the repository (scripts/patch-index.py writes it).
+[[ -f "$repo/patches/INDEX.md" ]] && cp "$repo/patches/INDEX.md" "$work/bundle/patches/"
 cp "${stack[0]}" "$work/bundle/RELEASE-STACK.txt"
 echo "$n patches staged"
 
@@ -152,8 +155,8 @@ vulkaninfo reports "driverVersion 26.99.99" for a 27.0.0-devel tree - that is Me
 numbering of a development branch, not a different driver.
 
 What the patches do, in one line each: the full list with the measurement behind each
-number is in the repository (README.md, and the header of every patch file in the source
-bundle). The stack covers image layout for mutable-format images, UBWC compatibility
+number is in the repository (patches/INDEX.md, and the header of every patch file in the
+source bundle). The stack covers image layout for mutable-format images, UBWC compatibility
 classes, the sparse-residency hole that let a linear image be addressed as tiled, a set of
 per-region and per-layer hoists in the clear/copy/store paths, and the render-mode
 estimator changes (tile-replay charge, read-modify-write credit, small-pass decision).
@@ -189,7 +192,9 @@ Base: mesa ${base} (VERSION ${ver})
   git checkout ${base}
   for p in patches/0*.patch; do git apply --check "\$p" && git apply "\$p"; done
 
-patches/ is the ${n}-file stack, which is what the shipped library was built from. Every
+patches/ is the ${n}-file stack, which is what the shipped library was built from;
+patches/INDEX.md says what each file does, which subsystem it touches and what it needs from
+another patch. Every
 one of them passes \`git apply --check\` on the base commit above: the loop needs no
 --3way and no fuzz, and it changes ${changed} files. The loop applies the files in sorted
 order; that order was the one checked against the build branch on $(date -u +%Y-%m-%d),
@@ -225,7 +230,7 @@ Source, measurements, the test and the build rules:
   https://github.com/keks2293/turnip-patches, docs/release.md for how a release is made here.
 TXT
 
-( cd "$work/bundle" && sha256sum patches/*.patch patches/PATCHES.md RELEASE-STACK.txt > SHA256SUMS-patches )
+( cd "$work/bundle" && sha256sum patches/*.patch patches/PATCHES.md patches/INDEX.md RELEASE-STACK.txt > SHA256SUMS-patches )
 ( cd "$work/bundle" && tar czf "$work/$bundle" . )
 
 echo

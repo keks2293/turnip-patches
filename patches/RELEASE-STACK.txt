@@ -7,8 +7,10 @@
 # 0062 sits after 0048 in both orders on purpose: its hunk context is the layer
 # loop 0048 restructures.  0064 is the correctness fix for the format-list
 # predicates introduced by 0004/0005/0010.
-# Everything else in patches/ is a candidate that is not in the shipped line -
-# see README "Relations between the patches".
+# Everything else is in a subdirectory: patches/candidate/ (measured, in no
+# release), patches/diag/ (instrumented builds) and patches/armada/ (the image
+# patches). The map of all of it, with the apply constraint measured on the base,
+# is patches/INDEX.md.
 0004-turnip-sparse-residency-gate-lift.patch
 0005-turnip-mutable-uniform-swap-tiling.patch
 0006-turnip-b8g8r8a8-int-compat-type.patch
