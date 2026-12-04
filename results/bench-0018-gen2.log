@@ -1,0 +1,91 @@
+date: 2026-11-30T05:13:59Z
+goal: isolated profit of 0018 on A740 / a7xx gen2
+method: alternating candidate/baseline rounds, 20 warmup + 200 timed iterations per run
+metrics: CLOCK_MONOTONIC_RAW submit+wait ns and VK_QUERY_TYPE_TIMESTAMP ns; median/p5/p95 per run, medians across rounds
+bench_source: tests/a740-0018-copy-bench.c
+bench_sha256: 7fc92e699638b47fd497b53496cefe1bee5b3a7471d46ee21d91f6e4357abb2a
+
+baseline_icd: out/base0017-no0009/freedreno_icd.hostout.json
+baseline_sha256: 258396512b7a88c66fbdee767eab60b51f3f33032e36b78b254f4fa364c62611
+baseline_mesa: 1f8011d4ddf52604199a256f37453d87b02a8e0c (1f8011d4ddf + 0009 revert)
+candidate_icd: out/0018-no0009/freedreno_icd.hostout.json
+candidate_sha256: 0ed5fbde72ad18f530cb801de033e4ac950d98b52f06348fca55297642dc7b8a
+candidate_mesa: dc7a744a43b3bd571845013eff50e82e63744e97 (dc7a744a43b + 0009 revert)
+only_stack_delta: 0018
+
+workload:
+  4 x 512x512 non-mutable tiled UBWC images, two independent copies per submit:
+    R8G8B8A8_UNORM -> R8G8B8A8_UINT
+    R8G8B8A8_UINT  -> R8G8B8A8_UNORM
+  gen2 maps both formats to the same fd6_ubwc_compat_type, so 0018 uses one
+  direct reinterpretation blit per copy instead of two blits + a linear
+  staging BO + CCU clean/invalidate + WFI.
+  image memreq=1056768 B vs 1048576 B linear, confirming UBWC metadata.
+  One-time byte-exact readback verification passed on both drivers.
+
+path_proof:
+  TU_DEBUG=perf with the instrumented pre-0018 driver out/base0017
+  (sha256 a754c7eaa9585997b2753aa1b7ed038ea76dbdb6839dbe735a71456233111b41)
+  logged 4 'staging between UBWC formats' lines for r8g8b8a8_unorm <-> r8g8b8a8_uint.
+  The clean candidate logged 0 such lines under the same workload.
+  raw: results/raw/bench/0018-perf/
+
+raw_logs: results/raw/bench/0018-copy/
+
+== round 1
+  gpu median candidate=  37239 baseline= 121302 delta=-69.30%
+  gpu p5      candidate=  36614 baseline= 117291
+  gpu p95     candidate=  38385 baseline= 273854
+  cpu median candidate=  95365 baseline= 354896 delta=-73.13%
+  cpu p5      candidate=  91667 baseline= 187500
+  cpu p95     candidate= 117135 baseline= 706510
+== round 2
+  gpu median candidate=  41666 baseline= 117864 delta=-64.65%
+  gpu p5      candidate=  40937 baseline= 116354
+  gpu p95     candidate=  65052 baseline= 273749
+  cpu median candidate= 106823 baseline= 178593 delta=-40.19%
+  cpu p5      candidate= 103541 baseline= 174271
+  cpu p95     candidate= 153334 baseline= 370260
+== round 3
+  gpu median candidate=  46510 baseline= 271614 delta=-82.88%
+  gpu p5      candidate=  45729 baseline= 116822
+  gpu p95     candidate=  62812 baseline= 275260
+  cpu median candidate= 153021 baseline= 370730 delta=-58.72%
+  cpu p5      candidate= 141667 baseline= 175052
+  cpu p95     candidate= 333594 baseline= 575208
+== round 4
+  gpu median candidate=  33958 baseline= 119531 delta=-71.59%
+  gpu p5      candidate=  32083 baseline= 117135
+  gpu p95     candidate=  42604 baseline= 273593
+  cpu median candidate= 127813 baseline= 193906 delta=-34.09%
+  cpu p5      candidate= 113177 baseline= 177135
+  cpu p95     candidate= 336354 baseline= 381719
+== round 5
+  gpu median candidate=  60312 baseline= 118281 delta=-49.01%
+  gpu p5      candidate=  59218 baseline= 115104
+  gpu p95     candidate=  65416 baseline= 273541
+  cpu median candidate= 175312 baseline= 258073 delta=-32.07%
+  cpu p5      candidate= 143594 baseline= 179896
+  cpu p95     candidate= 278490 baseline= 599844
+== round 6
+  gpu median candidate=  32135 baseline= 118177 delta=-72.81%
+  gpu p5      candidate=  31302 baseline= 117031
+  gpu p95     candidate=  46093 baseline= 124947
+  cpu median candidate= 119323 baseline= 179636 delta=-33.58%
+  cpu p5      candidate= 103542 baseline= 176198
+  cpu p95     candidate= 306354 baseline= 362605
+== aggregate over 6 round(s)
+  gpu median-of-rounds candidate=  39452 baseline= 118906 delta=-66.82% faster_rounds=6/6
+  gpu p5-of-rounds candidate=  38775 baseline= 116926 delta=-66.84% faster_rounds=6/6
+  gpu p95-of-rounds candidate=  54452 baseline= 273671 delta=-80.10% faster_rounds=6/6
+  cpu median-of-rounds candidate= 123568 baseline= 225989 delta=-45.32% faster_rounds=6/6
+  cpu p5-of-rounds candidate= 108359 baseline= 176666 delta=-38.66% faster_rounds=6/6
+  cpu p95-of-rounds candidate= 292422 baseline= 478463 delta=-38.88% faster_rounds=6/6
+
+conclusion:
+  0018 has a stable measured gen2 profit on the targeted UBWC same-compat
+  copy path: GPU p5 -66.84% (38775 -> 116926 ns), GPU median -66.82%,
+  CPU p5 -38.66% (108359 -> 176666 ns), winning 6/6 alternating rounds.
+  This is a synthetic copy microbenchmark, not an FPS claim. The earlier
+  instrumented RE4 census found zero staging hits, so no game-level gain
+  is implied; gen3 widening still needs a gen3 correctness run.

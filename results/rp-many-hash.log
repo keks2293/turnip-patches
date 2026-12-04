@@ -1,0 +1,390 @@
+================================================================================
+Many renderpass identities in one frame: what the mode estimator actually
+decides, what the tile-replay charge fixes there, and what the first two frames
+cost.  The gate audit 12.14 / 12.17 item 3 named for the 0053 default flip.
+2026-12-03, A740, a740-rp-bench shape 5 (new, RP_HASHES=16).
+
+Driver (timing):  out/mode-replay-k2m  sha256 1465b8850ab1...  (candidate 0053
+                  present, TU_AUTOTUNE_FLAGS=tile_replay off by default) - the
+                  same .so on both arms of every pair, only the environment moves.
+Driver (decisions): out/mode-replay-diag-k2m sha256 43edbbb304d2... (same tree,
+                  at_log_bandwidth_h compiled in).
+Driver (flip):    out/tile-replay-default sha256 9e3f4e44f6ba...  (candidate 0056,
+                  the term on by default; section 7 measures this one).
+Probe:            a740-rp-bench sha256 1fec1784777830c4...  probe_rev 3,
+                  shapes 0-4 record unchanged command streams.
+================================================================================
+
+Audit 12.14 priced candidate 0053 (charge GMEM for replaying every draw once per
+extra tile) on three workloads and got -24.7% on the five-pass chain, but it named
+one thing that had to be measured before the flag could become default, and 12.17
+item 3 repeated it: "the default flip needs a workload with many distinct
+renderpass hashes, so that the cost of a mode flip during tuning is visible. This
+vehicle has one hash per shape."  Every mode question answered so far was answered
+per process, with one renderpass identity in it.  This log builds the missing
+vehicle and answers four questions on it.
+
+--------------------------------------------------------------------------------
+1. The vehicle: 16 renderpass identities in one command buffer, and it is honest
+--------------------------------------------------------------------------------
+tu_autotune::rp_key hashes the framebuffer extent, the layers, and for every
+attachment the image's creation id (`img_id`), the view offset and the load/store
+flags (tu_autotune.cc:826-880).  Distinct identities therefore need distinct
+images, not distinct VkRenderPass objects: shape 5 records one dynamic-rendering
+description against 16 image pairs and gets 16 histories.
+
+The grid is a product of four extents and four draw counts, and the pass kind
+alternates with (extent index + draw index) so every extent carries both kinds and
+nothing about the kind is confounded with the size:
+
+   extents 640x512, 1280x720, 1600x900, 1920x1080   draws 4, 8, 16, 32
+   kind "depth": colour+depth CLEAR/STORE, pipe_forward, depth test and write on
+   kind "blend": colour LOAD/STORE, no depth, pipe_blend
+
+which is shape 2 and shape 3 per cell, so each cell can be read against its own
+measured entry in results/rp-mode-map.log.  Four cells have draws=4 and are
+therefore never decided at all: ignore_small_rp returns SYSMEM before the estimator
+runs (tu_autotune.cc, and 12.12 already recorded this), so 12 of the 16 identities
+are decisions and 4 are a constant.
+
+Validation that the frame is the sum of its cells and nothing else is going on:
+
+   sum over the 16 cells of the map's single-pass GMEM medians  6 068 531 ns
+   measured default cycle, median of 5 rounds                   6 051 536 ns  (-0.28%)
+
+Passes do not overlap on this GPU and the many-hash frame costs what its cells
+cost alone.  That is what makes the per-decision arithmetic below testable rather
+than decorative.
+
+--------------------------------------------------------------------------------
+2. What the default decides on a many-pass frame: GMEM, every pass, always
+--------------------------------------------------------------------------------
+scripts/rp-many-hash-decisions.py runs shape 5 under the diagnostic ICD and prints
+one row per identity per frame (samples term, chosen mode, driver tile count):
+
+  cell (area, draws, kind)  driver tiles | per frame: mean_samples -> mode
+   640x512  d=8  blend | 1 |  0.00M SY  0.00M SY  0.00M SY  2.62M GM  2.62M GM ... (stays GMEM)
+   640x512  d=16 depth | 1 |  0.00M SY  0.00M SY  0.00M SY  0.33M GM  ...
+   640x512  d=32 blend | 1 |  0.00M SY  0.00M SY  0.00M SY 10.49M GM  ...
+  1280x720  d=8  depth | 3 |  0.00M SY  0.00M SY  0.00M SY  0.92M GM  ...
+  ...  all 12 decided cells identical in shape: three frames SYSMEM, then GMEM for
+       the rest of the process.  Last frame: 0/12 SYSMEM, 0/12 with mean_samples=0.
+
+So the estimator's answer on a realistic multi-pass frame is the same answer the
+60-cell map reported (12.12: "the default BANDWIDTH estimator answers GMEM in all
+48 cells where it decides"), now seen with 12 histories alive at once.  Measured
+independently, with the timing build and no logging at all:
+
+  default vs TU_AUTOTUNE_ALGO=prefer_gmem   6 060 755 -> 6 055 885
+  -4 870 ns (-0.08%) on a 13 750 ns floor -> indistinguishable
+
+"The default" and "force GMEM for everything" are the same program on this workload,
+to within 0.08%.  Against the map that is 6 depth cells in the wrong mode (SYSMEM is
+23% to 103% faster there) and 6 blended cells in the right one (GMEM is 20% to 35%
+faster), plus the 4 never-tuned cells which land on SYSMEM and are within noise of
+their own optimum except where GMEM is 26-35% better at 8+ draws.
+
+--------------------------------------------------------------------------------
+3. The first frames: the per-draw term is fed two or three frames late
+--------------------------------------------------------------------------------
+Every identity starts in SYSMEM, and the reason is visible in the same rows: the
+model's only per-draw term needs `mean_samples` and it reads 0 for the first frames
+(`bandwidth.update(entry.get_samples_passed())` at tu_autotune.cc:1401 consumes a
+GPU-written counter; `get_optimal_mode` guards on `mean_samples > 0.0`, so a zero
+means total_draw_call_bandwidth = 0).  With that term absent, sysmem_bandwidth is
+the per-pixel attachment traffic only - and for a loaded colour attachment the
+model charges SYSMEM nothing at all (12.13) - so SYSMEM wins every comparison.
+
+This is not a many-hash artifact.  A single 1920x1080 depth-tested pass with 8 draws,
+run so that the decision lines and the per-frame gpu_ns lines land in one stream in the
+order they were produced, puts the switch and the time in the same frame numbering:
+
+  frame            0         1         2         3      4 ...
+  mode decided   SYSMEM    SYSMEM    SYSMEM    GMEM    GMEM ...
+  gpu_ns       232 916   222 916   316 406   316 406   302 447 ... 302 552
+
+Two things come out of that alignment.  The printed decision and the frame it governs
+are within one frame of each other, so the trajectory read from the diagnostic build is
+the trajectory the GPU ran.  And on this cell the transient is not a cost at all: SYSMEM
+is the mode the map measured to be faster (222 812 ns against GMEM's 302 187, and the
+driver lands on both numbers here), so three frames spent in SYSMEM before the counter
+arrives are three frames spent in the right mode.  The transient costs what it costs
+only where GMEM is the right answer - which is why the shape-5 frame, twelve identities
+of which want GMEM, pays it, and why any fix has to be judged on not pushing the
+depth-tested passes out of SYSMEM early rather than on the size of the saving alone.
+
+Price, measured on shape 5 by comparing the default's own per-frame medians against
+the frame with no exploration at all (prefer_gmem, medians of 5 runs):
+
+  frame            0         1         2         3         4   ...
+  default      6 855 468 6 923 437 6 072 551 6 073 229 6 055 729
+  prefer_gmem  6 044 010 6 061 041 6 056 926 6 057 239 6 062 499
+  delta        -811 458  -862 396   -15 625   -15 990    +6 770
+
+so the default spends its first two frames at 6.86/6.92 ms, which is this workload's
+forced-SYSMEM time (6.87 ms measured in section 4), and reaches its steady 6.06 ms
+only when the counter arrives: one-off cost about +1.67 ms, or +27% on each of the
+first two frames.  Frame-level noise is large (the spread of frame 0 across five
+runs is 1.6 ms, one run in every pair is thermally odd), so no claim is made about
+any single frame beyond "the default's first two frames measure the all-SYSMEM time
+and its third does not"; the sign agrees in every run that is not an outlier.
+
+Headroom, for context on what the mode family still owes on this vehicle: summing the
+map's faster of {gmem, sysmem} per cell gives 5 664 286 ns, so the perfect per-cell
+decision is -6.4% from the uncharged default (6 051 536) and -1.2% from the charged one
+(5 731 458).  The remaining 67 us are the eight 1-tile cells and the four never-tuned
+ones, which no per-tile charge reaches (12.16).
+
+Consequence for reading any ABBA on this vehicle: the transient is in the default
+arm and in the tile_replay arm equally (both start with mean_samples=0), so it is
+common mode and it cannot manufacture the result below.  It also makes the measured
+effect of 0053 slightly conservative, because two of 400 frames are identical in
+both arms.
+
+--------------------------------------------------------------------------------
+4. The tile-replay charge on a many-hash frame: 5 decisions fixed, 0 broken, -5.29%
+--------------------------------------------------------------------------------
+Decisions with TU_AUTOTUNE_FLAGS=tile_replay, same diagnostic build, same grid:
+
+   640x512  d=8  blend | GMEM   (map: GMEM 27% faster  - right, unchanged)
+   640x512  d=16 depth | GMEM   (driver tile count 1 -> the charge is 0; map says
+                                 SYSMEM 103% faster at this cell: still wrong, and
+                                 this is the 1-tile family 12.16 could not reach)
+   640x512  d=32 blend | GMEM   (right, unchanged)
+  1280x720  d=8  depth | SYSMEM (FLIPPED, map: SYSMEM 51% faster  - fixed)
+  1280x720  d=16 blend | GMEM   (right, unchanged)
+  1280x720  d=32 depth | SYSMEM (FLIPPED, SYSMEM 31% faster - fixed)
+  1600x900  d=8  blend | GMEM   (right, unchanged)
+  1600x900  d=16 depth | SYSMEM (FLIPPED, SYSMEM 45% faster - fixed)
+  1600x900  d=32 blend | GMEM   (right, unchanged)
+  1920x1080 d=8  depth | SYSMEM (FLIPPED, SYSMEM 36% faster - fixed)
+  1920x1080 d=16 blend | GMEM   (right, unchanged)
+  1920x1080 d=32 depth | SYSMEM (FLIPPED, SYSMEM 23% faster - fixed)
+
+Five fixed, zero broken, and no cell oscillates: each flipped cell changes its mode
+exactly once, at the same frame the samples counter arrives, and holds it for the
+rest of the process (the script's own counter: "cells whose mode changed between
+frames: 7" = the seven that end in GMEM, one transition each; the five flipped cells
+never leave SYSMEM after their first frame).  The flip cost the gate was worried
+about is therefore one transition per cell at startup, not a running tax - and it is
+the same transition the uncharged default makes in the other direction.
+
+GPU time, ABBA, same .so both arms, RP_CYCLES=400 ROUNDS=5, every run naming its
+own VK_DRIVER_FILES:
+
+  pair                                       baseline    candidate          delta      floor      clock state
+  default vs tile_replay                  6 051 536   ->  5 731 458   -320 078 (-5.29%)  5 104   top 680 MHz, worst below_top 3.69/3.12%, min p05 220 MHz
+  default vs prefer_sysmem (endpoint)     6 058 020   ->  6 874 608   +816 588 (+13.48%) 98 880  top 680 MHz, worst below_top 1.52/1.25%
+  default vs prefer_gmem (endpoint)       6 060 755   ->  6 055 885     -4 870 ( -0.08%) 13 750  top 680 MHz, worst below_top 5.01/2.19%
+
+Per-frame medians of the flag pair, to show the win is steady state and not a
+startup accident: frames 0 and 1 -0.23% and +1.08% (both arms in the same transient,
+frame noise 1.6 ms), frames 2..7 -5.14, -5.32, -5.12, -5.54, -5.27, -5.20%.
+
+The prediction from the map is checkable, since the frame is the sum of its cells:
+flipping exactly those five cells from their GMEM median to their SYSMEM median says
+-352 500 ns = -5.81%.  Measured -320 078 ns, i.e. 91% of the prediction, from a
+coefficient fitted on other workloads.  For the endpoint, all-SYSMEM predicts
++18.0% and measures +13.5%; the overshoot is expected, because the default's first
+two frames are already all-SYSMEM, which is 2/400 of the run plus the transient's
+own share, and because a pass does not cost quite the same next to 15 others as it
+does alone.
+
+--------------------------------------------------------------------------------
+5. How wrong can k be: every decision here survives the whole fitted window
+--------------------------------------------------------------------------------
+0053's own commit text says k = 2 MiB is the middle of a window measured on one a740,
+1.22e6 < k < 3.69e6, i.e. 0.58x to 1.76x of the shipped value, and section 4 of this log
+said the window rather than the median is the risk.  That is measurable without touching
+the driver: the diagnostic build prints both sides of the comparison, so for a cell with
+sysmem side S, uncharged GMEM side G0 and charge C, the multiplier on k at which the cell
+changes its mind is r = (S - G0) / C.  scripts/rp-tile-replay-sensitivity.py runs the
+cells and prints r:
+
+   shape 5 frame, charged:                            boundary on k
+    640x512  d=8/16/32          tiles 1  GMEM          no charge by construction
+   1280x720  d=8   depth        tiles 3  SYSMEM        returns to GMEM below 0.27x
+   1280x720  d=16  blend        tiles 2  GMEM          survives up to 2.92x
+   1280x720  d=32  depth        tiles 3  SYSMEM        returns to GMEM below 0.07x
+   1600x900  d=8   blend        tiles 2  GMEM          survives up to 4.19x
+   1600x900  d=16  depth        tiles 5  SYSMEM        returns to GMEM below 0.11x
+   1600x900  d=32  blend        tiles 2  GMEM          survives up to 4.76x
+   1920x1080 d=8   depth        tiles 6  SYSMEM        returns to GMEM below 0.25x
+   1920x1080 d=16  blend        tiles 3  GMEM          survives up to 3.29x
+   1920x1080 d=32  depth        tiles 6  SYSMEM        returns to GMEM below 0.06x
+
+   singles, worst cases of each kind:
+    blend 1280x720  d=8/32/128   tiles 2  GMEM         survives 2.68x / 3.04x / 3.13x
+    blend 1920x1080 d=8/32/128   tiles 3  GMEM         survives 3.02x / 3.42x / 3.53x
+    blend 2560x1440 d=8/32/128   tiles 6  GMEM         survives 2.14x / 2.43x / 2.51x
+    depth 2560x1440 d=8/32/128   tiles 10 SYSMEM       returns below 0.24x / 0.06x / 0.02x
+
+So across the whole fitted coefficient window the decisions in these thirty cells do not
+move at all.  The five flipped depth cells stay SYSMEM for any k down to 0.06x - the
+bottom of the window is 0.58x, nine times higher than the loosest of them - and no blended
+cell is pushed out of GMEM before 2.14x, which is 21% above the top of the window
+(1.76x).  The binding cell is the blended pass at 2560x1440 with 8 draws, exactly the one
+0053's comment names as the upper-bound fit, and the coefficient would have to be wrong by
+more than the window allows before this workload noticed.
+
+Both sides of the comparison grow with the draw count while the per-pixel terms do not, so
+r is nearly flat in draws (blend 2560x1440: 2.14x at 8 draws, 2.51x at 128), and the axis
+that matters is the tile count: charge per pixel is k / tile_area, which saturates as the
+extent grows, while a blended pass charges SYSMEM 8 B/px of attachment traffic whatever
+the size.  That is why the charge cannot talk a blended pass out of GMEM by much - it runs
+into a ceiling of about 3.4 B/px against 8 B/px - and why the passes it does flip are the
+depth-tested ones, whose SYSMEM side is small (S = 18.4M against G0 = 9.2M at
+1280x720/8, so a charge of 33.6M is decisive).
+
+--------------------------------------------------------------------------------
+6. What this licenses, and what it still does not
+--------------------------------------------------------------------------------
+The gate 12.14 named is satisfied: on a workload with 16 renderpass identities at
+once, the 0053 term moves five decisions to the mode the map measured to be faster,
+moves none away from a faster mode, does not oscillate, and is worth -5.29% of the
+frame on a mixed frame (and -24.7% on the chain, 12.14).  That is the evidence a
+default flip needed, and it is now a decision to make rather than a measurement to
+perform: in our stack, `tile_replay` on by default with the env to turn it off.
+
+Still not claimed, and still the reason the coefficient is the sensitive part:
+  - k = 2 MiB is fitted on one a740 from three workload kinds inside a 3.0x window
+    (1.22e6 < k < 3.69e6, 0053's commit text).  This vehicle is a fourth workload
+    kind and lands inside it, but it is still one GPU, and a cell flipped the wrong
+    way costs 20-37% (a blended pass pushed to SYSMEM) against 23-103% recovered (a
+    depth pass pushed the right way), so the window, not the median, is the risk.
+  - no FPS claim anywhere: these are gpu_ns medians of a synthetic vehicle.
+  - correctness is untouched: the flag changes which render mode the driver selects,
+    and every mode here is a mode the driver already uses under
+    TU_AUTOTUNE_ALGO=prefer_sysmem/prefer_gmem.
+  - the 1-tile depth cell stays wrong at 640x512 (charge 0 by construction) - that is
+    the eight-cell family 12.16 shows no per-draw term can fix.
+
+Two things this measurement settled on the way:
+
+(a) The "tiles" column of results/rp-mode-map.log is an area/bin arithmetic estimate,
+    not the driver's `vsc_tile_count`.  For these cells the driver says 1, 3, 5, 6
+    tiles for the depth passes and 1, 2, 2, 3 for the blended ones (640x512 -> 1920x1080);
+    the map column says 2, 4, 5, 10 and 2, 2, 2, 6.  They agree at 1600x900 - which is
+    where the packet-counted evidence in 12.12 (48 CP_DRAW_INDX_OFFSET for 8 draws at
+    5 tiles) comes from - and disagree everywhere else.  Anything that reasons about
+    a per-tile charge has to use the driver's count; the 0053 term already does
+    (`vsc_tile_count` from the tiling config), but prose written from the map column
+    overstates the replay factor at 640x512 by 2x and at 1920x1080 by 1.7x.
+(b) The startup transient is an estimator property, not a workload property: the
+    per-draw term is unavailable for as many frames as the samples counter takes to
+    arrive, and while it is unavailable every pass is decided as if draws were free,
+    which with no SYSMEM term for a loaded attachment (12.13) means SYSMEM for
+    everything.  On this frame that is +27% on each of the first two frames.  Whether
+    to seed `total_draw_call_bandwidth` from something the driver knows at frame 0,
+    or to treat mean_samples == 0 as "unknown" rather than "zero", is a new item, and
+    it is cheap to price with this vehicle: the measurement is the same ABBA and the
+    per-frame medians of section 3.
+
+dmesg held 15 GPU faults before and after this session's runs, so none of them came
+from any of it.  One workload at a time throughout; every process named its own
+VK_DRIVER_FILES.
+
+--------------------------------------------------------------------------------
+7. Shipped as the default (0056), and the gates it had to pass
+--------------------------------------------------------------------------------
+The gate this log was written for is satisfied, so the term became the default in
+candidate 0056 (patches/0056-turnip-tile-replay-charge-default.patch, build
+out/tile-replay-default, .so sha256 9e3f4e44f6ba...).  Shipping a default-on modifier
+needed one change beyond turning a bit: TU_AUTOTUNE_FLAGS used to *replace* the modifier
+set, so naming one flag would silently drop the new default, and parse_debug_string() can
+only set bits, so a table of names to clear would turn "all" into "none".  The patch adds
+get_default_mod_flags() and a parser that edits the default, with no_<name>, all and none.
+All eight cases on the device (TU_DEBUG=startup, Mod Flags line):
+
+  unset                     GMEM_TILE_REPLAY
+  tile_replay               GMEM_TILE_REPLAY            (idempotent)
+  no_tile_replay            0x0                         (the previous default)
+  tune_small                TUNE_SMALL GMEM_TILE_REPLAY (additive: the old parser could not)
+  all                       BIG_GMEM TUNE_SMALL GMEM_TILE_REPLAY (preempt_optimize is not
+                                                         supported on this GPU)
+  none                      0x0
+  fast_lock                 warning naming the string, default retained
+  tune_small,no_tile_replay TUNE_SMALL
+
+GPU gates, new build against out/mode-replay-k2m (the 0053 build with the term behind the
+flag), same probe, ROUNDS=5, ABBA, every run naming its own VK_DRIVER_FILES, all runs at the
+top pstate (worst below_top 1.44%, min p05 680 MHz on the paired rounds):
+
+  pair                                                        baseline    candidate         delta             floor
+  shape 5, old-flagged vs new-default (flip == flag)        5 740 572 ->  5 740 104      -468 ( -0.01%)   15 782
+  shape 5, old-default vs new-no_tile_replay (off == old)   6 059 843 ->  6 060 702      +860 ( +0.01%)    7 839
+  shape 5, old-default vs new-default (the shipped change)  6 060 650 ->  5 739 895  -320 755 ( -5.29%) *  22 578
+  shape 0 chain, old-default vs new-default                   865 026 ->    654 869  -210 156 (-24.29%) *   4 740
+  shape 3 blended 1920x1080/16, old vs new (must be a no-op) 1 091 874 ->  1 092 031    +157 ( +0.01%)     1 302
+
+The first two pairs are the ones that say the patch does what it claims and nothing more:
+the flip is indistinguishable from the flag it replaces, and switched off it is
+indistinguishable from the driver before the term.  The third and fourth reproduce the
+flag's own -5.29% and 12.14's -24.7% as a shipped default.  The fifth is the no-regression
+control on the pass kind whose optimum is GMEM.
+
+The same story in counts rather than time, from the aggregate census (TU_DBG_RM_HIST=1 -
+which prints through mesa_logi, so it is not anchored at the line start; grepping "^\[RM\]"
+finds nothing, which is how this was first missed). The census prints at most once a second,
+so these are one-second snapshots of a 200-cycle run and the ratios are the reading, not the
+absolute counts:
+
+  build/flag              passes  sysmem   gmem  binned   of which never tuned
+  new, default             2 336  1 335   1 001     143            584
+  new, no_tile_replay      2 240    596   1 644     822            560
+  old, default             2 208    588   1 620     810            552
+  old, tile_replay         2 368  1 353   1 015     145            592
+
+Read as ratios: SYSMEM is 1 335/2 336 = 57.1% of passes with the flip against 596/2 240 =
+26.6% without it, where the grid says 9/16 = 56.3% and 4/16 = 25.0% (nine SYSMEM passes per
+cycle once flipped: the four never-tuned cells plus the five depth cells the charge moves;
+four before).  Of the passes the model is actually asked about - those beyond the 25% it
+declines for having too few draws - 751/1 752 = 42.9% land in SYSMEM with the charge against
+36/1 680 = 2.1% without it, where five of twelve decided identities is 41.7%.  Binned passes
+fall 822 -> 143, because the six passes left in GMEM are the only ones that bin.  Both builds
+agree with their matching flag, in both directions, which is the flip and the off switch
+being exact rather than a reported intention.
+
+--------------------------------------------------------------------------------
+8. Reproduce
+--------------------------------------------------------------------------------
+Decisions (diagnostic build; 3 frames of zero samples then convergence):
+
+  D=$PWD/out/mode-replay-diag-k2m/freedreno_icd.hostout.json
+  CYCLES=10 python3 scripts/rp-many-hash-decisions.py
+  ENVNAME='TU_AUTOTUNE_FLAGS=tile_replay' CYCLES=10 python3 scripts/rp-many-hash-decisions.py
+
+GPU time (same .so both arms; BASE_ENV='X=1' is the no-op arm for the default):
+
+  ICD=$PWD/out/mode-replay-k2m/freedreno_icd.hostout.json
+  BASE_ICD=$ICD CAND_ICD=$ICD BASE_ENV='X=1' CAND_ENV='TU_AUTOTUNE_FLAGS=tile_replay' \
+    ROUNDS=5 RP_SHAPE=5 RP_CYCLES=400 OUTDIR=/tmp/opencode/rp-bench/mh-flag scripts/run-rp-bench-ab.sh
+  (repeat with CAND_ENV='TU_AUTOTUNE_ALGO=prefer_sysmem' and '=prefer_gmem')
+  python3 scripts/rp-ab-pair-summary.py /tmp/opencode/rp-bench/mh-{flag,sysmem,gmem}
+
+Per-frame medians are computed from the raw r*-baseline.log / r*-candidate.log lines
+`cycle=N gpu_ns=...`; the first three frames are the transient and the script prints
+the steady state as the median of frames >= 3.
+
+Coefficient boundary (the multiplier on k at which each cell changes its mind):
+
+  python3 scripts/rp-tile-replay-sensitivity.py            # grid + singles (~24 short runs)
+
+Flip gates (out/tile-replay-default against out/mode-replay-k2m; BASE_ENV='X=1' is the
+no-op arm, so an unset TU_AUTOTUNE_FLAGS still means "the build's own default"):
+
+  NEW=$PWD/out/tile-replay-default/freedreno_icd.hostout.json
+  OLD=$PWD/out/mode-replay-k2m/freedreno_icd.hostout.json
+  BASE_ICD=$OLD CAND_ICD=$NEW BASE_ENV='X=1' CAND_ENV='X=1' ROUNDS=5 RP_SHAPE=5 \
+    RP_CYCLES=400 OUTDIR=/tmp/opencode/rp-bench/flip-p1-shape5 scripts/run-rp-bench-ab.sh
+  (P2 BASE_ENV='TU_AUTOTUNE_FLAGS=tile_replay'; P3 CAND_ENV='TU_AUTOTUNE_FLAGS=no_tile_replay';
+   P4 RP_SHAPE=0 RP_CYCLES=1200; P5 RP_SHAPE=3 RP_W=1920 RP_H=1080 RP_DRAWS=16 RP_CYCLES=600)
+  python3 scripts/rp-ab-pair-summary.py /tmp/opencode/rp-bench/flip-p{1,2,3,4,5}-*
+
+Modifier parsing (the eight cases, one short run each):
+
+  env VK_DRIVER_FILES=$NEW $cfg TU_DEBUG=startup RP_SHAPE=2 RP_CYCLES=2 \
+    /var/home/armada/opencode/build/a740-rp-bench 2>&1 | grep "TU_AUTOTUNE: "
+
+Census: same, with TU_DBG_RM_HIST=1 and RP_CYCLES=200, grepped as "[RM]" without an
+anchor - the line is printed through mesa_logi and carries the "TU: info: " prefix.

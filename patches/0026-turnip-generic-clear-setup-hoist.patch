@@ -1,0 +1,182 @@
+0026: hoist generic clear layer setup.
+
+Status: candidate patch. Source change is in the a740-opt worktree
+(/tmp/opencode/mesa27-a740-opt, branch a740-opt, base commit 64c0737ea71,
+commit 8da038bc5e4). A clean candidate driver was built in podman
+(build/ccache under /tmp, -j2) and persisted in out/generic-packets-0026/.
+Not part of the released 27.0.0-devel-p14 stack (0001-0014).
+
+Relations: builds on 0025, which hoists CPU-side format/mask/ID state for
+the same generic clear path.
+
+Why. For a single-plane attachment, clear color and event_blit_setup() are
+identical for every layer of a rect. 0026 emits them once before the layer
+loop and calls only event_blit_run() per layer. D32S8 is deliberately left
+per layer: depth and stencil need different setup inside the same layer loop,
+and reordering them into two plane loops would change resolve order.
+
+Unchanged by design: RB_RESOLVE_SYSTEM_BUFFER_INFO, image/flag refs,
+RB_RESOLVE_GMEM_BUFFER_BASE, CCU_RESOLVE events, FDM patchpoints and
+per-layer scissor writes.
+
+Validation so far:
+
+  - Clean podman build, -j2, build/ccache under /tmp.
+  - Clear-attachments probe passes with 0 mismatches on the candidate under
+    forced TU_DEBUG=gmem,unaligned_store and with TU_DEBUG=gmem,fdm.
+  - RD dump against the 0025 candidate: RB_RESOLVE_CLEAR_COLOR_DW0 24 -> 16,
+    RB_RESOLVE_OPERATION 30 -> 22, RB_RESOLVE_CNTL_0 30 -> 22,
+    RB_RESOLVE_GMEM_BUFFER_INFO writes 28 -> 20. CCU_RESOLVE stays 42 and
+    RB_RESOLVE_SYSTEM_BUFFER_INFO stays 34. See
+    docs/a740-packet-count-evidence.md.
+  - Copy-mutable probe 0 FAIL/0 SKIP; secondary-dirty probe PASS; sparse
+    probe identical to 0018c apart from the ICD path, including the same
+    pre-existing fdl_cpp_shift abort.
+  - Targeted CTS: 953-case subset passed with 0 failures; FDM GPU p5 is -1.4% in 4/4 rounds, CPU inconclusive.
+
+Validation plan:
+
+  1. CTS clear/command-buffer groups, especially multiview, FDM and D32S8.
+  2. A multi-layer stress probe to confirm the reduction scales with layer
+     count.
+  3. Game A/B only when explicitly requested.
+
+Rollback:
+
+    git apply -R patches/0026-turnip-generic-clear-setup-hoist.patch
+
+Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -2397,6 +2397,27 @@ event_blit_run(struct tu_cmd_buffer *cmd,
+    tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_RESOLVE);
+ }
+ 
++static void
++tu7_generic_layer_clear_setup(struct tu_cmd_buffer *cmd,
++                              struct tu_cs *cs,
++                              uint32_t buffer_id,
++                              enum pipe_format format,
++                              uint8_t clear_mask,
++                              const VkClearValue *value,
++                              uint32_t a)
++{
++   const struct tu_render_pass_attachment *att =
++      &cmd->state.pass->attachments[a];
++
++   uint32_t clear_vals[4] = {};
++   pack_blit_event_clear_value(value, format, clear_vals);
++
++   tu_cs_emit_pkt4(cs, REG_A6XX_RB_RESOLVE_CLEAR_COLOR_DW0, 4);
++   tu_cs_emit_array(cs, clear_vals, 4);
++
++   event_blit_setup(cs, buffer_id, att, BLIT_EVENT_CLEAR, clear_mask);
++}
++
+ static void
+ tu7_generic_layer_clear(struct tu_cmd_buffer *cmd,
+                         struct tu_cs *cs,
+@@ -2406,20 +2427,19 @@ tu7_generic_layer_clear(struct tu_cmd_buffer *cmd,
+                         bool separate_stencil,
+                         uint32_t layer,
+                         const VkClearValue *value,
+-                        uint32_t a)
++                        uint32_t a,
++                        bool emit_setup)
+ {
+    const struct tu_render_pass_attachment *att =
+       &cmd->state.pass->attachments[a];
+    const struct tu_image_view *iview = cmd->state.attachments[a];
+    const struct fdl6_view *fdl_view = tu_image_view_fdl_view(iview, separate_stencil);
+ 
+-   uint32_t clear_vals[4] = {};
+-   pack_blit_event_clear_value(value, format, clear_vals);
+-
+-   tu_cs_emit_pkt4(cs, REG_A6XX_RB_RESOLVE_CLEAR_COLOR_DW0, 4);
+-   tu_cs_emit_array(cs, clear_vals, 4);
++   if (emit_setup) {
++      tu7_generic_layer_clear_setup(cmd, cs, buffer_id, format, clear_mask,
++                                    value, a);
++   }
+ 
+-   event_blit_setup(cs, buffer_id, att, BLIT_EVENT_CLEAR, clear_mask);
+    event_blit_run<A7XX>(cmd, cs, att, fdl_view, layer, separate_stencil);
+ }
+ 
+@@ -5357,6 +5377,16 @@ tu7_clear_attachment_generic_single_rect(
+ 
+    auto value = &clear_att->clearValue;
+ 
++   /* Clear color and event setup are the same for every layer of a
++    * single-plane attachment.  D32S8 keeps them per layer because depth and
++    * stencil use different setup in the same layer loop.
++    */
++   if (!clear_state->separate_depth_stencil) {
++      tu7_generic_layer_clear_setup(cmd, cs, clear_state->buffer_id,
++                                    clear_state->format,
++                                    clear_state->clear_mask, value, a);
++   }
++
+    for_each_layer(i, subpass->multiview_mask, rect->layerCount) {
+       uint32_t layer = i + rect->baseArrayLayer;
+ 
+@@ -5376,18 +5406,18 @@ tu7_clear_attachment_generic_single_rect(
+             tu7_generic_layer_clear(cmd, cs, clear_state->buffer_id,
+                                     PIPE_FORMAT_Z32_FLOAT,
+                                     clear_state->clear_mask, false, layer,
+-                                    value, a);
++                                    value, a, true);
+          }
+          if (clear_att->aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) {
+             tu7_generic_layer_clear(cmd, cs, clear_state->stencil_buffer_id,
+                                     PIPE_FORMAT_S8_UINT,
+                                     clear_state->clear_mask, true, layer,
+-                                    value, a);
++                                    value, a, true);
+          }
+       } else {
+          tu7_generic_layer_clear(cmd, cs, clear_state->buffer_id,
+                                  clear_state->format, clear_state->clear_mask,
+-                                 false, layer, value, a);
++                                 false, layer, value, a, false);
+       }
+    }
+ 
+@@ -5645,6 +5675,14 @@ tu7_generic_clear_attachment(struct tu_cmd_buffer *cmd,
+ 
+    struct tu7_generic_clear_state clear_state =
+       tu7_generic_clear_state_init(resolve_group, att, att->clear_mask);
++
++   /* As above, single-plane clear setup is layer-invariant. */
++   if (!clear_state.separate_depth_stencil) {
++      tu7_generic_layer_clear_setup(cmd, cs, clear_state.buffer_id,
++                                    clear_state.format, clear_state.clear_mask,
++                                    value, a);
++   }
++
+    for_each_layer(i, att->used_views, cmd->state.framebuffer->layers) {
+       uint32_t layer = i;
+       if (cmd->state.fdm_enabled) {
+@@ -5664,18 +5702,18 @@ tu7_generic_clear_attachment(struct tu_cmd_buffer *cmd,
+             tu7_generic_layer_clear(cmd, cs, clear_state.buffer_id,
+                                     PIPE_FORMAT_Z32_FLOAT,
+                                     clear_state.clear_mask, false, layer,
+-                                    value, a);
++                                    value, a, true);
+          }
+          if (att->clear_mask & VK_IMAGE_ASPECT_STENCIL_BIT) {
+             tu7_generic_layer_clear(cmd, cs, clear_state.stencil_buffer_id,
+                                     PIPE_FORMAT_S8_UINT,
+                                     clear_state.clear_mask, true, layer,
+-                                    value, a);
++                                    value, a, true);
+          }
+       } else {
+          tu7_generic_layer_clear(cmd, cs, clear_state.buffer_id,
+                                  clear_state.format, clear_state.clear_mask,
+-                                 false, layer, value, a);
++                                 false, layer, value, a, false);
+       }
+    }
+ 

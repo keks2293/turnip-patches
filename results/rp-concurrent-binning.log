@@ -1,0 +1,111 @@
+Concurrent binning on A740: it works, it is worth -8.42% of a GMEM chain, it
+costs +1.30% of a single GMEM pass, and the driver's own mode decision already
+avoids both. No patch.
+================================================================================
+
+2026-12-04. The lever: `tu_allow_concurrent_binning` (drirc) is false by default,
+`src/freedreno/vulkan/tu_drirc_gen.py:31` saying so outright - "the CB is
+disabled by default because it regresses performance on desktop games" - while
+freedreno's own CI turns it on for a750 (`src/freedreno/ci/deqp-freedreno-a750-vk.toml:44`).
+Nothing in this project had measured it on this unit. It is measurable without a
+code change, through `TU_DEBUG=forcecb` / `TU_DEBUG=nocb`
+(`TU_DEBUG_FORCE_CONCURRENT_BINNING` / `TU_DEBUG_NO_CONCURRENT_BINNING`,
+`tu_util.cc:56-57`, applied in `tu_init_dri_options()` after the drirc parse), so
+both arms are one and the same library.
+
+Arms
+----
+  library  libvulkan_freedreno.so sha256 1301330e86b316d90a663ea0fea4abd5fb5717071798d9c5d482b75d594b2ad1
+           the p63 line (release-27.0.0-p63 @ fa0d73fd76e, tree fd1f7d9b1b67) plus a
+           diagnostic print of the per-pass CB decision, patches/diag/0033-cb-print.patch
+           The print is the only difference from the released tree; the two timed arms do not
+           use it (TU_DEBUG=perf is not set in any timed run below).
+  bench    tests/a740-rp-bench.c, binary sha256 ab9ce3d9956cf69b2603a5728e49f0131c7488e6a2381c3d2d2d7297920662a6
+  runner   scripts/run-ab-bench.sh with BASE_ENV/CAND_ENV (the two arms differ only by the
+           TU_DEBUG string), 6 ABBA rounds per cell, every run wrapped by
+           scripts/gpu-clock-wrap.py. Only runs whose gpu_clock line reports 680 MHz
+           (the top pstate) as dominant are used; the floor of a delta is the wider of the
+           two arms' run-to-run spread.
+
+What the steer does to the command stream
+-----------------------------------------
+`FD_RD_DUMP=enable` on the chain (RP_SHAPE=0, RP_CYCLES=2, TU_AUTOTUNE_ALGO=prefer_gmem),
+decoded with the host cffdump (RNN_PATH from the source tree), same submit in both arms:
+
+  counter                                   nocb   forcecb
+  decoded lines                            89189    89258
+  opcode: CP_DRAW_INDX                        141      141
+  RM6_BIN_RENDER_START | USES_GMEM             16       16
+  RM6_BIN_VISIBILITY markers                   13       13
+  markers on thread CP_SET_THREAD_BR         13/13      0/13
+  markers on thread CP_SET_THREAD_BV            -       13/13
+  RM6_BIN_RENDER_END on BR / BV              BR/BV      BV
+
+The frame is the same size and has the same work in it. What moves is the
+binning pass: 13 `RM6_BIN_VISIBILITY` regions run on the BV thread with CB on and
+on BR with it off, while the 192 `RM6_BIN_RENDER_START` packets of the tile
+rendering stay on BR either way. That is the whole mechanism - the bin position
+pass runs beside the fragment work instead of before it - and it matches the
+1/13 binning-vs-rendering share of the frame's draws.
+
+The decision, from the same build with `TU_DEBUG=perf` (the diag print):
+
+  shape 0 (chain)   CB disabled: reason=globally disabled  tiles=1x2 bin_possible=1 bin_useful=0   x9
+                    CB disabled: reason=globally disabled  tiles=4x3 bin_possible=1 bin_useful=1   x3
+                    CB disabled: reason=globally disabled  tiles=5x1 bin_possible=1 bin_useful=1   x3
+  shape 3 (blend)   CB disabled: reason=globally disabled  tiles=1x2 bin_possible=1 bin_useful=0   x3
+  forcecb           CB enabled for every pass of every shape above.
+
+So "globally disabled" is the only reason these passes ever see: no LRZ check, no
+query check, no binning check stops it. The LRZ gate (`tu7_emit_concurrent_binning_start`,
+`tu_cmd_buffer.cc:3334`) never fired on this vehicle.
+
+Price
+-----
+gpu_ns medians, 1600x900, RP_CYCLES=40, 6 ABBA rounds; `n` is the number of
+clean (top-pstate) rounds per arm after the clock rule.
+
+  cell                                              nocb            cb        delta     floor  |delta|/floor
+  chain, 5 passes, TU_AUTOTUNE_ALGO=prefer_gmem   711 510 ->    651 614   -8.42% (n=5/5)  7 969   7.52  priced
+  forward depth pass, prefer_gmem                 225 078 ->    227 994   +1.30% (n=6/6)  2 032   1.44  priced
+  blended pass, prefer_gmem                       387 187 ->    387 057   -0.03% (n=6/4)    312   0.42  not a result
+  chain, TU_AUTOTUNE_ALGO=prefer_sysmem           653 593 ->    653 333   -0.04% (n=6/6)  1 823   0.14  not a result
+  chain, default tuner                            654 739 ->    654 999   +0.04% (n=5/6) 41 614   0.01  not a result
+
+Raw: results/raw/bench/cb-{s0-gmem,s2-gmem,s3-gmem,s0-sysmem,s0-default}/. Dropped
+cold runs (dominant 475 MHz) are recorded in each directory; the default-tuner
+cell has a 41.6 us floor because one of its candidate rounds read 696 249 ns, and
+that is exactly why a delta inside the spread is printed as nothing.
+
+Reading
+-------
+* The sign is per-frame-shape, which is what the upstream comment claims. A frame
+  of several binned GMEM passes gains the binning pass (-8.42%, 59.9 us of a
+  711.5 us frame, against the 1/13 of the draws that the binning pass is: it
+  cannot be more than that and it is most of it). A frame of one GMEM pass loses
+  (+1.30%, 2.9 us of 225 us): there is nothing to overlap, so what is left is the
+  CB barrier and the BV/BR handoffs. A frame whose pass has two tiles shows
+  nothing (bin_useful=0 - there is no binning pass to hide, and the driver still
+  emits the CB sequence under forcecb, which is why the blended cell is exactly
+  flat rather than slightly negative).
+* In SYSMEM the steer is inert (-0.04% on an 1.8 us floor): the chain has one
+  visibility region and no tiled rendering, which is the control that says the
+  -8.42% above is the tile path and not the process switch.
+* And here is why this is not a patch: the default tuner runs that same chain at
+  654 739 ns (its own decision, CB off). Forcing GMEM is 711 510, and forcing
+  GMEM *with CB* is 651 614 - the CB win is smaller than the mode error it is
+  trying to pay for, so a driver that chooses modes as the tuner does today has
+  already taken the larger half of the money. Turning CB on by default would be
+  +0.04% (inside a 41.6 us floor) on every shape this vehicle can express, and
+  -1.30% on single-pass GMEM work of the kind that the estimator does send to
+  tiles. That is upstream's trade, now measured on A740.
+* The gate a future attempt would need is not a pixel gate but a decision: CB
+  would have to be enabled where a binned GMEM pass is followed by another one,
+  and recording is streaming - `tu7_emit_concurrent_binning_gmem()` runs at the
+  start of a pass's tile rendering, when the number of later passes in the command
+  buffer is unknown. Any rule of the form "assume more passes" re-imports the
+  +1.30%.
+
+Not measured: a game (docs/a740-code-audit-2026-12-01.md 12.30 - the scenes that
+saturate the top clock cannot show a driver delta), and a many-tile single-pass
+frame hostile to LRZ, where the untested LRZ gate would fire.

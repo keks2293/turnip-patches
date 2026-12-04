@@ -1,0 +1,43 @@
+Diagnostic A/B only: pre-0009 linear NV12 plus a sparse-gate bypass.
+
+Applies to the local ship stack 1b007224a0a (0001-0014). This is the
+combination needed to actually create NV12 + MUTABLE + SPARSE with the
+pre-0009 linear layout: 0009 restored the force_linear_tile fallback, while
+0004 rejects any sparse image whose tile_mode is not TILE6_3. The second hunk
+bypasses that rejection only for NV12 + MUTABLE linear images.
+
+This is intentionally unsafe for production: sparse bookkeeping addresses the
+tiled layout, so a linear sparse image silently reads and writes the wrong
+places. It exists only to measure whether the pre-0009 linear layout is faster
+on the RE4 intro.
+
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+index f10b743ac1d..71515425ea4 100644
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -578,6 +578,7 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+                   fmt_list ? "present" : "missing");
+             }
+             ubwc_enabled = false;
++            force_linear_tile = true;
+          } else if (!mutable_ubwc_fc) {
+             if (ubwc_enabled) {
+                if (fmt_list && fmt_list->viewFormatCount == 2) {
+@@ -693,7 +694,16 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+     * us to linear.  Refuse the create.
+     */
+    if (image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT) {
+-      if (tile_mode != TILE6_3)
++      /* DIAGNOSTIC ONLY (NV12 A/B): let the pre-0009 NV12 + MUTABLE linear
++       * fallback through the sparse gate so the linear variant can be
++       * measured.  This knowingly bypasses the sparse-block addressing
++       * invariant: a linear sparse image reads the wrong places.  Never ship.
++       */
++      bool nv12_mutable_linear_diag =
++         pCreateInfo->format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM &&
++         (pCreateInfo->flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) &&
++         tile_mode == TILE6_LINEAR;
++      if (tile_mode != TILE6_3 && !nv12_mutable_linear_diag)
+          return vk_error(device, VK_ERROR_FEATURE_NOT_PRESENT);
+    }
+ 

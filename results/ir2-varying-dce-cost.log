@@ -1,0 +1,149 @@
+================================================================================
+Dead vertex outputs in a pipeline with no consumer: real in codegen, below the
+measurable floor in hardware (calibration says 32 ns of 436 us).  Audit IR-2
+priced and closed as a runtime lever.
+2026-12-03, A740, a740-rp-bench shape 4 (new), the same 27-dev driver on both arms:
+out/mode-replay-k2m, sha256 1465b8850ab1..., which is the build carrying candidate
+0053 with TU_AUTOTUNE_FLAGS=tile_replay off by default (results/rp-mode-tile-replay
+.log names the same .so).  Neither 0052 nor 0053 touches the vertex-shader codegen
+path, and nothing here sets that flag, so both arms see the same shader compiler.
+================================================================================
+
+Audit IR-2 records that `nir_opt_varyings_bulk` removes nothing when the producer
+has no consumer in the same compile (`nir_opt_varyings.c:6252`), which is the
+depth-only pipeline case, and that turnip's `empty_fs` substitution happens after
+the link so it does not help. The item said, correctly, "neither has a measured
+cost in our workloads yet". This log measures it.
+
+Two things were needed and both are now in the repository: a way to see what the
+hardware program actually contains (`scripts/ir2-vs-cost.py`), and a workload where
+the vertex stage is the workload (`RP_SHAPE=4`, because shapes 0-3 place
+full-screen quads - three vertices per draw - so every vertex-stage claim about them
+is unmeasurable by construction).
+
+--------------------------------------------------------------------------------
+1. Codegen: the dead outputs really are there when nothing consumes them
+--------------------------------------------------------------------------------
+`IR3_SHADER_DEBUG=disasm,vs` prints each compiled program ("Native code for ...
+blake3 <hash>"); `scripts/ir2-vs-cost.py` reads those blocks and reports, per
+program, the instructions from the first label to `end` (the per-vertex work), the
+total program size, and the `outputs_written` / consumer fields printed with the
+same compile.
+
+First control, same driver, `RP_VARY=0` (vertex stage writes `gl_Position` only),
+five-pass chain, 1600x900:
+
+  stage  hash       consumer                outputs_written  body  total
+  VERT   ec2cf340   (depth-only pipeline)   0                  10      33
+  VERT   ec2cf340   MESA_SHADER_FRAGMENT    0                  10      33
+
+Byte-identical programs - same blake3 - whether or not a fragment stage exists.
+Nothing was waiting to be removed, so there is nothing for the pass to do.
+
+Same driver, `RP_VARY=1` (vertex stage additionally writes four `vec4` outputs that
+no fragment stage of this workload reads):
+
+  stage  hash       consumer                outputs_written  body  total
+  VERT   1cc5c8db   depth-only, no FS       0,32-35            30      49
+  VERT   ec2cf340   MESA_SHADER_FRAGMENT    0                  10      33   (x5)
+
+The pipeline created *without* a fragment stage compiled a different, three-times
+larger program and still reports `outputs_written: 0,32-35`; the five pipelines
+created *with* a fragment stage all share one smaller program, including the ones
+whose fragment stage reads none of the varyings. That is IR-2 exactly as described:
+the removal needs a consumer in the same compile, not a consumer that would ignore
+the values.
+
+The binning vertex program is unaffected in both arms (body 10, same hash): binning
+never writes varyings, so the cost is confined to the vis (render) vertex shader.
+
+--------------------------------------------------------------------------------
+2. "We measured no difference" is worthless without a sensitivity number
+--------------------------------------------------------------------------------
+Shape 4's depth-only pass at 786 432 vertices showed no gpu_ns difference between
+the two vertex stages, which by itself proves nothing: the pass might not be
+vertex-bound. So the vehicle got a third vertex stage whose only difference is a
+known amount of per-vertex ALU - `a740-rp-mesh-vert-heavy.glsl`, 256 `mad.f32` in
+four independent chains, result multiplied by `pc.color.w` which the probe sets to
+0.0 so the drawn geometry is bit-identical. The disassembly confirms the loop is
+kept: 64 iterations of 4 `mad.f32` plus 4 control instructions = ~512 executed
+instructions per vertex, of which 256 are FP32 FMAs. Because binning and vis share
+the program here (same hash in the base arm), the chain runs twice per vertex.
+
+  pair (same .so both arms, only env differs)         baseline      candidate      delta           same-arm floor
+  shape 4, base vs heavy (+256 FMA/vertex x2 passes)  435 781 ns    1 359 166 ns   +923 385 (+211.9%)   2 344 ns
+  shape 4, base vs four dead outputs (+18 instr/vertex) 436 093 ns    436 406 ns      +313    (+0.07%)   1 042 ns
+
+Both at the top clock state (680 MHz dominant; worst share below top 5.8% and 3.6%,
+min p05 550 MHz - the arms' clock lines are printed per round by
+`scripts/rp-ab-pair-summary.py` and are in the raw logs).
+
+Calibration: 786 432 vertices x 256 FMA x 2 (binning and vis) = 402.7M FMAs cost
+923 385 ns, i.e. **2.29 ps per FMA per vertex**, or about **640 FP32 FMAs per clock
+at 680 MHz** - derived from a measurement, not from a datasheet, and it says shape 4
+is genuinely vertex-bound (the pass is 24x more sensitive to vertex ALU than the
+floor is).
+
+Price of IR-2 from that sensitivity, and independently from the direct A/B:
+
+  expected: 18 extra instructions x 786 432 vertices x 2.29 ps = 32 ns (0.007%)
+  measured: +313 ns, floor 1 042 ns  ->  consistent, the effect is below the floor
+
+The two agree. Note that the dead outputs would also be 20 components x 786 432
+vertices = 63 MB of parameter traffic per cycle if the writes reached memory; at
+436 us that would be 144 GB/s and would have been impossible to miss. It is not
+there, so whatever the `end` sources cost, it is not memory traffic.
+
+--------------------------------------------------------------------------------
+3. What this closes, and what it does not
+--------------------------------------------------------------------------------
+Closes, as a **runtime** lever: cross-stage removal of dead vertex outputs is worth
+about 32 ns on a 436 us depth-only pass with 786 432 vertices. Scaling to a large
+real prepass (10M vertices) is ~0.4 us. The GPU time is not in this mechanism, so
+proposing an upstream `nir_opt_varyings` change to recover it would be a patch
+without a prize. This is the same kind of closure as the LRZ invalidation
+granularity (audit 12.10): the mechanism is real, its cost was unmeasured, and
+measuring it ended the pursuit.
+
+Not claimed:
+  - compile time and register footprint. The vis program is 50 -> 81 words and the
+    dead outputs occupy output registers; our vehicle measures GPU cycles and
+    record-side CPU ns, not pipeline-create time, so this log says nothing about
+    that cost. If anyone picks IR-2 up again, that is where the argument is.
+  - other GPUs or other drivers. The cross-driver state (NVK passes only present
+    stages to the same helper, RADV skips pairs without a consumer, ANV does not run
+    the pass) is in the audit's IR-2 entry from code reading only.
+  - correctness. Nothing here changes what a program computes: the arms draw
+    identical geometry (heavy multiplies its extra work by `pc.color.w` = 0).
+
+The instrument survives for the questions that do have a prize: shape 4 with
+`RP_MESH_HEAVY` is a vertex-ALU vehicle, and 2.29 ps per FMA per vertex is the
+conversion factor for any future claim about per-vertex work - including the FP16
+one, where the interesting quantity is whether a 16-bit ALU doubles that rate.
+
+--------------------------------------------------------------------------------
+4. Reproduce
+--------------------------------------------------------------------------------
+Statics (one process per arm, cache off or the shader comes from disk and never
+compiles, which is how the first attempt at this looked like a missing shader):
+
+  ICD=$PWD/out/mode-replay-k2m/freedreno_icd.hostout.json
+  MESA_SHADER_CACHE_DISABLE=1 VK_DRIVER_FILES=$ICD IR3_SHADER_DEBUG=disasm,vs \
+    RP_VARY=1 a740-rp-bench >/dev/null 2> d1.txt
+  python3 scripts/ir2-vs-cost.py d0.txt d1.txt
+
+GPU price (same .so both arms; `mesh_verts=786432`, one cycle = one depth-only pass):
+
+  BASE_ICD=$ICD CAND_ICD=$ICD BASE_ENV='RP_MESH_HEAVY=0' CAND_ENV='RP_MESH_HEAVY=1' \
+    ROUNDS=5 RP_SHAPE=4 RP_CYCLES=1500 OUTDIR=/tmp/opencode/rp-bench/ir2-sens scripts/run-rp-bench-ab.sh
+  BASE_ICD=$ICD CAND_ICD=$ICD BASE_ENV='RP_VARY=0' CAND_ENV='RP_VARY=1' \
+    ROUNDS=5 RP_SHAPE=4 RP_CYCLES=1500 OUTDIR=/tmp/opencode/rp-bench/ir2-delta scripts/run-rp-bench-ab.sh
+  python3 scripts/rp-ab-pair-summary.py /tmp/opencode/rp-bench/ir2-{sens,delta}
+
+Binaries and sources: a740-rp-bench sha256 77755fd48738..., driver .so 1465b8850ab1...
+(`out/mode-replay-k2m`), shaders tests/a740-rp-mesh-vert{,-vary,-heavy}.glsl with
+headers regenerated by scripts/gen-rp-spv.sh. Shape 4 and RP_MESH_HEAVY are new in
+this binary; shapes 0-3 record the same command streams as before (a re-run of shape
+0 gives 865 937 ns against the 862 004 ns recorded earlier, +0.5%, inside the
+run-to-run spread of that configuration). dmesg held 15 GPU faults before and after
+this session's runs, i.e. none of them came from it.

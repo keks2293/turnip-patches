@@ -1,0 +1,122 @@
+a740-sparse-layout-gate-probe across the three driver states (A740, host ICDs)
+==========================================================================
+
+Built with scripts/build-test.sh (container: gcc -O2 -Wall, vulkan-headers);
+run as VK_DRIVER_FILES=<icd> a740-sparse-layout-gate-probe; exit 0 only when every
+expectation holds.
+
+States:
+  base      out/gmem-alloc-base        .so e09b0015c710c835fb540156e390edb599a9f7eae4e0ad3d8a3891b210630164
+            no sparse patches: the format query refuses every sparse combination
+  rev1      out/sparse-0035-on-0049    .so cc9e9202ae04dcbbb679f695b25ce7bbab3f9d6ee03366f8988e658bcdc73845
+            query + create-side refusal, layout untouched (= 0051 revision 1)
+  rev2      out/sparse-tiled-guard     .so 7712daee2bdb90509528bd5ba8598076254e344ed9b5ed865a88089860b94112
+            = 0051 revision 2 (patch sha256 65e14e75cde6e324ef619b09949ed86940d59212bd15c8a2fc9704081abe0026)
+
+EXPECT-MISMATCH(query)  = the query refuses although sparseResidencyImage2D is advertised
+EXPECT-MISMATCH(create) = the query says SUCCESS and vkCreateImage refuses
+
+--------------------------------------------------------------------------
+state gmem-alloc-base  (exit code and mismatch counts)
+--------------------------------------------------------------------------
+exit=1  query-mismatches=10  create-mismatches=0
+
+case                   plain query        sparse query       create                  imgreq verdict
+RGBA8_8x8              SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                  65536 EXPECT-MISMATCH(query)
+RGBA8_15x15            SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                  65536 EXPECT-MISMATCH(query)
+RGBA8_8x64             SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                  65536 EXPECT-MISMATCH(query)
+BGRA8_8x8              SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                  65536 EXPECT-MISMATCH(query)
+R8_8x8                 SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                  65536 EXPECT-MISMATCH(query)
+BC1_32x32              SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                  65536 EXPECT-MISMATCH(query)
+RGBA8_16x16            SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                  65536 EXPECT-MISMATCH(query)
+RGBA8_128x128          SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                  65536 EXPECT-MISMATCH(query)
+D32S8_8x8              SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                 196608 EXPECT-MISMATCH(query)
+BC1_64x64              SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                  65536 EXPECT-MISMATCH(query)
+RGBA8_linear_tiling    SUCCESS            FMT_NOT_SUPPORTED  FEAT_NOT_PRESENT             0 EXPECT-OK
+
+
+--------------------------------------------------------------------------
+state sparse-0035-on-0049  (exit code and mismatch counts)
+--------------------------------------------------------------------------
+exit=1  query-mismatches=0  create-mismatches=6
+
+case                   plain query        sparse query       create                  imgreq verdict
+RGBA8_8x8              SUCCESS            SUCCESS            FEAT_NOT_PRESENT             0 EXPECT-MISMATCH(create)
+RGBA8_15x15            SUCCESS            SUCCESS            FEAT_NOT_PRESENT             0 EXPECT-MISMATCH(create)
+RGBA8_8x64             SUCCESS            SUCCESS            FEAT_NOT_PRESENT             0 EXPECT-MISMATCH(create)
+BGRA8_8x8              SUCCESS            SUCCESS            FEAT_NOT_PRESENT             0 EXPECT-MISMATCH(create)
+R8_8x8                 SUCCESS            SUCCESS            FEAT_NOT_PRESENT             0 EXPECT-MISMATCH(create)
+BC1_32x32              SUCCESS            SUCCESS            FEAT_NOT_PRESENT             0 EXPECT-MISMATCH(create)
+RGBA8_16x16            SUCCESS            SUCCESS            SUCCESS                  65536 EXPECT-OK
+RGBA8_128x128          SUCCESS            SUCCESS            SUCCESS                  65536 EXPECT-OK
+D32S8_8x8              SUCCESS            SUCCESS            SUCCESS                 196608 EXPECT-OK
+BC1_64x64              SUCCESS            SUCCESS            SUCCESS                  65536 EXPECT-OK
+RGBA8_linear_tiling    SUCCESS            FMT_NOT_SUPPORTED  FEAT_NOT_PRESENT             0 EXPECT-OK
+
+
+--------------------------------------------------------------------------
+state sparse-tiled-guard  (exit code and mismatch counts)
+--------------------------------------------------------------------------
+exit=0  query-mismatches=0  create-mismatches=0
+
+case                   plain query        sparse query       create                  imgreq verdict
+RGBA8_8x8              SUCCESS            SUCCESS            SUCCESS                  65536 EXPECT-OK
+RGBA8_15x15            SUCCESS            SUCCESS            SUCCESS                  65536 EXPECT-OK
+RGBA8_8x64             SUCCESS            SUCCESS            SUCCESS                  65536 EXPECT-OK
+BGRA8_8x8              SUCCESS            SUCCESS            SUCCESS                  65536 EXPECT-OK
+R8_8x8                 SUCCESS            SUCCESS            SUCCESS                  65536 EXPECT-OK
+BC1_32x32              SUCCESS            SUCCESS            SUCCESS                  65536 EXPECT-OK
+RGBA8_16x16            SUCCESS            SUCCESS            SUCCESS                  65536 EXPECT-OK
+RGBA8_128x128          SUCCESS            SUCCESS            SUCCESS                  65536 EXPECT-OK
+D32S8_8x8              SUCCESS            SUCCESS            SUCCESS                 196608 EXPECT-OK
+BC1_64x64              SUCCESS            SUCCESS            SUCCESS                  65536 EXPECT-OK
+RGBA8_linear_tiling    SUCCESS            FMT_NOT_SUPPORTED  FEAT_NOT_PRESENT             0 EXPECT-OK
+
+
+--------------------------------------------------------------------------
+functional block of the same runs (128x128 RGBA8 sparse granule bind/fill/readback)
+--------------------------------------------------------------------------
+== gmem-alloc-base
+=== functional: 128x128 RGBA8 sparse bind/fill/readback ===
+create 128x128 sparse: SUCCESS
+granularity 128x128x1  mipTailFirstLod=1 mipTailSize=0x0
+vkQueueBindSparse(128x128): SUCCESS
+readback: EXACT (0/16384 texels wrong, first 0)
+PROBE-FAIL: 10 expectation mismatch(es)
+
+== sparse-0035-on-0049
+=== functional: 128x128 RGBA8 sparse bind/fill/readback ===
+create 128x128 sparse: SUCCESS
+granularity 128x128x1  mipTailFirstLod=1 mipTailSize=0x0
+vkQueueBindSparse(128x128): SUCCESS
+readback: EXACT (0/16384 texels wrong, first 0)
+PROBE-FAIL: 6 expectation mismatch(es)
+
+== sparse-tiled-guard
+=== functional: 128x128 RGBA8 sparse bind/fill/readback ===
+create 128x128 sparse: SUCCESS
+granularity 128x128x1  mipTailFirstLod=1 mipTailSize=0x0
+vkQueueBindSparse(128x128): SUCCESS
+readback: EXACT (0/16384 texels wrong, first 0)
+PROBE-PASS: 0 expectation mismatch(es)
+
+--------------------------------------------------------------------------
+TU_DEBUG=layout: the six below-threshold sparse images (fdl_dump_layout, stderr)
+first line is level 0 of RGBA8 8x8; the tile mode and the level size are what
+the sparse granularity and mip-tail arithmetic then use.
+--------------------------------------------------------------------------
+== base (out/gmem-alloc-base):
+PIPE_FORMAT_R8G8B8A8_UNORM: 8x8x1@4x1:	 0: stride= 256, size=  2048,     0, aligned_height=  8, offset=0x0,0x0, layersz 65536,    0 linear 
+PIPE_FORMAT_B8G8R8A8_UNORM: 8x8x1@4x1:	 0: stride= 256, size=  2048,     0, aligned_height=  8, offset=0x0,0x0, layersz 65536,    0 linear 
+PIPE_FORMAT_DXT1_RGBA: 32x32x1@8x1:	 0: stride= 512, size=  4096,     0, aligned_height=  8, offset=0x0,0x0, layersz 65536,    0 linear 
+
+== rev2 (out/sparse-tiled-guard):
+PIPE_FORMAT_R8G8B8A8_UNORM: 8x8x1@4x1:	 0: stride= 256, size=  4096,     0, aligned_height= 16, offset=0x0,0x0, layersz 65536,    0 tiled 
+PIPE_FORMAT_B8G8R8A8_UNORM: 8x8x1@4x1:	 0: stride= 256, size=  4096,     0, aligned_height= 16, offset=0x0,0x0, layersz 65536,    0 tiled 
+PIPE_FORMAT_DXT1_RGBA: 32x32x1@8x1:	 0: stride= 512, size=  8192,     0, aligned_height= 16, offset=0x0,0x0, layersz 65536,    0 tiled 
+
+The base prints 'linear' for the narrow images and rev2 prints 'tiled'
+(8x8 RGBA8 level size 2048 -> 4096 bytes, aligned_height 8 -> 16), which is the
+layout half of 0051 revision 2.  On the intermediate build that only changed
+the image-level tile mode, this dump showed level 0 tiled while per-level
+fdl_tile_mode() still answered linear, which is why layout->tile_all is set too.

@@ -1,0 +1,237 @@
+Charge GMEM for replaying every draw once per tile (tile_replay autotune flag)
+
+tu_autotune's BANDWIDTH algorithm compares the two render modes by bytes per
+pass.  On the GMEM side it charges a binning pass and the per-pixel traffic, and
+on the SYSMEM side the per-pixel traffic plus whatever the attachments cost to
+load and store.  Neither side pays for one thing the hardware does: in GMEM mode
+the renderpass is executed once per tile, so every draw call is emitted again for
+every tile after the first.  A decoded command stream shows it directly - a
+1600x900 pass with 8 draw calls and 5 tiles carries 48 CP_DRAW_INDX_OFFSET.
+
+The missing term decides modes wrongly, and in a shape that no re-tuning of the
+existing constants can repair.  Measured on an a740 over a grid of areas
+(320x256..2560x1440), draw counts (4..32) and two pass kinds:
+
+  * a forward pass with colour+depth and a depth test: SYSMEM is 7% to 116%
+    faster, and the estimator says GMEM in every cell where it decides;
+  * a blended pass whose colour attachment is loaded and stored: GMEM is 5% to
+    37% faster, and the estimator is right;
+  * a five-pass chain: forcing SYSMEM saves 15.8%, the estimator is worse than
+    either forced mode.
+
+A charge proportional to draw traffic - what total_draw_call_bandwidth and its
+"* 11 / 10" blend are - cannot separate those two pass kinds, because the blended
+pass is the one that is faster in GMEM while its draw traffic is several times
+larger; the fit rules that form out by 6.7x, and a single per-pass charge for
+having a binning pass at all by 9x.  What fits is what the command stream shows:
+a fixed amount per draw emission per extra tile.
+
+This adds that term behind a new mod_flag, off by default:
+
+   gmem_bandwidth += (vsc_tile_count - 1) * drawcall_count * TILE_REPLAY_BANDWIDTH
+
+vsc_tile_count is passed in from the tiling config use_sysmem_rendering() has
+already computed, not derived from a bin size: the driver chooses a tile size per
+framebuffer, so a 640x512 colour+depth pass renders in one tile.
+
+TILE_REPLAY_BANDWIDTH = 2 MiB is the middle of the window three workloads leave
+open on one a740 (upper 3.69e6, from a blended 2560x1440/4-draw pass where GMEM
+is 25% faster; lower 1.22e6, from the chain's depth-only shadow pass, which has
+to flip for the chain to reach its forced-SYSMEM time).  The measurements, the
+per-decision logs and the fit are in the turnip-patches repository: see
+results/rp-mode-tile-replay.log, results/rp-mode-patch-check-k2m.log and
+scripts/rp-mode-map-fit.py there.  With the flag on and the same build on both
+sides of an A/B at the top GPU pstate: -24.7% GPU and -46% CPU on the chain,
+-6% to -36% on the depth-tested shape with every multi-tile cell landing exactly
+on the time forcing SYSMEM achieves, and on the blended shape no cell moves by
+more than 0.9% - the three cells that move beyond their own run-to-run spread
+move by 0.1% to 0.2%, all of them faster, none slower.
+
+Two things this does not do.  Passes that render in a single tile are not reached
+by a per-tile charge at all; they stay wrong by 34% to 117%, and the per-pass
+overhead term that would cover them fits the measured map with at most a 9%
+margin, which is fitting constants to a map rather than to a GPU.  And the
+"* 11 / 10" draw-traffic blend is left alone: it is not the defect, it is a term
+of a kind that cannot answer this question.
+
+Applies after 0050 and 0051.  Enable with TU_AUTOTUNE_FLAGS=tile_replay.
+
+Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -108,6 +108,7 @@ enum class tu_autotune::mod_flag : uint8_t {
+    BIG_GMEM = BIT(1),         /* All RPs with >= 10 draws use GMEM. */
+    TUNE_SMALL = BIT(2),       /* Try tuning all RPs with <= 5 draws, ignored by default. */
+    PREEMPT_OPTIMIZE = BIT(3),  /* Attempts to minimize the preemption latency. */
++   GMEM_TILE_REPLAY = BIT(4),  /* Charge GMEM for replaying every draw once per tile. */
+ };
+ 
+ /* Metric flags, for internal tracking of enabled metrics. */
+@@ -216,6 +217,7 @@ struct PACKED tu_autotune::config_t {
+       MODF_STR(BIG_GMEM);
+       MODF_STR(TUNE_SMALL);
+       MODF_STR(PREEMPT_OPTIMIZE);
++      MODF_STR(GMEM_TILE_REPLAY);
+       str += ")";
+ 
+       str += ", Metric Flags: 0x" + std::to_string(metric_flags) + " (";
+@@ -309,6 +311,7 @@ tu_autotune::get_env_config()
+             { "big_gmem", static_cast<uint32_t>(mod_flag::BIG_GMEM) },
+             { "tune_small", static_cast<uint32_t>(mod_flag::TUNE_SMALL) },
+             { "preempt_optimize", static_cast<uint32_t>(mod_flag::PREEMPT_OPTIMIZE) },
++            { "tile_replay", static_cast<uint32_t>(mod_flag::GMEM_TILE_REPLAY) },
+             { NULL, 0 }
+          };
+ 
+@@ -336,7 +339,8 @@ uint32_t
+ tu_autotune::get_supported_mod_flags(tu_device *device) const
+ {
+    uint32_t supported_mod_flags =
+-      static_cast<uint32_t>(mod_flag::BIG_GMEM) | static_cast<uint32_t>(mod_flag::TUNE_SMALL);
++      static_cast<uint32_t>(mod_flag::BIG_GMEM) | static_cast<uint32_t>(mod_flag::TUNE_SMALL) |
++      static_cast<uint32_t>(mod_flag::GMEM_TILE_REPLAY);
+    if (device->physical_device->info->props.max_draw_states > TU_DRAW_STATE_AT_WRITE_RP_HASH &&
+        device->physical_device->is_perf_cntr_selectable) {
+       supported_mod_flags |= static_cast<uint32_t>(mod_flag::PREEMPT_OPTIMIZE);
+@@ -1016,6 +1020,12 @@ struct tu_autotune::rp_history {
+     private:
+       exponential_average<uint32_t> mean_samples_passed;
+ 
++      /* GMEM overhead to charge per draw call per extra tile, in the model units
++       * (bytes) the terms of get_optimal_mode are counted in.  Where the number comes
++       * from is written there.
++       */
++      static constexpr uint64_t TILE_REPLAY_BANDWIDTH = 2ull << 20;
++
+     public:
+       void update(uint32_t samples)
+       {
+@@ -1026,7 +1036,9 @@ struct tu_autotune::rp_history {
+                                    const struct tu_cmd_state *cmd_state,
+                                    const struct tu_render_pass *pass,
+                                    const struct tu_framebuffer *framebuffer,
+-                                   const struct tu_render_pass_state *rp_state)
++                                   const struct tu_render_pass_state *rp_state,
++                                   uint32_t vsc_tile_count,
++                                   bool charge_tile_replay)
+       {
+          uint32_t pass_pixel_count = 0;
+          if (cmd_state->per_layer_render_area) {
+@@ -1064,6 +1076,51 @@ struct tu_autotune::rp_history {
+           */
+          gmem_bandwidth = (gmem_bandwidth * 11 + total_draw_call_bandwidth) / 10;
+ 
++         /* GMEM does not render a draw once, it renders it once per tile: the binning
++          * pass and each tile's rendering pass carry the draw's state, so a decoded
++          * command stream counts (1 + tiles) draw packets per draw call.  Measured on an
++          * a740 at 1600x900 with 384x928 tiles: 48 CP_DRAW_INDX_OFFSET for 8 draw calls,
++          * and the GMEM excess over SYSMEM of a depth-tested pass grows monotonically
++          * with the tile count (+4.6 us at 1 tile, +105.6 us at 14, about 7.8 us per
++          * tile).
++          *
++          * Nothing above charges for it.  The per-pixel terms do not see it, and
++          * total_draw_call_bandwidth is charged once and then shared between the two
++          * modes, so a pass whose fragments are mostly rejected by a depth test looks
++          * almost free in GMEM here while the tiled path pays the replay on every tile.
++          *
++          * The charge is per draw emission rather than a multiple of
++          * total_draw_call_bandwidth, and that is what rebalancing the constants above
++          * cannot do: a charge proportional to the draw traffic cannot fit both a
++          * depth-tested pass and a blended one at the same tile counts, because the
++          * blended one is genuinely faster in GMEM (by up to 37%) while its draw traffic
++          * is several times larger.  See scripts/rp-mode-map-fit.py, which runs the fit
++          * over the map of scripts/rp-mode-map.sh.
++          *
++          * 2 MiB is the middle of the window measured on one a740 with three kinds of
++          * workload, the tile count read out of the driver rather than computed from a
++          * bin size (the driver picks its tile size per framebuffer, so 640x512 with
++          * colour+depth renders in one tile):
++          *
++          *    upper 3.69e6  a blended pass with a loaded colour attachment at
++          *                  2560x1440/4 draws, where GMEM is 25% faster and the charge
++          *                  must not outweigh the attachment traffic
++          *    lower 1.22e6  a five-pass chain whose depth-only shadow pass (8 draws, 2
++          *                  tiles) has to flip: measured, at k = 1.05e6 the chain keeps a
++          *                  24.7% loss, at 2 MiB it lands on its forced-SYSMEM time
++          *    lower 1.15e6  a depth-tested pass at 1280x720/4 draws, SYSMEM 56% faster
++          *
++          * 2 MiB is 1.72x above the tightest lower bound and 1.76x below the upper one.
++          * Tiles are counted per view, so a multiview pass is charged once while its
++          * pixels are counted num_views times.
++          */
++         uint64_t tile_replay_bandwidth = 0;
++         if (charge_tile_replay && vsc_tile_count > 1) {
++            tile_replay_bandwidth = (uint64_t) (vsc_tile_count - 1) *
++                                    rp_state->drawcall_count * TILE_REPLAY_BANDWIDTH;
++            gmem_bandwidth += tile_replay_bandwidth;
++         }
++
+          bool select_sysmem = sysmem_bandwidth <= gmem_bandwidth;
+          render_mode mode = select_sysmem ? render_mode::SYSMEM : render_mode::GMEM;
+ 
+@@ -1072,12 +1129,13 @@ struct tu_autotune::rp_history {
+             "%" PRIu32 " selecting %s\n"
+             "   mean_samples=%" PRIu64 ", draw_bandwidth_per_sample=%.2f, total_draw_call_bandwidth=%" PRIu64
+             ", render_areas[0]=%" PRIu32 "x%" PRIu32 ", sysmem_bandwidth_per_pixel=%" PRIu32
+-            ", gmem_bandwidth_per_pixel=%" PRIu32 ", sysmem_bandwidth=%" PRIu64 ", gmem_bandwidth=%" PRIu64,
++            ", gmem_bandwidth_per_pixel=%" PRIu32 ", sysmem_bandwidth=%" PRIu64 ", gmem_bandwidth=%" PRIu64
++            ", vsc_tile_count=%" PRIu32 ", tile_replay_bandwidth=%" PRIu64,
+             history.hash, rp_state->drawcall_count, render_mode_str(mode), mean_samples,
+             static_cast<float>(rp_state->drawcall_bandwidth_per_sample_sum) / rp_state->drawcall_count,
+             total_draw_call_bandwidth,
+             extent.width, extent.height, pass->sysmem_bandwidth_per_pixel, pass->gmem_bandwidth_per_pixel,
+-            sysmem_bandwidth, gmem_bandwidth);
++            sysmem_bandwidth, gmem_bandwidth, vsc_tile_count, tile_replay_bandwidth);
+ 
+          return mode;
+       }
+@@ -1793,7 +1851,8 @@ tu_autotune::cmd_buf_ctx::generate_rp_key(const struct tu_render_pass *pass,
+ }
+ 
+ tu_autotune::render_mode
+-tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx, rp_key_opt key_opt)
++tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx,
++                              rp_key_opt key_opt, uint32_t vsc_tile_count)
+ {
+    const struct tu_cmd_state *cmd_state = &cmd_buffer->state;
+    const struct tu_render_pass *pass = cmd_state->pass;
+@@ -1948,7 +2007,9 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+       return history.profiled.get_optimal_mode(history);
+ 
+    if (config.is_enabled(algorithm::BANDWIDTH))
+-      return history.bandwidth.get_optimal_mode(history, cmd_state, pass, framebuffer, rp_state);
++      return history.bandwidth.get_optimal_mode(history, cmd_state, pass, framebuffer,
++                                                rp_state, vsc_tile_count,
++                                                config.test(mod_flag::GMEM_TILE_REPLAY));
+ 
+    return default_mode;
+ }
+--- a/src/freedreno/vulkan/tu_autotune.h
++++ b/src/freedreno/vulkan/tu_autotune.h
+@@ -317,7 +317,8 @@ struct tu_autotune {
+    };
+ 
+    /* Note: For preemption latency tracking to work, key_opt from emit_preempt_latency_tracking_rp_hash() must be used. */
+-   render_mode get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx, rp_key_opt key_opt);
++   render_mode get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx,
++                                rp_key_opt key_opt, uint32_t vsc_tile_count);
+ 
+    /* Returns the optimal tile size divisor for the given CB state. */
+    uint32_t get_tile_size_divisor(struct tu_cmd_buffer *cmd_buffer);
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -1547,8 +1547,11 @@ use_sysmem_rendering(struct tu_cmd_buffer *cmd,
+       return true;
+    }
+ 
+-   tu_autotune::render_mode optimal_mode =
+-      cmd->device->autotune->get_optimal_mode(cmd, rp_ctx, rp_key);
++   /* The GMEM path would render every draw once per tile, which is what the mode
++    * estimator charges for; see tu_autotune.cc.
++    */
++   tu_autotune::render_mode optimal_mode = cmd->device->autotune->get_optimal_mode(
++      cmd, rp_ctx, rp_key, vsc->tile_count.width * vsc->tile_count.height);
+ 
+    return optimal_mode == tu_autotune::render_mode::SYSMEM;
+ }

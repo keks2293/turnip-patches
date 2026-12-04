@@ -1,0 +1,37 @@
+RD packet counts for 0037 buffer<->image region setup hoist
+==========================================================
+
+Method: FD_RD_DUMP=enable with one .rd stream per submit, decoded with the
+freedreno cffdump binary built from the Mesa 27 a740-opt worktree.  Counts are
+actual register writes, events or opcodes; cffdump register-state annotations
+are excluded.  These are command-stream evidence only and are not FPS claims.
+
+Probe: tests/a740-buffer-image-regions-probe.c
+Run: REGIONS=16, one vkCmdCopyBufferToImage2 and one vkCmdCopyImageToBuffer2
+base driver sha256: e09b0015c710c835fb540156e390edb599a9f7eae4e0ad3d8a3891b210630164
+cand driver sha256: 9f322edba07a32b070aef70b246c2d79ccbeb53d33d477d99db207cc6a03e6b3
+
+Aligned rows (UNALIGNED=0, width 256, pitch 1024)
+-------------------------------------------------
+Counter                      base       cand
+RB_A2D_PIXEL_CNTL              32          2
+RB_A2D_BLT_CNTL                32          2
+GRAS_A2D_BLT_CNTL              32          2
+TPL1_A2D_BLT_CNTL              48         18
+SP_A2D_OUTPUT_INFO             32          2
+CP_BLIT                        32         32
+CCU_CLEAN_COLOR                17          2
+CCU_INVALIDATE_COLOR            2          2
+CACHE_INVALIDATE7               2          2
+CP_WAIT_FOR_IDLE               18          3
+
+The four common setup registers and SP_A2D_OUTPUT_INFO drop from one write per
+region per direction to one write per direction.  TPL1_A2D_BLT_CNTL retains 16
+per-image-to-buffer destination-buffer writes, so it drops 48 -> 18 rather
+than 32 -> 2.  CP_BLIT and the invalidate/cache counters are unchanged.
+
+Unaligned rows (UNALIGNED=1, width 255, pitch 1020, buffer offset 4)
+-------------------------------------------------------------------
+The same counter values were measured.  Byte-exact readback passes on both
+base and candidate for UNALIGNED=0 and UNALIGNED=1; prefix and tail bytes stay
+0xa5.  Raw .rd streams are regenerated from results/raw/ and are not committed.

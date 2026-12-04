@@ -1,0 +1,72 @@
+================================================================================
+The waits that are left after the tile-end one: 8 of them, and together <= 0.45%.
+2026-12-03, A740, a740-rp-bench (shape 0, five-pass deferred chain), GMEM.
+================================================================================
+
+0061 dropped the per-tile CP_WAIT_FOR_IDLE in front of RM6_BIN_RENDER_END and took 74 428 ns
+out of a 1600x900 frame with it.  The steady-state GMEM frame still carries 11 waits
+(packets below), so this log prices the rest of the category before anyone spends a candidate
+on it: 4 `TU_CMD_FLAG_WAIT_FOR_IDLE` emits in `tu6_emit_flushes()`, 2 in
+`tu6_emit_sysmem_resolves()`/`tu6_emit_sysmem_unresolves()` (before the 2D engine is used),
+2 in `tu6_emit_binning_pass()` (one before `VFD_RENDER_MODE = BINNING_PASS`, one after
+`FD_CACHE_CLEAN` so the CP reads the visibility stream the VSC just wrote), 2 in
+`tu_init_hw()` (once per context) and 1 timestamp.  The four repeatable sites are guarded by
+one flag - `patches/diag/0031-remaining-wfi-cost-probe.patch`, `TU_DEBUG=no_wait_rest` - so
+both arms are the same `.so` and the environment is the only difference.
+
+Build: worktree /var/home/armada/opencode/mesa27-wfi-rest, branch `wfi-rest-probe` off
+`defb06d2565` (the 0061 line), `out/wfi-rest-probe`, `.so` sha256
+c892d42e7be391002a31f37b7ce4dcbf774966ac06af6c46e89533df48ea623f.
+
+--------------------------------------------------------------------------------
+1. Packet evidence that the probe removes waits (not performance evidence)
+--------------------------------------------------------------------------------
+
+RD dump of a steady-state frame, decoded with the tree's own cffdump (shape 0,
+`TU_AUTOTUNE_ALGO=prefer_gmem`, `RP_CYCLES=2`, last submit):
+
+  arm                 CP_WAIT_FOR_IDLE   CP_DRAW_INDX_OFFSET   CP_SET_MARKER   RM6_BIN_RENDER_END
+  default                   11                  141                 64                17
+  TU_DEBUG=no_wait_rest      3                  141                 64                17
+
+8 of the 11 go, the draws and markers are byte-count identical, so what is measured below is
+"this driver minus its remaining full-pipeline waits", not a build that quietly changed
+something else.  (Raw dumps and decodes: /tmp/opencode/cs-census-wfirest/, packet evidence
+only per docs/a740-packet-count-evidence.md.)
+
+--------------------------------------------------------------------------------
+2. Price: at most 3.2 us of a 710 us frame, and the longer run cannot resolve the sign
+--------------------------------------------------------------------------------
+
+`gpu_ns` medians, ABBA, same `.so`, `TU_AUTOTUNE_ALGO=prefer_gmem`, clock-wrapped; runs whose
+`gpu_clock` line reports a dominant clock below the top pstate are excluded (both first-round
+ramps in run A, one in run B - the rule in docs/a740-code-audit-2026-12-01.md 12.6).
+
+  run                       rounds (clean)   kept -> dropped                delta            floor
+  wfirest-1600x900          4 / 4            710 859 -> 707 629   -3 229 ns (-0.45%)      1 406
+  wfirest-1600x900-b        6 / 7            708 098 -> 707 760     -338 ns (-0.05%)     11 354
+
+Per-run numbers are in `results/raw/rp-bench/wfirest-1600x900*/`.  Two readings of the pair:
+the short run resolves -0.45% against its own floor, the longer run does not resolve the sign
+at all.  Either way the whole class is bounded at a few microseconds: ~0.4 us per wait at
+most, against the 4.7 us per tile-end wait 0061 removed, and 3 229 ns against that patch's
+74 428 ns on the same frame.
+
+--------------------------------------------------------------------------------
+3. Conclusion
+--------------------------------------------------------------------------------
+
+The full-pipeline-wait category is exhausted on this workload.  What is left is eight waits
+worth less than half a percent in total, and the ones that carry the cost are the ones with a
+stated reason: the wait after `FD_CACHE_CLEAN` exists because the CP, not the 3D pipe, reads
+the VSC visibility stream, and the flush waits order cache invalidates.  A cheaper wait is not
+available either (12.20: `CP_WAIT_MEM_WRITES` does not order GMEM, which is why it behaved like
+no wait at all).  So further time in the tiled path has to come from doing less work per frame
+- resolves and stores - rather than from waiting differently.
+
+Reproduce: build `patches/diag/0031-remaining-wfi-cost-probe.patch`, then
+
+  icd=out/wfi-rest-probe/freedreno_icd.hostout.json
+  BASE_ICD=$icd CAND_ICD=$icd BASE_ENV='TU_AUTOTUNE_ALGO=prefer_gmem' \
+  CAND_ENV='TU_DEBUG=no_wait_rest TU_AUTOTUNE_ALGO=prefer_gmem' \
+  ENVNAME=wfirest-1600x900 ROUNDS=7 scripts/run-rp-bench-ab.sh

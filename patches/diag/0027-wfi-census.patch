@@ -1,0 +1,420 @@
+Diagnostic-only: A740 WFI census, both requested bits and emitted packets.
+Adds TU_DEBUG=wfi_census: tu_flush_for_stage() logs new WFI/slice-fence
+requests with call site and raw stage masks; tu_cs_emit_wfi() and
+tu6_emit_flushes() log every actually emitted CP_WAIT_FOR_IDLE,
+WAIT_FOR_BR, and SUBPASS_FENCE with an emission site tag.
+Source: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
+
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+index 7de5d087671..8da85006030 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -798,7 +798,7 @@ static void
+ r2d_run(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+ {
+    if (FD_QUIRK(cmd->device->physical_device->info, QCTDD04536579)) {
+-      tu_cs_emit_wfi(cs);
++      TU_WFI_AT("r2d_quirk_pre", cs);
+       cs->rmw(A6XX_RB_DBG_ECO_CNTL(), {
+          .src0 = ~BITFIELD_BIT(24),
+          .src1 =  BITFIELD_BIT(24),
+@@ -809,13 +809,13 @@ r2d_run(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+     * WFI or CP_EVENT_WRITE and only WFI then.
+     */
+    if (cmd->device->physical_device->info->props.blit_wfi_quirk)
+-      tu_cs_emit_wfi(cs);
++      TU_WFI_AT("r2d_blit", cs);
+ 
+    tu_cs_emit_pkt7(cs, CP_BLIT, 1);
+    tu_cs_emit(cs, CP_BLIT_0_OP(BLIT_OP_SCALE));
+ 
+    if (FD_QUIRK(cmd->device->physical_device->info, QCTDD04536579)) {
+-      tu_cs_emit_wfi(cs);
++      TU_WFI_AT("r2d_quirk_post", cs);
+       cs->rmw(A6XX_RB_DBG_ECO_CNTL(), {
+          .src0 = ~BITFIELD_BIT(24),
+          .src1 =  0,
+@@ -2560,7 +2560,7 @@ tu6_clear_lrz(struct tu_cmd_buffer *cmd,
+     * writing whole cache lines we assume to be 64 bytes.
+     */
+    tu_emit_event_write<CHIP>(cmd, &cmd->cs, FD_CACHE_CLEAN);
+-   tu_cs_emit_wfi(cs);
++   TU_WFI_AT("lrz_clear", cs);
+ 
+    const unsigned lrz_buffers = CHIP >= A7XX ? 2 : 1;
+    for (unsigned i = 0; i < lrz_buffers; i++) {
+@@ -3736,7 +3736,7 @@ tu_copy_image_to_image(struct tu_cmd_buffer *cmd,
+       tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_CLEAN_COLOR);
+       tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_INVALIDATE_COLOR);
+       tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_INVALIDATE);
+-      tu_cs_emit_wfi(cs);
++      TU_WFI_AT("copy_staging", cs);
+ 
+       const struct fdl_view_args copy_from_args = {
+          .iova = staging_bo->iova,
+@@ -5451,7 +5451,7 @@ tu_clear_attachments_generic(struct tu_cmd_buffer *cmd,
+       tu_cs_emit_pkt7(cs, CP_EVENT_WRITE7, 1);
+       tu_cs_emit(cs, CP_EVENT_WRITE7_0(.event = CCU_FLUSH_DEPTH).value);
+    }
+-   tu_cs_emit_wfi(cs);
++   TU_WFI_AT("generic_clear_front", cs);
+    tu_cond_exec_end(cs);
+ 
+    struct tu_resolve_group resolve_group = {};
+@@ -5629,7 +5629,7 @@ tu_clear_sysmem_attachment(struct tu_cmd_buffer *cmd,
+       tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_INVALIDATE_COLOR);
+    }
+ 
+-   tu_cs_emit_wfi(cs);
++   TU_WFI_AT("clear_sysmem", cs);
+ }
+ TU_GENX(tu_clear_sysmem_attachment);
+ 
+@@ -6031,7 +6031,7 @@ load_3d_blit(struct tu_cmd_buffer *cmd,
+    tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_INVALIDATE);
+ 
+    /* Wait for CACHE_INVALIDATE to land */
+-   tu_cs_emit_wfi(cs);
++   TU_WFI_AT("gmem_load", cs);
+ 
+    for_each_layer(i, att->used_views, cmd->state.framebuffer->layers) {
+       if (cmd->state.pass->has_fdm) {
+@@ -6058,7 +6058,7 @@ load_3d_blit(struct tu_cmd_buffer *cmd,
+     * been seen to be necessary.
+     */
+    if (vk_format_is_depth_or_stencil(att->format))
+-      tu_cs_emit_wfi(cs);
++      TU_WFI_AT("gmem_load_depth", cs);
+ }
+ 
+ static void
+@@ -6184,7 +6184,7 @@ tu_emit_gmem_store_sync(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+       tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_CLEAN_BLIT_CACHE);
+ 
+    /* Wait for cache event to land */
+-   tu_cs_emit_wfi(cs);
++   TU_WFI_AT("gmem_store_sync", cs);
+ }
+ 
+ template <chip CHIP>
+@@ -6295,7 +6295,7 @@ store_3d_blit(struct tu_cmd_buffer *cmd,
+    tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_INVALIDATE);
+ 
+    /* Wait for CACHE_INVALIDATE to land. Without a WFI, CP_REG_TO_SCRATCH may read stale values. */
+-   tu_cs_emit_wfi(cs);
++   TU_WFI_AT("store_3d_blit", cs);
+ 
+    /* RB_CNTL/GRAS_SC_BIN_CNTL are normally only set once and they
+     * aren't set until we know whether we're HW binning or not, and we want to
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index ebea8ac3980..bc38165c5d8 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -31,6 +31,8 @@
+ #include "tu_tracepoints.h"
+ #include "tu_trace_bin_layout.h"
+ 
++#include <stdio.h>
++
+ enum tu_cmd_buffer_status {
+    TU_CMD_BUFFER_STATUS_IDLE = 0,
+    TU_CMD_BUFFER_STATUS_ACTIVE = 1,
+@@ -358,10 +360,13 @@ template <chip CHIP>
+ static void
+ tu6_emit_flushes(struct tu_cmd_buffer *cmd_buffer,
+                  struct tu_cs *cs,
+-                 struct tu_cache_state *cache)
++                 struct tu_cache_state *cache,
++                 const char *wfi_site)
+ {
+    BITMASK_ENUM(tu_cmd_flush_bits) flushes = cache->flush_bits;
+    cache->flush_bits = 0;
++   const char *old_wfi_site = tu_wfi_emit_site;
++   tu_wfi_emit_site = wfi_site;
+ 
+    if (TU_DEBUG(FLUSHALL))
+       flushes |= TU_CMD_FLAG_ALL_CLEAN | TU_CMD_FLAG_ALL_INVALIDATE;
+@@ -432,7 +437,7 @@ tu6_emit_flushes(struct tu_cmd_buffer *cmd_buffer,
+       /* CP_CCHE_INVALIDATE is just a plain register write underneath, so
+        * it needs WFI before it, in order to invalidate at the right point.
+        */
+-      tu_cs_emit_wfi(cs);
++      TU_WFI_AT("flush:cche", cs);
+       tu_cs_emit_pkt7(cs, CP_CCHE_INVALIDATE, 0);
+    }
+    if (CHIP == A7XX && (flushes & TU_CMD_FLAG_RTU_INVALIDATE) &&
+@@ -449,9 +454,12 @@ tu6_emit_flushes(struct tu_cmd_buffer *cmd_buffer,
+       if (emit_cache_invalidate_gmem)
+          tu_emit_event_write<CHIP>(cmd_buffer, cs, FD_CACHE_INVALIDATE);
+       if (emit_subpass_slice_wait)
+-         tu_cs_emit_wfi(cs);
++         TU_WFI_AT("flush:subpass_wait", cs);
+       tu_cond_exec_end(cs);
+ 
++      if (TU_DEBUG(WFI_CENSUS))
++         fprintf(stderr, "TU: wfi_emit site=%s kind=subpass_fence\n", wfi_site);
++
+       if (CHIP >= A8XX) {
+          tu_emit_event_write<CHIP>(cmd_buffer, cs, FD_LABEL);
+          tu_emit_event_write<CHIP>(cmd_buffer, cs, FD_SUBPASS_SLICE_FENCE);
+@@ -461,9 +469,10 @@ tu6_emit_flushes(struct tu_cmd_buffer *cmd_buffer,
+       }
+    }
+    if (flushes & TU_CMD_FLAG_WAIT_FOR_IDLE)
+-      tu_cs_emit_wfi(cs);
++      TU_WFI_AT(wfi_site, cs);
+    if (flushes & TU_CMD_FLAG_WAIT_FOR_ME)
+       tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
++   tu_wfi_emit_site = old_wfi_site;
+ }
+ 
+ static void
+@@ -553,11 +562,13 @@ tu_emit_cache_flush(struct tu_cmd_buffer *cmd_buffer)
+    struct tu_cache_state *cache = &cmd_buffer->state.cache;
+    BITMASK_ENUM(tu_cmd_flush_bits) flushes = cache->flush_bits;
+ 
+-   tu6_emit_flushes<CHIP>(cmd_buffer, cs, cache);
++   tu6_emit_flushes<CHIP>(cmd_buffer, cs, cache, "flush:main");
+ 
+    if ((flushes & TU_CMD_FLAG_WAIT_FOR_BR) && CHIP >= A7XX &&
+        !(cmd_buffer->state.pass && cmd_buffer->state.renderpass_cb_disabled) &&
+        cmd_buffer->device->instance->drirc.perf.allow_concurrent_binning) {
++      if (TU_DEBUG(WFI_CENSUS))
++         fprintf(stderr, "TU: wfi_emit site=wait_for_br kind=wait_for_br\n");
+       trace_start_concurrent_binning_barrier(&cmd_buffer->trace, cs, cmd_buffer);
+ 
+       /* Wait-for-BR when repeated a lot of times per frame can add up
+@@ -638,7 +649,7 @@ tu_emit_cache_flush_renderpass(struct tu_cmd_buffer *cmd_buffer)
+    if (cache->flush_bits & TU_CMD_FLAG_BLIT_CACHE_CLEAN) {
+       cmd_buffer->state.blit_cache_cleaned = true;
+    }
+-   tu6_emit_flushes<CHIP>(cmd_buffer, cs, cache);
++   tu6_emit_flushes<CHIP>(cmd_buffer, cs, cache, "flush:renderpass");
+ }
+ TU_GENX(tu_emit_cache_flush_renderpass);
+ 
+@@ -2535,7 +2546,7 @@ tu_init_hw(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+       tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_INVALIDATE_DEPTH);
+       tu_emit_event_write<CHIP>(cmd, cs, FD_LRZ_INVALIDATE);
+       tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_INVALIDATE);
+-      tu_cs_emit_wfi(cs);
++      TU_WFI_AT("prologue", cs);
+    }
+ 
+    tu_cs_emit_regs(cs, SP_UPDATE_CNTL(CHIP,
+@@ -2552,7 +2563,7 @@ tu_init_hw(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+          .cs_bindless = CHIP == A6XX ? 0x1f : 0xff,
+          .gfx_bindless = CHIP == A6XX ? 0x1f : 0xff,));
+ 
+-   tu_cs_emit_wfi(cs);
++   TU_WFI_AT("prologue", cs);
+ 
+    if (dev->dbg_cmdbuf_stomp_cs) {
+       tu_cs_emit_call(cs, dev->dbg_cmdbuf_stomp_cs);
+@@ -6358,6 +6369,8 @@ vk2tu_dst_stage(struct tu_device *dev,
+    return stage;
+ }
+ 
++static const char *wfi_census_site = "unknown";
++
+ template <chip CHIP>
+ static void
+ tu_flush_for_stage(struct tu_cache_state *cache,
+@@ -6368,11 +6381,25 @@ tu_flush_for_stage(struct tu_cache_state *cache,
+     * generate invalidates that we have to wait to complete.
+     */
+    if (src_stage < TU_STAGE_BR &&
+-       (cache->flush_bits & TU_CMD_FLAG_ALL_INVALIDATE))
++       (cache->flush_bits & TU_CMD_FLAG_ALL_INVALIDATE)) {
++      if (TU_DEBUG(WFI_CENSUS))
++         fprintf(stderr,
++                 "TU: wfi_census site=%s reason=promote-src-all-invalidate "
++                 "src=%d dst=%d by_region=%d\n",
++                 wfi_census_site, (int) src_stage, (int) dst_stage,
++                 by_region ? 1 : 0);
+       src_stage = TU_STAGE_BR;
++   }
+ 
+    if (src_stage >= dst_stage) {
+       if (dst_stage <= TU_STAGE_BV) {
++         if (TU_DEBUG(WFI_CENSUS) &&
++             !(cache->flush_bits & TU_CMD_FLAG_WAIT_FOR_IDLE))
++            fprintf(stderr,
++                    "TU: wfi_census site=%s reason=reverse-bv-wfi src=%d "
++                    "dst=%d by_region=%d\n",
++                    wfi_census_site, (int) src_stage, (int) dst_stage,
++                    by_region ? 1 : 0);
+          cache->flush_bits |= TU_CMD_FLAG_WAIT_FOR_IDLE;
+          cache->flush_bits |= TU_CMD_FLAG_WAIT_FOR_BR;
+ 
+@@ -6390,10 +6417,25 @@ tu_flush_for_stage(struct tu_cache_state *cache,
+                cache->pending_flush_bits |= TU_CMD_FLAG_WAIT_FOR_ME;
+          }
+       } else {
+-         if (CHIP >= A7XX && by_region)
++         if (CHIP >= A7XX && by_region) {
++            if (TU_DEBUG(WFI_CENSUS) &&
++                !(cache->flush_bits & TU_CMD_FLAG_SUBPASS_SLICE_FENCE))
++               fprintf(stderr,
++                       "TU: wfi_census site=%s reason=reverse-slice-fence "
++                       "src=%d dst=%d by_region=%d\n",
++                       wfi_census_site, (int) src_stage, (int) dst_stage,
++                       by_region ? 1 : 0);
+             cache->flush_bits |= TU_CMD_FLAG_SUBPASS_SLICE_FENCE;
+-         else
++         } else {
++            if (TU_DEBUG(WFI_CENSUS) &&
++                !(cache->flush_bits & TU_CMD_FLAG_WAIT_FOR_IDLE))
++               fprintf(stderr,
++                       "TU: wfi_census site=%s reason=reverse-other-wfi "
++                       "src=%d dst=%d by_region=%d\n",
++                       wfi_census_site, (int) src_stage, (int) dst_stage,
++                       by_region ? 1 : 0);
+             cache->flush_bits |= TU_CMD_FLAG_WAIT_FOR_IDLE;
++         }
+       }
+    }
+ }
+@@ -6870,8 +6912,16 @@ tu_subpass_barrier(struct tu_cmd_buffer *cmd_buffer,
+ 
+    tu_flush_for_access<CHIP>(cache, src_flags, dst_flags);
+ 
++   if (TU_DEBUG(WFI_CENSUS))
++      fprintf(stderr,
++              "TU: wfi_census subpass src_mask=%llx dst_mask=%llx "
++              "non_fb_local=%d\n",
++              (unsigned long long) barrier->src_stage_mask,
++              (unsigned long long) barrier->dst_stage_mask,
++              barrier->non_fb_local ? 1 : 0);
+    enum tu_stage src_stage = vk2tu_src_stage(cmd_buffer->device, src_stage_vk);
+    enum tu_stage dst_stage = vk2tu_dst_stage(cmd_buffer->device, dst_stage_vk);
++   wfi_census_site = "subpass";
+    tu_flush_for_stage<CHIP>(cache, src_stage, dst_stage, !barrier->non_fb_local);
+ }
+ 
+@@ -7250,6 +7300,7 @@ tu_feedback_invalidate(struct tu_cmd_buffer *cmd)
+    tu_flush_for_access<CHIP>(&cmd->state.renderpass_cache,
+                              TU_ACCESS_BLIT_WRITE_GMEM,
+                              TU_ACCESS_UCHE_READ_GMEM);
++   wfi_census_site = "feedback";
+    tu_flush_for_stage<CHIP>(&cmd->state.renderpass_cache,
+                             TU_STAGE_BR, TU_STAGE_BR, true);
+ }
+@@ -10828,8 +10879,15 @@ tu_barrier(struct tu_cmd_buffer *cmd,
+    TU_CALLX(cmd->device, tu_flush_for_access)(cache, src_flags, dst_flags);
+ 
+    if (!no_sync) {
++      if (TU_DEBUG(WFI_CENSUS))
++         fprintf(stderr,
++                 "TU: wfi_census barrier src_mask=%llx dst_mask=%llx "
++                 "by_region=%d\n",
++                 (unsigned long long) srcStage, (unsigned long long) dstStage,
++                 by_region ? 1 : 0);
+       enum tu_stage src_stage = vk2tu_src_stage(cmd->device, srcStage);
+       enum tu_stage dst_stage = vk2tu_dst_stage(cmd->device, dstStage);
++      wfi_census_site = "barrier";
+       TU_CALLX(cmd->device, tu_flush_for_stage)(cache, src_stage, dst_stage,
+                                                 by_region);
+    }
+diff --git a/src/freedreno/vulkan/tu_cs.cc b/src/freedreno/vulkan/tu_cs.cc
+index 57508f82067..4437c93ad98 100644
+--- a/src/freedreno/vulkan/tu_cs.cc
++++ b/src/freedreno/vulkan/tu_cs.cc
+@@ -11,6 +11,9 @@
+ 
+ uint32_t tu_cs_fail_sink[TU_CS_FAIL_SINK_SIZE];
+ 
++/* Diagnostic-only: current TU_DEBUG=wfi_census emission site. */
++const char *tu_wfi_emit_site = "unknown";
++
+ /* There is a limit to IB size supported by HW,
+  * which appears to be 0x0fffff.
+  */
+diff --git a/src/freedreno/vulkan/tu_cs.h b/src/freedreno/vulkan/tu_cs.h
+index 4c1bef2f863..dda57403639 100644
+--- a/src/freedreno/vulkan/tu_cs.h
++++ b/src/freedreno/vulkan/tu_cs.h
+@@ -7,6 +7,7 @@
+ #define TU_CS_H
+ 
+ #include "tu_common.h"
++#include "tu_util.h"
+ 
+ #include "freedreno_pm4.h"
+ 
+@@ -17,6 +18,21 @@
+  */
+ #define TU_BREADCRUMBS_ENABLED 0
+ 
++/* Diagnostic-only: emission site for TU_DEBUG=wfi_census. */
++extern const char *tu_wfi_emit_site;
++
++#define TU_WFI_AT(site, _cs)                                          \
++   do {                                                               \
++      if (TU_DEBUG(WFI_CENSUS)) {                                     \
++         const char *__tu_wfi_old_site = tu_wfi_emit_site;            \
++         tu_wfi_emit_site = (site);                                   \
++         tu_cs_emit_wfi(_cs);                                         \
++         tu_wfi_emit_site = __tu_wfi_old_site;                        \
++      } else {                                                        \
++         tu_cs_emit_wfi(_cs);                                         \
++      }                                                               \
++   } while (0)
++
+ enum tu_cs_mode
+ {
+ 
+@@ -506,6 +522,8 @@ tu_cs_emit_pkt7(struct tu_cs *cs, uint8_t opcode, uint16_t cnt)
+ static inline void
+ tu_cs_emit_wfi(struct tu_cs *cs)
+ {
++   if (TU_DEBUG(WFI_CENSUS))
++      fprintf(stderr, "TU: wfi_emit site=%s kind=wfi\n", tu_wfi_emit_site);
+    tu_cs_emit_pkt7(cs, CP_WAIT_FOR_IDLE, 0);
+ }
+ 
+diff --git a/src/freedreno/vulkan/tu_query_pool.cc b/src/freedreno/vulkan/tu_query_pool.cc
+index 7cd5688b72e..4f75a74b53d 100644
+--- a/src/freedreno/vulkan/tu_query_pool.cc
++++ b/src/freedreno/vulkan/tu_query_pool.cc
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include "tu_query_pool.h"
++#include "tu_cs.h"
+ #include "perfcntrs/freedreno_perfcntr.h"
+ 
+ #include <fcntl.h>
+@@ -605,7 +606,7 @@ template <chip CHIP>
+ static inline void
+ emit_counter_barrier(struct tu_cs *cs)
+ {
+-   tu_cs_emit_wfi(cs);
++   TU_WFI_AT("timestamp", cs);
+ 
+    if (CHIP >= A8XX) {
+       tu_cs_emit_pkt7(cs, CP_BARRIER, 1);
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 647ca600dae..c5ba9ad1b6d 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -57,6 +57,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "forcecb", TU_DEBUG_FORCE_CONCURRENT_BINNING },
+    { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
++   { "wfi_census", TU_DEBUG_WFI_CENSUS },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index 5e8c930f801..07c152b3fab 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -75,6 +75,7 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_FORCE_CONCURRENT_BINNING = BITFIELD64_BIT(36),
+    TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
+    TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
++   TU_DEBUG_WFI_CENSUS               = BITFIELD64_BIT(39),
+ };
+ 
+ struct tu_env {

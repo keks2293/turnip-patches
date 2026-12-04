@@ -1,0 +1,44 @@
+# The release set, in the order the commits sit in the ship line, onto Mesa
+# 27.0.0-devel adb5358d556
+# (2026-12-04, line fa0d73fd76e = branch release-27.0.0-p63). Written by
+# scripts/dump-patch-stack.py; the source bundle
+# carries exactly these files. Applying them in sorted file order - the loop in
+# HOW-TO-APPLY.txt - gives the same tree, and that is the order that is checked.
+# 0062 sits after 0048 in both orders on purpose: its hunk context is the layer
+# loop 0048 restructures.
+# Everything else in patches/ is a candidate that is not in the shipped line -
+# see README "Relations between the patches".
+0004-turnip-sparse-residency-gate-lift.patch
+0005-turnip-mutable-uniform-swap-tiling.patch
+0006-turnip-b8g8r8a8-int-compat-type.patch
+0007-turnip-force-props-env.patch
+0008-turnip-gen2-generic-clear.patch
+0009-turnip-nv12-mutable-keep-tiling.patch
+0010-turnip-single-channel-swap-tiling.patch
+0011-turnip-ubwc-compat-r16-and-10bit.patch
+0012-turnip-ubwc-compat-sfloat-int.patch
+0013-turnip-b2i-ccu-clean.patch
+0014-turnip-mutable-no-list-tiling.patch
+0015-turnip-init-hw-clear-ccu-invalidates.patch
+0016-turnip-copy-image-dst-mutable-swap.patch
+0017-turnip-copy-image-dst-mutable-ubwc.patch
+0018-turnip-copy-image-ubwc-compat-staging.patch
+0019-turnip-clear-gmem-loop-swap.patch
+0020-turnip-hoist-gmem-store-sync.patch
+0021-turnip-hoist-gmem-clear-ids.patch
+0022-turnip-unaligned-i2b-row-batch.patch
+0023-turnip-narrow-secondary-dirty.patch
+0024-turnip-hoist-store-sync-batch.patch
+0025-turnip-generic-clear-state-hoist.patch
+0026-turnip-generic-clear-setup-hoist.patch
+0050-turnip-format-decision-naming.patch
+0051-turnip-sparse-consistency-combined.patch
+0053-turnip-gmem-tile-replay-cost.patch
+0056-turnip-tile-replay-charge-default.patch
+0057-turnip-gmem-rmw-coalesce-cost.patch
+0058-turnip-gmem-rmw-coalesce-default.patch
+0059-turnip-small-rp-bandwidth-decide.patch
+0060-turnip-small-rp-decide-default.patch
+0061-turnip-tile-end-wfi-default-off.patch
+0048-turnip-msaa-store-setup-hoist.patch
+0062-turnip-gmem-store-ccu-clean-hoist.patch

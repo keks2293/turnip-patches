@@ -1,0 +1,43 @@
+Targeted Vulkan CTS for 0051 revision 2 (sparse consistency, all three halves)
+===============================================================================
+
+The curated gate list (the one every patch on this stack is measured against),
+run on the tree that 0051 revision 2 plus 0050 produces.
+
+Command:
+  ICD=/var/home/armada/opencode/turnip-patches/out/sparse-tiled-guard/freedreno_icd.hostout.json \
+  LABEL=sparse-tiled-targeted \
+  CASEFILE=/var/home/armada/opencode/cts/caselists/selected-a740.txt \
+  scripts/run-cts.sh
+
+deqp-vk case file: /var/home/armada/opencode/cts/caselists/selected-a740.txt
+Case file sha256: de3c38dc23cb4e6b170da3f69c3e0ff01c320df37884edd6ed79219ce0bc45f6
+Candidate ICD: out/sparse-tiled-guard/freedreno_icd.hostout.json
+Candidate .so sha256: 7712daee2bdb90509528bd5ba8598076254e344ed9b5ed865a88089860b94112
+Patch sha256 (0051 rev2): 65e14e75cde6e324ef619b09949ed86940d59212bd15c8a2fc9704081abe0026
+Patch sha256 (0050): 34e0f63f8fe8db33cddda2d1801eeb1bf7f943a5b44871a6f18cb6c27e36aadf
+Base commit: dc235840b19deb87d6a718fe8625c11d6dec86b6
+Raw result: results/raw/cts-sparse-tiled-targeted-20261201T100940Z/sparse-tiled-targeted.qpa
+
+Test run totals:
+  Passed:        572/953 (60.0%)
+  Failed:        0/953 (0.0%)
+  Not supported: 381/953 (40.0%)
+  Warnings:      0/953 (0.0%)
+  Waived:        0/953 (0.0%)
+
+Identical to the two previous rows of this stack (0049 alone, then 0035 on 0049,
+then 0050): the layout half neither gains nor loses a case on the curated list,
+which only holds dEQP-VK.api.copy_and_blit.sparse.* rather than the
+dEQP-VK.sparse_resources.* suite where the effect is measurable
+(results/cts-sparse-resources-rev2.log: +962 Pass, 0 Fail).
+
+Non-sparse probes on the same .so, compared against out/format-decision-refactor
+(the same tree without the layout half), byte-identical output and exit code:
+  a740-copy-mutable-probe        exit 0 both
+  a740-image-copy-regions-probe  exit 0 both
+  a740-blit-regions-probe        exit 0 both
+  a740-lrz-clear-probe           exit 0 both
+  a740-query-reset-probe         exit 0 both
+
+Support and data correctness only.  No timing, no FPS claim.

@@ -1,0 +1,174 @@
+0018: reinterpret UBWC-UBWC copies when the device says the storage agrees.
+
+Status: candidate patch. Source change is in the a740-opt worktree
+(/tmp/opencode/mesa27-a740-opt, branch a740-opt, commit dc7a744a43b). A clean
+candidate driver was built and smoke-tested with the copy-mutable probe
+(0 FAIL, 0 SKIP). Targeted CTS passed with 0 failures; no game A/B was run.
+An isolated gen2 copy benchmark (`tests/a740-0018-copy-bench.c`) measures
+-66.84% GPU p5 and -38.66% CPU p5 in 6/6 rounds against the pre-0018 driver
+(`results/bench-0018-gen2.log`); this is a synthetic path win, not an FPS claim.
+It is not part of the
+released 27.0.0-devel-p14 stack (0001-0014).
+
+Relations: standalone - tu_copy_image_to_image()
+(src/freedreno/vulkan/tu_clear_blit.cc) plus a pair predicate next to the
+compat table (src/freedreno/common/freedreno_ubwc.h). Builds on the 0016/0017
+correctness fixes in the same function; no textual dependency.
+
+Why. A copy between two tiled UBWC images of different formats always went
+through a linear staging BO, even for format pairs whose UBWC storage is the
+same. 0018 keeps the old ladder structure but allows direct reinterpretation
+when storage is known to agree: linear, R8G8-tiling (mutable cpp=2 excluded),
+and swap checks stay as before; UBWC-UBWC uses same known fd6_ubwc_compat_mode()
+on gen2. On gen3, blanket ubwc_all_formats_compatible widening for non-mutable
+UBWC layouts is kept conservative for now: keep the old !ubwc || layout.is_mutable
+gate. An incompatible UBWC pair is reported under TU_DEBUG=perf.
+
+Vulkan 1.4: a copy still has to reproduce the texel bits of the
+format-compatible pair it was given. Nothing here relaxes validation,
+advertises a feature, or changes a layout an application can observe (the UBWC
+layouts stay implementation-defined and untouched); a direct copy is taken only
+where the compressed storage of both images is known to agree, and unknown,
+unvalidated, or different compat types still stage.
+
+Validation so far:
+
+  - Clean podman build (build/ccache under /tmp, -j2) after conservative gen3 gate.
+  - tests/a740-copy-mutable-probe.c: 0 FAIL, 0 SKIP.
+  - Targeted non-mutable UBWC-UBWC same-compat copy probe on A740: OK.
+  - Targeted CTS: 953-case subset passed with 0 failures.
+  - TU_DEBUG=perf census in RE4: zero UBWC-staging hits.
+  - tests/a740-0018-copy-bench.c against clean pre-0018/0018 drivers with
+    0009 reverted: byte-exact verification OK, 6/6 rounds faster, GPU p5
+    -66.84% and CPU p5 -38.66% (`results/bench-0018-gen2.log`).
+
+Validation plan:
+
+  1. Vulkan CTS copy/blit/synchronization groups for mutable/image copies
+     (dEQP-VK.api.copy_and_blit.*): done in the 953-case subset.
+  2. Not attempted: blanket gen3 non-mutable UBWC widening was reverted to the old conservative gate. Gen3 validation would be required only if that widening is reintroduced.
+  3. Targeted vkd3d/game smoke only when explicitly requested.
+  4. End-to-end FPS/power/latency validation remains separate; the synthetic
+     copy benchmark is not an FPS claim.
+
+Rollback:
+
+    git apply -R patches/0018-turnip-copy-image-ubwc-compat-staging.patch
+
+Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
+--- a/src/freedreno/common/freedreno_ubwc.h
++++ b/src/freedreno/common/freedreno_ubwc.h
+@@ -179,5 +179,23 @@ fd6_ubwc_compat_mode(const struct fd_dev_info *info, enum pipe_format format)
+    }
+ }
+ 
++/* Whether two formats share the UBWC storage of this device, so that one can
++ * be read as the other without decompressing first.  A generation with
++ * format-independent UBWC metadata (ubwc_all_formats_compatible) allows any
++ * pair; the older ones compress per compatibility type, which only holds for
++ * a type both formats are known to have.
++ */
++static inline bool
++fd6_ubwc_formats_compatible(const struct fd_dev_info *info,
++                            enum pipe_format a, enum pipe_format b)
++{
++   if (info->props.ubwc_all_formats_compatible)
++      return true;
++
++   enum fd6_ubwc_compat_type type = fd6_ubwc_compat_mode(info, a);
++   return type != FD6_UBWC_UNKNOWN_COMPAT &&
++          type == fd6_ubwc_compat_mode(info, b);
++}
++
+ 
+ #endif
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -16,6 +16,7 @@
+ 
+ #include "common/freedreno_gpu_event.h"
+ #include "common/freedreno_lrz.h"
++#include "common/freedreno_ubwc.h"
+ #include "ir3/ir3_nir.h"
+ #include "tu_buffer.h"
+ #include "tu_cmd_buffer.h"
+@@ -3445,12 +3446,13 @@ is_swapped_format(enum pipe_format format, bool is_mutable)
+  * versa). This should mirror the logic in fdl6_layout.
+  */
+ static bool
+-image_is_r8g8(struct tu_image *image)
++image_is_r8g8(const struct tu_image *image)
+ {
+    return image->layout[0].cpp == 2 &&
+       vk_format_get_nr_components(image->vk.format) == 2;
+ }
+ 
++
+ template <chip CHIP>
+ static void
+ tu_copy_image_to_image(struct tu_cmd_buffer *cmd,
+@@ -3525,35 +3527,40 @@ tu_copy_image_to_image(struct tu_cmd_buffer *cmd,
+        */
+       src_format = PIPE_FORMAT_S8_UINT;
+    } else if (!src_image->layout[0].tile_mode) {
+-      /* If an image is linear, we can always safely reinterpret it with the
+-       * other image's format and then do a regular blit.
+-       */
+       src_format = dst_format;
+    } else if (!dst_image->layout[0].tile_mode) {
+       dst_format = src_format;
+-   } else if (image_is_r8g8(src_image) != image_is_r8g8(dst_image)) {
+-      /* We can't currently copy r8g8 images to/from other cpp=2 images,
+-       * due to the different tile layout.
+-       */
++   } else if ((image_is_r8g8(src_image) && !src_image->layout[0].is_mutable) !=
++              (image_is_r8g8(dst_image) && !dst_image->layout[0].is_mutable)) {
+       use_staging_blit = true;
+-   } else if (is_swapped_format<CHIP>(src_format,
+-                                      src_image->layout[0].is_mutable) ||
+-              is_swapped_format<CHIP>(dst_format,
+-                                      dst_image->layout[0].is_mutable)) {
+-      /* If either format has a non-identity swap, then we can't copy
+-       * to/from it.
+-       */
++   } else if (is_swapped_format<CHIP>(src_format, src_image->layout[0].is_mutable) ||
++              is_swapped_format<CHIP>(dst_format, dst_image->layout[0].is_mutable)) {
+       use_staging_blit = true;
+-   } else if (!src_image->layout[0].ubwc || src_image->layout[0].is_mutable) {
+-      src_format = dst_format;
+-   } else if (!dst_image->layout[0].ubwc || dst_image->layout[0].is_mutable) {
+-      dst_format = src_format;
+    } else {
+-      /* Both formats use UBWC and so neither can be reinterpreted.
+-       * TODO: We could do an in-place decompression of the dst instead.
+-       */
+-      perf_debug(cmd->device, "TODO: Do in-place UBWC decompression for UBWC->UBWC blits");
+-      use_staging_blit = true;
++      const struct fd_dev_info *dev_info = cmd->device->physical_device->info;
++
++      if (!src_image->layout[0].ubwc || src_image->layout[0].is_mutable ||
++          (!dev_info->props.ubwc_all_formats_compatible &&
++           fd6_ubwc_formats_compatible(dev_info, src_format, dst_format))) {
++         src_format = dst_format;
++      } else if (!dst_image->layout[0].ubwc || dst_image->layout[0].is_mutable ||
++                 (!dev_info->props.ubwc_all_formats_compatible &&
++                  fd6_ubwc_formats_compatible(dev_info, dst_format, src_format))) {
++         dst_format = src_format;
++      } else {
++         use_staging_blit = true;
++         perf_debug(cmd->device,
++                    "copy_image_to_image: staging between UBWC formats "
++                    "%s -> %s (src ubwc=%u tile=%u, dst ubwc=%u tile=%u, "
++                    "%ux%ux%u, %u layers)",
++                    util_format_short_name(src_format),
++                    util_format_short_name(dst_format),
++                    src_image->layout[0].ubwc, src_image->layout[0].tile_mode,
++                    dst_image->layout[0].ubwc, dst_image->layout[0].tile_mode,
++                    info->extent.width, info->extent.height, info->extent.depth,
++                    vk_image_subresource_layer_count(&src_image->vk,
++                                                     &info->srcSubresource));
++      }
+    }
+ 
+    struct fdl6_view dst, src;

@@ -1,0 +1,65 @@
+Targeted Vulkan CTS for 0035 applied on top of 0049 (sparse)
+=============================================================
+
+Command:
+  ICD=/var/home/armada/opencode/turnip-patches/out/sparse-0035-on-0049/freedreno_icd.hostout.json \
+  LABEL=sparse-0035-on-0049 \
+  CASEFILE=/var/home/armada/opencode/cts/caselists/selected-a740.txt \
+  scripts/run-cts.sh
+
+deqp-vk case file: /var/home/armada/opencode/cts/caselists/selected-a740.txt
+Case file sha256: de3c38dc23cb4e6b170da3f69c3e0ff01c320df37884edd6ed79219ce0bc45f6
+Candidate ICD: out/sparse-0035-on-0049/freedreno_icd.hostout.json
+Candidate .so sha256: cc9e9202ae04dcbbb679f695b25ce7bbab3f9d6ee03366f8988e658bcdc73845
+Applied: patches/0049-turnip-sparse-layout-gate.patch (sha256 1b57e5679badf79e5fddf7b9810c9b126ec7f600b725117f3533079ddf3c8167)
+         patches/0035-turnip-sparse-residency-format-query.patch
+Base commit: dc235840b19deb87d6a718fe8625c11d6dec86b6
+Raw result: results/raw/cts-sparse-0035-on-0049-20261201T064558Z/sparse-0035-on-0049.qpa
+
+Test run totals:
+  Passed:        572/953 (60.0%)
+  Failed:        0/953 (0.0%)
+  Not supported: 381/953 (40.0%)
+  Warnings:      0/953 (0.0%)
+  Waived:        0/953 (0.0%)
+
+Against 0049 alone (553 Pass / 0 Fail / 400 NotSupported) the delta is +19
+Pass and -19 NotSupported, no regressions. Every gained case is
+dEQP-VK.api.copy_and_blit.sparse.image_to_image.*:
+
+  + dEQP-VK.api.copy_and_blit.sparse.image_to_image.array.array_to_array_layers NotSupported -> Pass
+  + dEQP-VK.api.copy_and_blit.sparse.image_to_image.array.array_to_array_whole_mipmap_d16_unorm NotSupported -> Pass
+  + dEQP-VK.api.copy_and_blit.sparse.image_to_image.array.array_to_array_whole_mipmap_d24_unorm_s8_uint NotSupported -> Pass
+  + dEQP-VK.api.copy_and_blit.sparse.image_to_image.array.array_to_array_whole_mipmap_d32_sfloat NotSupported -> Pass
+  + dEQP-VK.api.copy_and_blit.sparse.image_to_image.array.array_to_array_whole_mipmap_r8g8b8a8_uint NotSupported -> Pass
+  + dEQP-VK.api.copy_and_blit.sparse.image_to_image.array.array_to_array_whole_mipmap_s8_uint NotSupported -> Pass
+  + dEQP-VK.api.copy_and_blit.sparse.image_to_image.simple_tests.depth NotSupported -> Pass
+  + dEQP-VK.api.copy_and_blit.sparse.image_to_image.simple_tests.partial_image NotSupported -> Pass
+  + dEQP-VK.api.copy_and_blit.sparse.image_to_image.simple_tests.partial_image_npot_diff_format_clear NotSupported -> Pass
+  + dEQP-VK.api.copy_and_blit.sparse.image_to_image.simple_tests.partial_image_npot_diff_format_noclear NotSupported -> Pass
+  + dEQP-VK.api.copy_and_blit.sparse.image_to_image.simple_tests.partial_image_npot_same_format_clear NotSupported -> Pass
+  + dEQP-VK.api.copy_and_blit.sparse.image_to_image.simple_tests.partial_image_npot_same_format_noclear NotSupported -> Pass
+  + dEQP-VK.api.copy_and_blit.sparse.image_to_image.simple_tests.partial_image_pot_diff_format_clear NotSupported -> Pass
+  + dEQP-VK.api.copy_and_blit.sparse.image_to_image.simple_tests.partial_image_pot_diff_format_noclear NotSupported -> Pass
+  + dEQP-VK.api.copy_and_blit.sparse.image_to_image.simple_tests.partial_image_pot_same_format_clear NotSupported -> Pass
+  + dEQP-VK.api.copy_and_blit.sparse.image_to_image.simple_tests.partial_image_pot_same_format_noclear NotSupported -> Pass
+  + dEQP-VK.api.copy_and_blit.sparse.image_to_image.simple_tests.stencil NotSupported -> Pass
+  + dEQP-VK.api.copy_and_blit.sparse.image_to_image.simple_tests.whole_image NotSupported -> Pass
+  + dEQP-VK.api.copy_and_blit.sparse.image_to_image.simple_tests.whole_image_diff_format NotSupported -> Pass
+
+Regressions: 0
+
+Probe: tests/a740-sparse-layout-gate-probe.c with this ICD gives PROBE-PASS,
+0 mismatches: the sparse format query now says SUCCESS for the optimal-tiling
+cases (it said FMT_NOT_SUPPORTED before 0035) while vkCreateImage still refuses
+the six below-threshold cases, whose layout would be linear, with
+VK_ERROR_FEATURE_NOT_PRESENT. The functional 128x128 bind/fill/readback stays
+EXACT (0/16384 texels wrong).
+Raw probe log: results/probe-0035-on-0049-sparse-layout-gate.log
+
+The gained cases use 64x64 and 65x63 images (checked with TU_DEBUG=layout for
+simple_tests.depth and simple_tests.partial_image_npot_same_format_noclear),
+i.e. they stay above the linear fallback threshold, so they are unaffected by
+the 0049 refusal.
+
+No FPS claim.

@@ -1,0 +1,133 @@
+================================================================================
+What the 136 "CCU_RESOLVE" of a GMEM frame actually are: stores and GMEM clears,
+zero resolves.  2026-12-03, A740, a740-rp-bench shape 0 (five-pass deferred
+chain, 1600x900), TU_AUTOTUNE_ALGO=prefer_gmem, driver = 0061 line + the 0031
+pricing probe (out/wfi-rest-probe).
+================================================================================
+
+Audit 12.15 counted 233 `CP_EVENT_WRITE7` in a steady-state GMEM frame, 136 of them
+`CCU_RESOLVE` and 35 `CCU_END_RESOLVE_GROUP`, and left the line "that resolve fence is the
+largest wait category in the tiled path and the next thing to attribute".  0061 removed the
+tile-end waits (audit 12.26) and 12.27 priced the survivors and closed the wait category, so
+the remaining question is the work itself: is there resolve traffic in the frame that could be
+*eliminated* rather than waited on?  This census answers that before any candidate is written.
+
+Method: RD dump of the steady-state submit (`FD_RD_DUMP=enable`, `RP_CYCLES=2`, last submit =
+`submit00006`), decoded with the tree's own cffdump, then every pure `event CCU_RESOLVE` line
+matched to the `write RB_RESOLVE_OPERATION` in front of it.  That field says what the resolve
+engine is asked to do (`TYPE`), and whether the operand is the depth surface (`DEPTH`).
+
+--------------------------------------------------------------------------------
+0. One decode pitfall, because it changes the answer by 2x
+--------------------------------------------------------------------------------
+
+cffdump prints both the in-stream writes and the end-of-stream register state, and the state
+lines decode with the same text.  A plain grep for `RB_RESOLVE_OPERATION: {` over this decode
+finds 273 hits, i.e. every operation twice, and a census built on it would report a mix that
+does not exist.  Counting only in-stream `write RB_RESOLVE_OPERATION` sites gives 136, which is
+also the number of pure `event CCU_RESOLVE` lines (139 matches include 3 state lines), so the
+pairing is 1:1 and every event is attributed.
+
+--------------------------------------------------------------------------------
+1. Structure of the decoded stream (where the split matters)
+--------------------------------------------------------------------------------
+
+The decoded stream contains 141 `CP_DRAW_INDX_OFFSET`, 64 `CP_SET_MARKER`, 16
+`CP_SET_MARKER(MODE = RM6_BIN_RENDER_END)` - and after the last one a tail with 2
+`RM6_DIRECT_RENDER` markers and 5 draws, `RB_BUFFER_CNTL: Z_SYSMEM | RT0_SYSMEM | ...`,
+`RB_CLEAR_TARGET: { CLEAR_MODE = CLEAR_MODE_SYSMEM }` and its own CCU clean/invalidate pair: a
+non-binned sysmem render, which is not the binned part this census is about.  So "the binned
+part" and "the whole stream" are two different counts and every packet total has to say which one
+it means:
+
+                                          binned part   sysmem tail   stream total
+  CP_DRAW_INDX_OFFSET                        136              5             141
+  CP_SET_MARKER                               62              2              64
+    of them MODE = RM6_BIN_RENDER_END         16              0              16
+    of them MODE = RM6_DIRECT_RENDER           0              2               2
+  CP_WAIT_FOR_IDLE                             5              6              11
+  CP_SET_DRAW_STATE                          157             13             170
+  CP_EVENT_WRITE7                            205             28             233
+  CP_INDIRECT_BUFFER                          33              2              35
+  CCU_RESOLVE (pure event lines)             133              3             136
+  CCU_END_RESOLVE_GROUP                       33              2              35
+  CCU_RESOLVE_CLEAN                            2              1               3
+  CCU_CLEAN_COLOR / CCU_CLEAN_DEPTH          1 / 1           5 / 3           6 / 4
+  CCU_INVALIDATE_COLOR / _DEPTH              2 / 2           2 / 2           4 / 4
+
+Two things this census does NOT settle, stated so the next reader does not over-read it:
+what the tail section is (which pass of the five-pass chain it carries, and why it is not
+binned), and whether the RD dump unit is one submit or one job - the file name says
+`submit00006`, and the decode holds a single binned pass replayed over 16 tiles plus this
+sysmem section, which is fewer draws than the cycle's five passes record, so the unit needs
+checking against `FD_RD_DUMP`'s own semantics before the counts here are re-labelled as
+per-pass.  The classification and the zero-resolve finding are unaffected: no
+`BLIT_EVENT_RESOLVE` appears anywhere in the decoded stream, tiled part and tail alike.
+
+Two corrections that fall out of this, both recorded rather than silently applied:
+
+* The totals quoted as "the frame" in 12.15 and 12.27 (141 draws, 233 `CP_EVENT_WRITE7`, 11
+  `CP_WAIT_FOR_IDLE`, 35 IB2) are counts over the decoded stream, and 6 of the 11 waits sit in
+  the `RM6_DIRECT_RENDER` tail rather than in the binned part, which holds 5.  Nothing measured
+  changes: 12.27's A/B counted both arms on the same decoded-stream basis and its probe is
+  guarded at source sites, not at packet counts.
+* The "17 `RM6_BIN_RENDER_END`" in the 0031 record is a raw grep count.  The real marker count is
+  16; the extra match is the state line `mode: RM6_BIN_RENDER_END:CP_SET_THREAD_BR` at decode line
+  15993.
+
+--------------------------------------------------------------------------------
+2. Classification of all 136 operations
+--------------------------------------------------------------------------------
+
+  RB_RESOLVE_OPERATION TYPE     operand   tiled   tail   what it is
+  BLIT_EVENT_CLEAR              COLOR       52      2    fill a GMEM tile with the clear colour
+  BLIT_EVENT_STORE_AND_CLEAR    COLOR       48      -    write the tile to memory, then clear it
+  BLIT_EVENT_CLEAR              DEPTH       15      -    GMEM/LRZ clear of the depth tile
+  BLIT_EVENT_STORE_AND_CLEAR    DEPTH       14      -    write the depth tile to memory, clear
+  BLIT_EVENT_LOAD               DEPTH        2      1    bring a depth surface into GMEM
+  BLIT_EVENT_STORE              DEPTH        2      -    whole-surface depth store
+                                                       BLIT_EVENT_RESOLVE    0      0
+
+The engine is named "resolve" and this frame contains **no resolve at all**: 62 per-tile stores,
+67 GMEM clears, 2 loads, 2 whole-surface stores.  That is not an artefact of picking a friendly
+vehicle - on a7xx the tiled path's store *is* a resolve-engine operation per tile, so any tiled
+frame has this instruction mix; a real resolve needs multisampled samples and this vehicle has
+none.
+
+--------------------------------------------------------------------------------
+3. Consequence: there is nothing here to eliminate
+--------------------------------------------------------------------------------
+
+* The 62 stores are required by the application's store ops.  `tu_pass.cc:954` sets
+  `att->store = (store_op == VK_ATTACHMENT_STORE_OP_STORE)` and the store setup keys off
+  `att->store`/`att->store_stencil` (`tu_pass.cc:704`, `tu_clear_blit.cc:6470`), so an
+  attachment marked `DONT_CARE` gets no per-tile store and no resolve setup at all.  Dropping
+  one of these 62 would mean dropping work the client asked for - a client decision, not a
+  driver optimization.
+* The 67 clears are already the cheapest form: `RB_CLEAR_TARGET` is written 4 times inside the
+  tiled frame and every write is `CLEAR_MODE = CLEAR_MODE_GMEM` (decode lines 486, 764, 8413,
+  15951); the only `CLEAR_MODE_SYSMEM` writes in the submit are the 2 in the tail (84049,
+  87531).  That is the GMEM/LRZ fast clear, not a memory write.
+* The 2 depth loads bring in a surface GMEM does not have.
+
+So the lever audit 12.27 pointed at ("do less work per frame: resolves, stores") is empty for
+the non-MSAA tiled path: the per-frame work is the client's own stores, and the driver already
+emits the fast form of the clears.  Two categories stay open and neither is "resolve traffic":
+(a) MSAA, where a real `BLIT_EVENT_RESOLVE` does appear - there the measured driver-side lever
+    is 0048, which stops repeating the store *setup* per layer and re-priced clock-clean at
+    -42.08% on the 4-layer MSAA slow-store bench (`results/bench-0048-reprice.log`);
+(b) the per-tile store *setup* itself (the `CP_SET_DRAW_STATE` traffic around the stores: 157 of
+    them inside the tiled frame - 120 `GROUP_ID 10`, 20 `GROUP_ID 0`, 17 `GROUP_ID 15`), which is
+    a per-draw cost rather than a resolve cost and has not been attributed yet.
+
+Reproduce:
+
+  icd=out/wfi-rest-probe/freedreno_icd.hostout.json   # 0061 line + 0031 probe
+  FD_RD_DUMP=enable FD_RD_DUMP_PATH=/tmp/opencode/cs-census-wfirest/kept \
+    TU_AUTOTUNE_ALGO=prefer_gmem RP_SHAPE=0 RP_CYCLES=2 a740-rp-bench
+  # decode the last submit with the tree's cffdump, then split the decode at the last
+  # RM6_BIN_RENDER_END and pair `write RB_RESOLVE_OPERATION` with `event CCU_RESOLVE`
+  podman run -e RNN_PATH=/reg \
+    -v <abs dump dir>:/rd:z -v <mesa tree>/src/freedreno/registers:/reg:z \
+    -v <build dir>:/build:z localhost/mesa-build-fedora44-wsi-glslang-vulkan \
+    /build/src/freedreno/decode/cffdump /rd/<file>.rd

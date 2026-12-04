@@ -1,0 +1,29 @@
+0050 probe comparison: refactor vs the same tree without it, 2026-12-01
+====================================================================
+
+Reference tree: out/sparse-0035-on-0049  .so sha256 cc9e9202ae04dcbbb679f695b25ce7bbab3f9d6ee03366f8988e658bcdc73845
+Candidate tree: out/format-decision-refactor .so sha256 4010b167bf6276c92cc1e6e85ed57d29343c33e7c85c4484e5183426dfcf6c59
+(candidate = reference + patches/0050-turnip-format-decision-naming.patch)
+
+Probes built in podman (localhost/mesa-build-fedora44-wsi-glslang-vulkan:latest,
+gcc -O2 -Wall ... -lvulkan). For each probe both drivers are run and their whole
+stdout+stderr compared byte for byte.
+
+probe                              ref_exit  cand_exit output
+a740-copy-mutable-probe            0         0         byte-identical
+a740-image-copy-regions-probe      0         0         byte-identical
+a740-blit-regions-probe            0         0         byte-identical
+a740-lrz-clear-probe               0         0         byte-identical
+a740-query-reset-probe             0         0         byte-identical
+a740-sparse-layout-gate-probe      0         0         byte-identical
+
+Verdict lines of the two probes which carry expectations:
+  refactor: readback: EXACT (0/16384 texels wrong, first 0)
+  refactor: PROBE-PASS: 0 expectation mismatch(es)
+  reference: readback: EXACT (0/16384 texels wrong, first 0)
+  reference: PROBE-PASS: 0 expectation mismatch(es)
+
+a740-copy-mutable-probe is the one that exercises the mutable/UBWC decision
+table (it is the probe 0016-0018 were gated with); it reports the same results
+for both drivers, so tu6_tiled_layout_is_format_independent() selects the same
+branch as the property it replaces.

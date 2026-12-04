@@ -1,0 +1,61 @@
+0032: diagnostic switch to force boolean device props off.
+Adds no_<prop> to TU_FORCE_PROPS so the generic-clear path can be disabled at runtime.
+Used only for the 0026 non-generic GMEM clear A/B; no production behavior change.
+
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index 6b8f3340ed0..73e14c6583e 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -1774,15 +1774,24 @@ tu_force_props(struct fd_dev_info *info)
+
+    for (char *item = strtok(buf, ","); item; item = strtok(NULL, ",")) {
+       bool found = false;
++      const char *arg = item;
++      bool value = true;
++
++      /* Diagnostic extension: "no_<flag>" clears a boolean prop, allowing
++       * A/B of paths that are normally unconditionally enabled on gen2. */
++      if (!strncmp(item, "no_", 3)) {
++         value = false;
++         item += 3;
++      }
+
+       /* Quirks are bitfields in info->quirks, their address cannot be
+        * taken, so they live outside the props table. In Mesa 26 the same
+        * flags lived in props: cs_lock_unlock_quirk and
+        * r8g8_faulty_fast_clear_quirk; in Mesa 27 these are QCTDD quirks. */
+-      if (!strcmp(item, "QCTDD08407086_cs_lock_unlock")) {
++      if (!strcmp(arg, "QCTDD08407086_cs_lock_unlock")) {
+          info->quirks.QCTDD08407086_cs_lock_unlock = true;
+          found = true;
+-      } else if (!strcmp(item, "QCTDD12766770_r8g8_fc_alignment")) {
++      } else if (!strcmp(arg, "QCTDD12766770_r8g8_fc_alignment")) {
+          info->quirks.QCTDD12766770_r8g8_fc_alignment = true;
+          found = true;
+       } else {
+@@ -1790,7 +1799,7 @@ tu_force_props(struct fd_dev_info *info)
+             if (strcmp(item, flags[i].name))
+                continue;
+
+-            *flags[i].val = true;
++            *flags[i].val = value;
+
+             /* VPC in GMEM without buffer sizes is useless: the cache is not
+              * allocated, while accesses go by a zero size. We substitute the
+@@ -1806,14 +1815,14 @@ tu_force_props(struct fd_dev_info *info)
+                          info->props.gmem_vpc_attr_buf_size);
+             }
+
+-            mesa_logi("TU_FORCE_PROPS: %s", flags[i].name);
++            mesa_logi("TU_FORCE_PROPS: %s=%s", arg, value ? "true" : "false");
+             found = true;
+             break;
+          }
+       }
+
+       if (!found)
+-         mesa_logw("TU_FORCE_PROPS: unknown flag '%s'", item);
++         mesa_logw("TU_FORCE_PROPS: unknown flag '%s'", arg);
+    }
+
+    free(buf);

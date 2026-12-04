@@ -1,0 +1,19 @@
+build/
+out/
+*.o
+*.so
+rp6-vkd3d-sparse-test
+
+# Full game-run logs: thousands of lines of wine/FEX noise.  Git gets the
+# filtered version - results/game-<mode>.log (scripts/curate-game-log.sh).
+results/raw/
+results/*/raw-*.log
+# A/B-curated logs are kept locally with the CSVs, not committed.
+results/game-icd-*.log
+results/game-patched-*.log
+
+# Full decoded RD streams are regenerated from results/raw; only the extracted
+# counts in results/rd-*.log are curated and committed.
+results/rd/*.txt
+
+__pycache__/

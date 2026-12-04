@@ -1,0 +1,52 @@
+#!/bin/bash
+# Build the probes in the container (there is no compiler on the device).
+set -euxo pipefail
+
+dnf -y install gcc vulkan-headers vulkan-loader-devel
+
+cd /work
+gcc -O2 -Wall -o /out/rp6-vkd3d-sparse-test rp6-vkd3d-sparse-test.c -lvulkan
+gcc -O2 -Wall -o /out/a740-copy-mutable-probe a740-copy-mutable-probe.c -lvulkan
+gcc -O2 -Wall -o /out/a740-staged-copy-batch a740-staged-copy-batch.c -lvulkan
+gcc -O2 -Wall -o /out/a740-copy-buffer-regions-probe a740-copy-buffer-regions-probe.c -lvulkan
+gcc -O2 -Wall -o /out/a740-buffer-image-regions-probe a740-buffer-image-regions-probe.c -lvulkan
+gcc -O2 -Wall -o /out/a740-query-reset-probe a740-query-reset-probe.c -lvulkan
+gcc -O2 -Wall -o /out/a740-lrz-clear-probe a740-lrz-clear-probe.c -lvulkan
+gcc -O2 -Wall -o /out/a740-image-copy-regions-probe a740-image-copy-regions-probe.c -lvulkan
+gcc -O2 -Wall -o /out/a740-blit-regions-probe a740-blit-regions-probe.c -lvulkan
+gcc -O2 -Wall -o /out/a740-gmem-store-layers-probe a740-gmem-store-layers-probe.c -lvulkan
+gcc -O2 -Wall -o /out/a740-msaa-store-layers-probe a740-msaa-store-layers-probe.c -lvulkan
+gcc -O2 -Wall -o /out/a740-msaa-store-bench a740-msaa-store-bench.c -lvulkan
+gcc -O2 -Wall -o /out/a740-cp-store-bench a740-cp-store-bench.c -lvulkan
+gcc -O2 -Wall -o /out/a740-image-clear-ranges-probe a740-image-clear-ranges-probe.c -lvulkan
+gcc -O2 -Wall -o /out/a740-depth-clear-mips-probe a740-depth-clear-mips-probe.c -lvulkan
+gcc -O2 -Wall -o /out/a740-sparse-layout-gate-probe a740-sparse-layout-gate-probe.c -lvulkan
+gcc -O2 -Wall -o /out/a740-lrz-tile-probe a740-lrz-tile-probe.c -lvulkan
+gcc -O2 -Wall -o /out/a740-rp-bench a740-rp-bench.c -lvulkan
+# The per-command-buffer boundary bench (backlog "Per-frame work census" open item 2): N small
+# command buffers per cycle, one render pass each, so the slope in N is the CB boundary cost and
+# not the payload.  No shaders.
+gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-many-cb-bench a740-many-cb-bench.c -lvulkan
+# The store->load chain gate for the per-tile resolve wait (backlog 0055). Its shaders come
+# from the -spv.h files next to it (scripts/gen-tile-resolve-spv.sh regenerates them), and
+# two things about it are load-bearing: the readback needs an invalidate on this device, and
+# the shaders need `precision highp int;` - see results/rp-tile-end-wait-arms.log section 2.
+gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-tile-resolve-probe a740-tile-resolve-probe.c -lvulkan
+# Whether anything can run inside an executing batch (backlog 0055's legality question, audit
+# 12.19/12.20).  Needs no shaders: the long batch is generic clears, so what it measures is the
+# scheduler, not a render pass.
+gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-preempt-probe a740-preempt-probe.c -lvulkan
+# The NV12 pricing bench for the 0009 revisit gate (patches/dropped/README.md).  Its shaders
+# come from the a740-nv12-*-spv.h files (scripts/gen-nv12-spv.sh regenerates them).
+gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-nv12-bench a740-nv12-bench.c -lvulkan
+ls -l /out/rp6-vkd3d-sparse-test /out/a740-copy-mutable-probe \
+      /out/a740-staged-copy-batch /out/a740-copy-buffer-regions-probe \
+      /out/a740-buffer-image-regions-probe /out/a740-query-reset-probe \
+      /out/a740-lrz-clear-probe /out/a740-image-copy-regions-probe \
+      /out/a740-blit-regions-probe /out/a740-gmem-store-layers-probe \
+      /out/a740-msaa-store-layers-probe /out/a740-msaa-store-bench \
+      /out/a740-cp-store-bench \
+      /out/a740-image-clear-ranges-probe \
+      /out/a740-depth-clear-mips-probe /out/a740-sparse-layout-gate-probe \
+      /out/a740-lrz-tile-probe /out/a740-rp-bench /out/a740-tile-resolve-probe \
+      /out/a740-many-cb-bench /out/a740-preempt-probe /out/a740-nv12-bench

@@ -1,0 +1,70 @@
+RD packet counts for 0062 (was 0043), slow GMEM store CCU clean hoist
+===================================================================
+
+Re-priced 2026-12-04 on the p62 base. The earlier counts for this patch
+(results/rd-0043-counts.log) were taken on the old a740-opt base dc235840b19 with
+the old cffdump; these are the numbers on Mesa 27.0.0-devel adb5358d556 with the
+33-file stack, which is what the patch would ship on.
+
+Method
+------
+FD_RD_DUMP=enable FD_RD_DUMP_PATH=<dir> writes one .rd per submit; each is decoded
+with the freedreno cffdump tool. Counts are actual packets in the render-pass
+submit; cffdump's register-state annotations are excluded, so "event
+CCU_CLEAN_COLOR" counts the decoded event lines only. Command-stream evidence, not
+a performance number - the performance side is results/bench-0062-cp-store.log.
+
+  baseline  libvulkan_freedreno.so sha256 6041d017ab962292665fe04e0c2b2869346b54b4fd32a29cb1a1b6ca61a4151a
+            (the p62 release library)
+  candidate libvulkan_freedreno.so sha256 4bbd4fb62879617efd27a97584ce45686d34dad43797c3eaa6ddb9b1f981660f
+            (the p62 line + 0062, tree fd1f7d9b1b676f2a4fccdf1d5a93f934f4bd4aef)
+  decoder   cffdump sha256 077816bda90b3d288337d88467c4cc22ac9fbbf5ee1b2a4048ae38bb6ba9084e
+
+The decoder is not built by scripts/build-turnip-mesa27.sh - the ship configuration
+has no tools. It came from a second meson configuration of the same source with
+`-Dtools=freedreno` after `dnf install lua-devel libarchive-devel` in the build
+image, and it needs the register database from the source tree:
+
+  RNN_PATH=<src>/src/freedreno/registers:<src>/src/freedreno/registers/adreno \
+      cffdump <file>.rd
+
+(RNN_PATH is the reason a bare cffdump run dies with "couldn't find database
+file"; rp-cs-census.sh does the same thing inside the container.)
+
+Render-pass submit
+------------------
+
+probe tests/a740-gmem-store-layers-probe.c, TU_DEBUG=gmem, 13x11 unaligned area,
+four layers cleared to distinct colours; submit 00002 is the render pass.
+
+  counter                     base    cand
+  opcode: CP_BLIT                4       4
+  event CCU_CLEAN_COLOR          6       3
+  opcode: CP_EVENT_WRITE        38      35
+  opcode: CP_WAIT_REG_MEM        0       0
+  decoded lines               1908    1896
+
+bench tests/a740-cp-store-bench.c, TU_DEBUG=gmem, CP_STORE_LAYERS=16, area 517x293
+in a 520x296 image; submit 00048, the last of the 25 identical submits.
+
+  counter                     base    cand
+  opcode: CP_BLIT               16      16
+  event CCU_CLEAN_COLOR         18       3
+  opcode: CP_EVENT_WRITE        99      84
+  opcode: CP_WAIT_REG_MEM        0       0
+  decoded lines               4028    3968
+
+So the layer loop keeps its 16 CP_BLIT and loses exactly its per-blit cleans. In
+the base decode, 16 of the 18 cleans sit between `RM6_BIN_RENDER_START` and
+`RM6_BIN_RENDER_END`, one after each `CP_BLIT`; the candidate has a single clean
+there, at the end of the layer loop just before `RM6_BIN_RENDER_END` (dump lines
+3917 and 3921). The two cleans outside the render - one before
+`RM6_BIN_RENDER_START`, one after the pass - are untouched on both arms, which is
+why the totals read 18 -> 3 and not 16 -> 1.
+
+What the patch cannot show on this path
+---------------------------------------
+Without TU_DEBUG=gmem the same bench submits contain no CP_BLIT at all (measured:
+0 in every submit of the 16-layer shape on both arms) - the autotuner puts that
+pass in SYSMEM, where there is no GMEM store. A price taken without TU_DEBUG=gmem
+is a price of nothing, which is why the first attempt at this A/B came out flat.

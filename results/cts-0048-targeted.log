@@ -1,0 +1,26 @@
+Targeted Vulkan CTS for 0048 MSAA slow GMEM store setup hoist
+=============================================================
+
+Command:
+  ICD=out/msaa-store-setup/freedreno_icd.hostout.json \
+  LABEL=0048 \
+  CASEFILE=/var/home/armada/opencode/cts/caselists/selected-a740.txt \
+  scripts/run-cts.sh
+
+deqp-vk case file: /var/home/armada/opencode/cts/caselists/selected-a740.txt
+Case file sha256: de3c38dc23cb4e6b170da3f69c3e0ff01c320df37884edd6ed79219ce0bc45f6
+Candidate ICD: out/msaa-store-setup/freedreno_icd.hostout.json
+Candidate .so sha256: 7b6402ef7932e88d004dd7e6bd9ec4f2a8b022397c9f892407875fe795ce10da
+Patch sha256: 2a0baa24855fedac3209224ff5e46c14cf8c86227cea5fa443d35f2a1e5e3f13
+Base commit: dc235840b19deb87d6a718fe8625c11d6dec86b6
+Raw result: results/raw/cts-0048-20261130T135011Z/0048.qpa
+
+Test run totals:
+  Passed:        553/953 (58.0%)
+  Failed:        0/953 (0.0%)
+  Not supported: 400/953 (42.0%)
+  Warnings:      0/953 (0.0%)
+  Waived:        0/953 (0.0%)
+
+This is identical to the curated baseline result. NotSupported cases are
+capability-gated; there are no driver failures. No FPS claim is made.

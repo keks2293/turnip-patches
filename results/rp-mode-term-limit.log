@@ -1,0 +1,116 @@
+The render-mode estimator cannot be repaired by charging GMEM per draw
+====================================================================================================
+
+Question.  0053 added `gmem_bandwidth += (vsc_tile_count - 1) * drawcall_count * k` and it
+fixes 39 of the 47 constrained cells of the crossover map, but the eight small-framebuffer
+shape-2 cells stay wrong (+34% to +117%) because `vsc_tile_count - 1` is 0 there.  The
+obvious next idea is to charge the binning pass as well: in GMEM the draw list is executed
+1 + tiles times (binning once, then one render pass per tile) and once in SYSMEM, so a term
+proportional to `tiles * draws` would price all of it and would be nonzero even at one tile.
+
+This log is that idea, measured to death.  Inputs are the crossover map
+(results/rp-mode-map.log, clock-clean medians per cell) and the driver's own per-cell
+tile counts (results/raw/rp-bench/tile-counts), through scripts/rp-mode-map-fit.py.
+
+1. The family, and where it breaks
+----------------------------------------------------------------------------------------------------
+Constraint per cell, from the shipped model's own printed terms: add `charge` to the GMEM
+side and require charge > gap where the map measured SYSMEM faster, charge < gap where it
+measured GMEM faster.
+
+  family        coefficient              k_min       k_max    room     pinned by
+  replay        (tiles - 1) * draws      1.152e+06   3.686e+6  3.20x   s2-1280x720-d4-ts / s3-2560x1440-d4-ts
+  tiles         (tiles - 1)              4.608e+06   1.475e+7  3.20x   s2-1280x720-d16 / s3-2560x1440-d4-ts
+  prop-D        D * (tiles - 1)             0.4167      0.125  none
+  fixed         1                        3.686e+07   3.998e+6  none
+  exec          tiles * draws            9.216e+05   4.997e+5  none    s2-2560x1440-d4-ts / s3-320x256-d8
+  fixed+replay  both                              best worst-cell margin +9% (see 12.13)
+  replay+exec   both                                              no feasible point in the scanned range
+
+`exec` reaches every cell - that is the point of it - and is infeasible: the large shape-2
+cell needs k > 9.22e+05 ns-equivalent per draw-execution, the small colour-only cell
+s3-320x256-d8 needs k < 5.00e+05.  The window is 0.54x, not 3.20x.
+
+The single free choice left is how much of a rendered draw a binning draw costs:
+
+  charge = k * (tiles + alpha) * draws        alpha = -1 is `replay`, alpha = 0 is `exec`
+
+  alpha    k_min       k_max     room   cells right at k = sqrt(k_min*k_max)
+   -1.00   1.152e+06   3.686e+6  3.20x  39/47
+   -0.95   1.638e+07   3.650e+6  none   s2-640x512-d4-ts needs k > 1.64e+07, s3-2560x1440-d4-ts needs k < 3.65e+06
+   -0.50   1.638e+06   9.994e+5  none   s2-640x512-d4-ts needs k > 1.64e+06, s3-320x256-d8 needs k < 9.99e+05
+    0.00   9.216e+05   4.997e+5  none   s2-2560x1440-d4-ts needs k > 9.22e+05, s3-320x256-d8 needs k < 5.00e+05
+    1.00   8.378e+05   2.499e+5  none   s2-2560x1440-d4-ts needs k > 8.38e+05, s3-320x256-d8 needs k < 2.50e+05
+
+The family is feasible at exactly one value of alpha, alpha = -1, which is the term 0053
+already ships.  A binning-pass charge cannot be added at any strength: the smallest charge
+that begins to reach a one-tile cell (alpha = -0.95) is already 4.5x too large for the
+colour-only cells that the tiled path genuinely wins.
+
+2. Why: the marginal cost of a draw does not scale with tiles at all
+----------------------------------------------------------------------------------------------------
+scripts/rp-mode-draw-slope.py differences the four draw counts of each mapped framebuffer,
+which removes everything that does not depend on the draw count and leaves ns per draw:
+
+  framebuffer      shape  tiles   gmem ns/draw  sysmem ns/draw  ratio
+  320x256             2      1            596            376    1.59x
+  640x512             2      1           2643            796    3.32x
+  1280x720            2      3           2664           2631    1.01x
+  1600x900            2      5           7972           4890    1.63x
+  1920x1080           2      6           6778           6446    1.05x
+  2560x1440           2     10          11305          13536    0.84x
+  320x256             3      1           2641           4558    0.58x
+  640x512             3      1          10547          16781    0.63x
+  1280x720            3      2          28640          42995    0.67x
+  1600x900            3      2          45037          64113    0.70x
+  1920x1080           3      3          64570          89738    0.72x
+  2560x1440           3      6         115420         158465    0.73x
+
+If the extra executions of the draw list were what GMEM pays for, the GMEM slope would be
+(1 + tiles) times the SYSMEM slope.  At 3 tiles and above it is 0.84x to 1.05x: the extra
+executions are free, because the mode is limited by something else (traffic in SYSMEM,
+execution in GMEM) and the two coincide.  Only in the one-tile cells does GMEM cost several
+times per draw what SYSMEM does - 3.32x at 640x512 - and that has nothing to do with tiles,
+because there is only one.
+
+Two consequences, and they point in different directions:
+
+  - 0053's term is a proxy, not a mechanism.  (tiles - 1) * draws correlates with the regime
+    in which SYSMEM wins (large framebuffer, depth, forward draws), and that is why it gets
+    39 of 47 cells and the chain's 24.7% right.  It must not be extrapolated outside the
+    measured window, and it must not be described to anyone as "the cost of replaying the
+    draws", which is what its name says and what this table contradicts.
+  - the small cells are not a missing coefficient.  They need a feature the model does not
+    have: the cost of executing a draw with a depth attachment on chip is 2-3x the cost of
+    executing it against memory, and that ratio collapses as the framebuffers grow.
+
+3. The first candidate for that feature, measured and rejected
+----------------------------------------------------------------------------------------------------
+Hypothesis: it is LRZ.  LRZ exists only in the binning path, so SYSMEM has no LRZ work per
+draw and GMEM does; the depth test in shape 2 is exactly where the loss is.
+
+Same .so on both arms, TU_DEBUG=nolrz (device->use_lrz = false) on one, prefer_gmem, 640x512
+shape 2, ABBA, results/raw/rp-bench/lrz-price-s2-640x512-d{4,32}:
+
+  draws 4    LRZ on 33 489 -> LRZ off 37 083   +10.7%   (baseline arm 1/2 runs clock-clean:
+                                                  not usable, reported because it was run)
+  draws 32   LRZ on 120 755 -> LRZ off 120 416  -0.3%   floor 52 ns, both arms 2/2 clean
+  per-draw slope from the same two runs: 3 117 ns with LRZ, 2 976 ns without (-4.5%)
+
+LRZ is worth about 4% of a draw in this cell, against a mode gap of 3.32x.  It is not the
+mechanism.  (The 640x512 slope from these runs differs from the map's 2 643 because they are
+a separate session with 48 cycles; only the within-experiment comparison is used.)
+
+4. Status
+----------------------------------------------------------------------------------------------------
+- The per-draw/per-tile family is exhausted: `replay` is its only feasible member and it is
+  in patches/ as 0053.  No follow-up patch on this axis.
+- The eight one-tile shape-2 cells are left wrong on purpose.  A rule shaped "if the
+  framebuffer is small and there is a depth attachment, prefer SYSMEM" would fix exactly
+  those eight cells of this vehicle and nothing else, which is fitting the probe.
+- What would be a mechanism: a per-draw cost that depends on what the draw writes to and on
+  how much of the frame it touches - i.e. the estimator would have to price draw execution
+  the way it prices pixel traffic, per attachment and per sample, instead of one scalar
+  `total_draw_call_bandwidth` shared by both modes.  That is a redesign of the model, not a
+  term, and it needs a vehicle where the per-draw cost can be varied independently of
+  resolution; the current probe cannot do that (every draw covers the same area).

@@ -1,0 +1,98 @@
+0062 (was 0043) priced on the p62 base - slow GMEM store CCU clean hoist
+=======================================================================
+
+2026-12-04. Candidate 0043 became a backlog item with "no end-to-end benchmark"
+against it (docs/a740-driver-optimization-backlog.md, "0043 slow GMEM store CCU
+clean hoist"). This is that benchmark, on the base the patch would ship on.
+
+Arms
+----
+  baseline  libvulkan_freedreno.so sha256 6041d017ab962292665fe04e0c2b2869346b54b4fd32a29cb1a1b6ca61a4151a
+            (the 27.0.0-devel-p62 release library, 33 patches)
+  candidate libvulkan_freedreno.so sha256 4bbd4fb62879617efd27a97584ce45686d34dad43797c3eaa6ddb9b1f981660f
+            (the same line + patches/0062-turnip-gmem-store-ccu-clean-hoist.patch,
+            tree fd1f7d9b1b676f2a4fccdf1d5a93f934f4bd4aef, worktree mesa27-ccu-hoist)
+
+Workload
+--------
+tests/a740-cp-store-bench.c (sha256 2127dfcca4cc1217cfdc4add59a5a06326ab43f6c977847fe46cec3e66d31f81):
+the cp-store shape of tests/a740-msaa-store-bench.c - a single-sample
+four-layer attachment with an unaligned render area, which is what sends the GMEM
+store through store_cp_blit (one CP_BLIT per layer) instead of the 3D-blit path
+the MSAA shape takes. One command buffer, recorded once, submitted and waited per
+iteration; the timed region is the render pass and its store, GPU time from a
+timestamp pair. Its shape is operator-controlled so the clean's share of the pass
+can be moved: CP_STORE_LAYERS, CP_STORE_W, CP_STORE_H, CP_STORE_AREA_W,
+CP_STORE_AREA_H, CP_STORE_ITERS, CP_STORE_WARMUP.
+
+Runner: scripts/run-ab-bench.sh, 4 ABBA rounds per shape, every run wrapped with
+scripts/gpu-clock-wrap.py. Every run below was at the top pstate
+(dominant_mhz = top_mhz = 680), no run was dropped for clock. The floor of a
+delta is the wider of the two arms' run-to-run spread; |delta| below it is not a
+result (docs/a740-code-audit-2026-12-01.md 12.6).
+
+The mechanism per shape is in results/rd-0062-counts.log.
+
+GMEM path (TU_DEBUG=gmem) - the path the patch changes
+......................................................
+
+  layers area       baseline per-round medians              candidate per-round medians            median ns        delta    floor  |delta|/floor
+     4   13x11      9739   9739   9687   9687               9895   9947   9947   9479               9713 ->  9921   +2.14%     468   0.44  not a result
+     8   517x293   59947  59843  59843  59843              59322  59270  59270  59270              59843 -> 59270   -0.96%     104   5.51  priced
+    16   13x11     22239  22239  22812  22812              20468  20572  21041  21041              22525 -> 20806   -7.63%     573   3.00  priced
+    16   517x293  114791 114739 114635 114635             113489 113489 113489 113489             114687 -> 113489  -1.04%     156   7.68  priced
+
+Raw: results/raw/bench/ccu-0043-gmem-{4L-13x11,8L-517x293,16L-13x11,16L-517x293}/.
+Iterations 600, warmup 150, image 520x296 for the 517x293 shapes.
+
+The gain tracks the number of deferred cleans, not the stored traffic: 7 cleans
+saved at 8 layers is -573 ns, 15 saved at 16 layers is -1198 ns on the same area
+(about 80 ns each), and 15 saved on the 13x11 area is -1719 ns (115 ns each, where
+the store's own traffic is negligible and the events dominate). The 4-layer shape
+saves 3 cleans, which at ~90 ns each is ~270 ns against a 9.7 us pass and a
+468 ns spread - below what this workload can resolve, so that cell stays neutral
+rather than negative.
+
+Controls: the same shapes without TU_DEBUG=gmem
+.................................................
+
+The autotuner puts this clear-only pass in SYSMEM, where there is no GMEM store and
+the patch is not reached. Four shapes, same runner, same arms:
+
+  layers area       baseline per-round medians              candidate per-round medians            median ns        delta    floor  |delta|/floor
+     4   13x11      7239   7239   7239   7239               7239   7239   7291   7239               7239 ->  7239   +0.00%      52   0.00  not a result
+     8   517x293   67968  67916  68020  68281              68020  68333  68177  68072              67994 -> 68124   +0.19%     365   0.36  not a result
+    16   13x11     18177  18124  18124  18124              18124  18124  18177  18177              18124 -> 18150   +0.15%      53   0.50  not a result
+    16   1021x509 467031 444427 405937 406666             405260 435885 435104 405885             425546 -> 420494  -1.19%   61094   0.08  not a result
+
+Raw: results/raw/bench/ccu-0043-{4L-13x11,517x293,16L-13x11,16L-1021x509}/.
+The 1021x509 cell is memory-bound and bimodal on both arms (its own spread is
+61 us), so it says nothing either way; the other three are tight and flat, which
+is what a code path that is not entered should look like.
+
+Correctness
+-----------
+  tests/a740-gmem-store-layers-probe.c on the candidate, TU_DEBUG=gmem:
+    layers=4 render_area=13x11 bad_bytes=0 RESULT: PASS
+    (same line on the baseline; it checks the cleared pixels and the untouched
+    pixels outside the render area, i.e. that the deferred clean still leaves the
+    stored layers valid in system memory)
+  tests/a740-msaa-store-layers-probe.c on both arms, TU_DEBUG=gmem:
+    layers=4 samples=4 render_area=13x11 bad_bytes=0 hash=7eccacea860c9703 RESULT: PASS
+    - identical hash on baseline and candidate: the MSAA store goes through the
+    3D-blit split of 0048, which 0062 leaves alone (its gate is store_cp_blit).
+  rp6-vkd3d-sparse-test on the candidate library: see the release gate log of the
+    release that carries 0062.
+  Vulkan CTS: not run on this base for this patch. The old base run
+    (results/cts-0043-targeted.log, 553 Pass / 0 Fail / 400 NotSupported, identical
+    to its base) predates the rebase.
+
+Verdict
+-------
+Ship it. It is a measured win where the store is a multi-layer cp-blit store
+(-0.96% at 8 layers, -1.04% and -7.63% at 16), it is byte-exact on the probe that
+checks that store, and it is a no-op everywhere else - single-layer stores do not
+meet its `layers > 1` gate, and SYSMEM passes have no GMEM store to hoist over.
+Renumbered 0043 -> 0062 so the sorted apply order keeps it after 0048, whose
+layer-loop restructure its hunk context sits in. No FPS or game claim: these are
+gpu_ns medians of a deterministic workload.

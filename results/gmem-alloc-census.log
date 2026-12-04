@@ -1,0 +1,73 @@
+GMEM allocation census (A740 / gen2, 2026-11-30)
+================================================
+
+Goal
+----
+Check the tu_render_pass_gmem_config() TODO ("this algorithm isn't optimal")
+before changing GMEM allocation. The question was whether real deterministic
+workloads leave GMEM blocks unused or produce a visibly suboptimal min pixels
+value.
+
+Builds
+------
+All builds used podman, /tmp build dir and ccache, -j2, and no game/Wine
+process. Final artifacts were copied to persistent out/ immediately after each
+build.
+
+- Source: /tmp/opencode/mesa27-a740-opt, commit
+  dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
+- Clean base driver: out/gmem-alloc-base/libvulkan_freedreno.so
+  sha256 e09b0015c710c835fb540156e390edb599a9f7eae4e0ad3d8a3891b210630164
+- Diagnostic driver: out/gmem-alloc-diag/libvulkan_freedreno.so
+  sha256 4255aefd507c56f369959b283fad80df9207ce69ce2505d37ef8c2d1b463dcec
+- Diagnostic patch: patches/diag/0028-gmem-alloc-census.patch
+  sha256 772cf0b95f530e85f1ff420ce6d3ef73eedeed38d8744bd57f2103f9712b3c26
+- Benchmark: out/bench/a740-candidates-bench
+  sha256 232146038bcdf9bf5319b66f7fa0a170c8a6dfebb26e04e7d60567ec011ccc51
+- Runner: scripts/run-gmem-alloc-census.sh
+  sha256 af76dbd745475f8d91210bbe280ff4481be4d74044ae31d2a495ba30e92f9aac
+
+Method
+------
+TU_DEBUG=gmem_alloc_census logs one summary per GMEM layout of each created
+render pass and one line per allocation with cpp, alignment, nblocks and
+allocation pixel capacity. The runner executes the deterministic clear, i2b,
+secondary and cmdbuf workloads from tests/a740-candidates-bench.c with exactly
+one ICD via VK_DRIVER_FILES/VK_ICD_FILENAMES. The same flag was also run with
+the clean base driver to confirm that the lines come only from the diagnostic
+patch.
+
+This is a diagnostic census, not a performance A/B. The cpu_ns/gpu_ns lines in
+the raw logs were produced with debug logging enabled and are not used as
+performance evidence or as an FPS claim.
+
+Census result
+-------------
+- clear:
+  - layout 0: 5 allocations, cpp {4,4,4,4,1}, nblocks {30,30,30,30,8},
+    gmem_pixels=184320, remaining blocks=0.
+  - layout 1: 5 allocations, cpp {4,4,4,4,1}, nblocks {29,29,30,30,8},
+    gmem_pixels=178176, remaining blocks=0.
+- i2b: no render pass, therefore no census lines.
+- secondary and cmdbuf:
+  - one cpp=4 allocation; nblocks=128 for layout 0 and 126 for layout 1;
+    gmem_pixels=786432 / 774144; remaining blocks=0.
+- Clean base driver with TU_DEBUG=gmem_alloc_census: zero census lines in all
+  four workloads.
+
+Unique diagnostic lines observed: 20. Raw logs:
+- results/raw/gmem-alloc-census/{clear,i2b,secondary,cmdbuf}.log
+- results/raw/gmem-alloc-census-base/{clear,i2b,secondary,cmdbuf}.log
+
+Conclusion
+----------
+No deterministic workload leaves GMEM blocks unused. In the clear workload the
+min-pixels bottleneck is the four cpp=4 color allocations; the cpp=1 stencil
+allocation has spare capacity, but moving one of its blocks to a color
+allocation would lower the minimum, not raise it. The TODO's cpp={1,4} example
+is not reproduced here.
+
+There is no measured headroom for a semantic GMEM allocation change in this
+workload set. Keep the current algorithm. Reopen only with a concrete
+mixed-cpp render pass that shows unused blocks or a higher achievable
+min-pixels value. No game/Wine run and no FPS claim were made.

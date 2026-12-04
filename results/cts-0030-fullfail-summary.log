@@ -1,0 +1,36 @@
+Full-CTS failure triage for 0030 and sparse-residency format queries
+===================================================================
+
+The full dEQP-VK.* run with out/small-rp-profiled hit the 7200 s timeout.
+All 542 unique failing cases from that partial run were rerun with the same
+case list against the base ICD and against the 0035 sparse-query candidate.
+
+casefile: results/cts-0030-full-fail-cases.txt
+casefile sha256: c98f0463205cce2d711f05a826aa9af2f4b05bb854d0ce8c18956d62eda599d1
+base driver sha256: e09b0015c710c835fb540156e390edb599a9f7eae4e0ad3d8a3891b210630164
+0035 driver sha256: 4a927d13f71847d4be712ae414506b18a01fa11c4e71979a9c51ae1903e9ddcb
+
+base: 542 Fail
+0035: 18 Pass, 524 Fail
+shared-case status changes: 18 Fail -> Pass, 0 regressions
+
+The 18 fixed cases are all dEQP-VK.api.info.image_format_properties.2d.optimal.*
+format queries that now match the non-mutable sparse-residency create path:
+r8*, r16*, r32*, r64*, and r16g16b16a16* color formats.
+
+The remaining 46 format-property failures are MUTABLE_FORMAT_BIT plus
+SPARSE_RESIDENCY_BIT combinations.  Mesa 27 intentionally demotes those
+images to linear when the format list mixes swaps, and 0004 refuses the
+create because sparse bookkeeping only addresses the tiled layout.  0035 does
+not claim those creates are supported.  Leaving the query unsupported is
+safer than advertising a create that the driver refuses.
+
+The other 478 failures are unchanged by 0035 and pre-existing with the base
+ICD: 192 monolithic multisample, 192 fast-linked-library multisample, 93
+image.mutable.2d*, and 1 device_memory_budget_multi_instance case.  None is
+caused by 0030, which only changes the opt-in PROFILED small-RP autotune
+decision.
+
+Raw comparison: results/cts-0030-fullfail-compare.log
+Raw qpa logs: results/raw/cts-0030-fullfail-base/ and
+              results/raw/cts-0030-fullfail-0035/

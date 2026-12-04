@@ -1,0 +1,33 @@
+dEQP-VK.sparse_resources.* on the A740 baseline (no sparse patches)
+===================================================================
+
+First run of this suite on this stack.  Until now the curated gate list
+(/var/home/armada/opencode/cts/caselists/selected-a740.txt) held sparse cases only
+under dEQP-VK.api.copy_and_blit.sparse.*, so nothing here had ever been measured.
+
+Command:
+  ICD=/var/home/armada/opencode/turnip-patches/out/gmem-alloc-base/freedreno_icd.hostout.json \
+  LABEL=sparse-resources-base \
+  CASES='dEQP-VK.sparse_resources.*' \
+  scripts/run-cts.sh
+
+deqp-vk case pattern: dEQP-VK.sparse_resources.* (19402 cases)
+Candidate ICD: out/gmem-alloc-base/freedreno_icd.hostout.json
+Candidate .so sha256: e09b0015c710c835fb540156e390edb599a9f7eae4e0ad3d8a3891b210630164
+Base commit: dc235840b19deb87d6a718fe8625c11d6dec86b6
+Raw result: results/raw/cts-sparse-resources-base-20261201T090307Z/sparse-resources-base.qpa
+
+Test run totals:
+  Passed:        2144/19402 (11.1%)
+  Failed:        0/19402 (0.0%)
+  Not supported: 17258/19402 (88.9%)
+  Warnings:      0/19402 (0.0%)
+  Waived:        0/19402 (0.0%)
+
+Why the NotSupported count is this high: on the baseline
+tu_get_image_format_properties() gates VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT on
+ubwc_all_formats_compatible, which is false on a7xx gen2 (docs/a740-code-audit-
+2026-12-01.md, S-1).  Every sparse case that starts with a format query therefore
+skips, even though sparseResidencyImage2D is advertised.
+
+Packet-level statement only: no timing, no FPS claim.

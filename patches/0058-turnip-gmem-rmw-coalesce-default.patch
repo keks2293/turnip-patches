@@ -1,0 +1,79 @@
+mode: turn the RMW credit on by default
+
+TU_AUTOTUNE_FLAGS=rmw_coalesce charges the GMEM side of the bandwidth estimator its
+draw traffic in full except for the destination reads the tiled path keeps off
+memory (previous commit).  Measured, it is right more often than the discount it
+replaces, so make it the default.
+
+Scored offline over the 57 measured cells whose own run-to-run spread decides which
+mode is faster (scripts/rp-mode-rmw-rule.py, results/rp-mode-rmw-rule.log): the
+shipped /10 discount is wrong in 31 of them and costs 7.34% of the fastest
+achievable time, the discount plus the tile-replay charge of the previous commit in
+15 and 2.33%, this rule in 0.  Restricted to the 43 cells whose runs held the top
+clock: 24, 8, 0.  The credit for the repeated reads alone - without the
+intermediate write - is right in 57 by itself but in 51 with the tile-replay charge
+on, which is why both rounds are counted and why the two terms ship together.
+Charging GMEM its draw traffic at full weight is also what gives the tile-replay
+coefficient room again: the largest charge that keeps every cell on the measured
+side is 2.62 MiB under this rule and 0 under the discount.
+
+The shipping gate, two builds and no environment difference at all, gpu_ns per
+cycle, no FPS:
+
+  * forward pass with colour+depth, 640x512, 8 draws: 57 499 -> 34 791, -39.5% on
+    a 468 ns floor, landing on its forced-SYSMEM time
+  * the same pass blended: -39.2% (51 197 -> 31 145), on a 21.6 us floor because
+    one round of one arm was noisy; the same cell measured -39.3% on a 104 ns
+    floor in the same-build A/B
+  * depth test on, depth write off, 1280x720, 8 draws: -15.0% (508 541 -> 432 447)
+  * a frame holding 16 renderpass identities: 5 737 031 -> 5 708 333, -0.50% on a
+    9 115 ns floor, reproducing the flag's own -29 323 ns; one 1-tile depth
+    identity flips, the six blended ones stay in GMEM, one transition per cell
+  * four controls where the estimator was already right (a blended 640x512 and
+    1920x1080 pass, a 2560x1440/32-draw depth pass, a blended 1280x720 pass):
+    +53, +104, +937 and 0 ns, every one inside its own spread
+
+TU_AUTOTUNE_FLAGS=no_rmw_coalesce restores the previous default, and the credit
+reads nothing the mode it decides can influence: mean_samples comes from the CP
+samples-passed counter and pixels from the render area, so the decision cannot
+oscillate the way a measurement of the render itself would.
+
+Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -320,8 +320,8 @@ tu_autotune::get_env_config()
+          mod_flags = parse_mod_flags(flags_env_str, mod_flags, supported_mod_flags, &unknown);
+          if (unknown) {
+             mesa_logw("Unrecognized name in TU_AUTOTUNE_FLAGS='%s'; supported: big_gmem, "
+-                      "tune_small, preempt_optimize, tile_replay, each also as no_<name>, "
+-                      "plus all and none",
++                      "tune_small, preempt_optimize, tile_replay, rmw_coalesce, each also "
++                      "as no_<name>, plus all and none",
+                       flags_env_str);
+          }
+ 
+@@ -380,11 +380,22 @@ tu_autotune::get_supported_mod_flags(tu_device *device) const
+  *
+  * TU_AUTOTUNE_FLAGS=no_tile_replay turns it off, which restores the behaviour of a
+  * driver without the term.
++ *
++ * GMEM_RMW_COALESCE is on here too: charging the tiled path its draw traffic
++ * except for the destination reads it keeps off memory is right in 57 of the 57
++ * measured cells whose own run-to-run spread decides which mode is faster, where
++ * the discount it replaces is wrong in 31 (results/rp-mode-rmw-rule.log).  The
++ * two terms are complementary rather than redundant: the credit is what makes a
++ * pass with no repeated destination reads stay in SYSMEM on its own, and the
++ * charge is what keeps a multi-tile pass there once the credit has said the draw
++ * traffic is cheap.  TU_AUTOTUNE_FLAGS=no_rmw_coalesce restores the previous
++ * default.
+  */
+ uint32_t
+ tu_autotune::get_default_mod_flags()
+ {
+-   return static_cast<uint32_t>(mod_flag::GMEM_TILE_REPLAY);
++   return static_cast<uint32_t>(mod_flag::GMEM_TILE_REPLAY) |
++          static_cast<uint32_t>(mod_flag::GMEM_RMW_COALESCE);
+ }
+ 
+ /* Parse a modifier list against the modifier table, starting from `defaults`.

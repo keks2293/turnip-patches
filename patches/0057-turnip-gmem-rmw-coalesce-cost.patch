@@ -1,0 +1,303 @@
+mode: credit GMEM only for the destination reads it keeps off memory
+
+The bandwidth estimator charges the draw-call traffic to SYSMEM whole and to
+GMEM at one tenth:
+
+    sysmem = sysmem_pp * pixels + D
+    gmem   = (gmem_pp * pixels * 11 + D) / 10
+
+and its own comment says the 11 and the 10 are randomly chosen.  Applied to all
+draw traffic, that discount is keyed on the wrong feature and is wrong in both
+directions, which a feature matrix isolates by holding the fragment work and the
+colour CLEAR/STORE of a pass fixed and changing one pipeline state at a time
+(results/rp-mode-feature.log, gpu_ns medians of runs forced into both modes on
+one a740):
+
+    depth test and write on, no blending        SYSMEM  7..65% faster
+    depth test off, no blending                 SYSMEM  7..18% faster
+    no depth attachment at all                  SYSMEM  2..3% faster
+    test on, write off, no blending             SYSMEM 10..21% faster
+    blending on, and the depth test rejecting   SYSMEM 19..65% faster
+    blending on, and nothing rejecting          GMEM   23..28% faster
+    blending, 1 draw per pass                   SYSMEM 15..48% faster
+    blending, 4 or more draws per pass          GMEM   11..22% faster
+
+Blending alone does not make the tiled path win, and overdraw alone does not
+either: it wins only where samples both survive and read what is already there.
+That is the one traffic a pixel kept on-chip removes from memory.  A destination
+read k times per pixel is read and written k times, and only k - 1 of those
+rounds are saved by never going off-chip, so the credit is priced from the
+repeats the samples counter can show and the bytes the pipeline already counts
+for a read-modify-write:
+
+    coalesced      = 2 * (mean_samples - pixels) * rmw_bandwidth_per_sample
+    gmem_bandwidth = gmem_pp * pixels * 11/10 + D - coalesced
+
+with the rest of the draw traffic charged to GMEM at full weight.  tu_calc_bandwidth
+already computes that per-sample read (it adds write_bpp a second time when the
+ROP reads the destination); it is now also reported on its own,
+color_rmw_bandwidth_per_sample, and summed per render pass next to the existing
+drawcall_bandwidth_per_sample_sum.
+
+Nothing here is a tuned constant: the 11/10 per-pixel penalty and the factor of
+two are the ones the code already had, and the tile-replay charge of the previous
+commit is kept as is.
+
+Measured on one a740 against the shipped rule, same .so in both arms, decisions
+left to the driver, no FPS (scripts/rp-mode-flag-ab-report.py,
+results/raw/rp-bench/rmw-{ab,controls}):
+
+  * forward pass with colour+depth, 640x512/8 draws: -39.2% gpu_ns
+    (57 499 -> 34 947 on a 52 ns floor), landing on its forced-SYSMEM time
+  * the same pass with blending, 640x512/8 draws:  -39.3% (51 197 -> 31 093)
+  * depth test on and write off, 8 draws: -17.2% at 1280x720, -18.2% at 1920x1080
+  * a blended 1920x1080/2-draw pass the charged estimator still gets wrong: -10.6%
+  * eight controls where GMEM measures faster, or where the driver was already
+    right: nothing moves (largest 364 ns, all inside their own spread)
+  * a frame holding 16 renderpass identities: -0.51% gpu_ns (5 739 166 ->
+    5 709 843 on a 5 105 ns floor), one 1-tile depth cell flips to SYSMEM, the
+    six blended identities stay in GMEM, one transition per flipped cell
+
+Scored offline over the 57 cells of the matrix and the crossover map whose own
+run-to-run spread decides the sign (scripts/rp-mode-rmw-rule.py): the shipped
+discount is wrong in 31 of them and costs 7.34% of the fastest achievable time,
+shipped plus the tile-replay charge in 15 and 2.33%, this rule in 0.  The same
+with the credit for the reads alone is 0 without the tile-replay charge and 6
+with it, which is why the intermediate write is counted as well.
+
+Behind TU_AUTOTUNE_FLAGS=rmw_coalesce, off by default.
+
+Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -109,6 +109,9 @@ enum class tu_autotune::mod_flag : uint8_t {
+    TUNE_SMALL = BIT(2),       /* Try tuning all RPs with <= 5 draws, ignored by default. */
+    PREEMPT_OPTIMIZE = BIT(3),  /* Attempts to minimize the preemption latency. */
+    GMEM_TILE_REPLAY = BIT(4),  /* Charge GMEM for replaying every draw once per tile. */
++   GMEM_RMW_COALESCE = BIT(5), /* Credit GMEM only for the destination reads it keeps
++                                * off memory, instead of discounting all draw traffic.
++                                */
+ };
+ 
+ /* Metric flags, for internal tracking of enabled metrics. */
+@@ -218,6 +221,7 @@ struct PACKED tu_autotune::config_t {
+       MODF_STR(TUNE_SMALL);
+       MODF_STR(PREEMPT_OPTIMIZE);
+       MODF_STR(GMEM_TILE_REPLAY);
++      MODF_STR(GMEM_RMW_COALESCE);
+       str += ")";
+ 
+       str += ", Metric Flags: 0x" + std::to_string(metric_flags) + " (";
+@@ -345,7 +349,8 @@ tu_autotune::get_supported_mod_flags(tu_device *device) const
+ {
+    uint32_t supported_mod_flags =
+       static_cast<uint32_t>(mod_flag::BIG_GMEM) | static_cast<uint32_t>(mod_flag::TUNE_SMALL) |
+-      static_cast<uint32_t>(mod_flag::GMEM_TILE_REPLAY);
++      static_cast<uint32_t>(mod_flag::GMEM_TILE_REPLAY) |
++      static_cast<uint32_t>(mod_flag::GMEM_RMW_COALESCE);
+    if (device->physical_device->info->props.max_draw_states > TU_DRAW_STATE_AT_WRITE_RP_HASH &&
+        device->physical_device->is_perf_cntr_selectable) {
+       supported_mod_flags |= static_cast<uint32_t>(mod_flag::PREEMPT_OPTIMIZE);
+@@ -401,6 +406,7 @@ tu_autotune::parse_mod_flags(const char *str, uint32_t defaults, uint32_t suppor
+       { "tune_small", static_cast<uint32_t>(mod_flag::TUNE_SMALL) },
+       { "preempt_optimize", static_cast<uint32_t>(mod_flag::PREEMPT_OPTIMIZE) },
+       { "tile_replay", static_cast<uint32_t>(mod_flag::GMEM_TILE_REPLAY) },
++      { "rmw_coalesce", static_cast<uint32_t>(mod_flag::GMEM_RMW_COALESCE) },
+       { NULL, 0 }
+    };
+ 
+@@ -1139,7 +1145,8 @@ struct tu_autotune::rp_history {
+                                    const struct tu_framebuffer *framebuffer,
+                                    const struct tu_render_pass_state *rp_state,
+                                    uint32_t vsc_tile_count,
+-                                   bool charge_tile_replay)
++                                   bool charge_tile_replay,
++                                   bool credit_rmw)
+       {
+          uint32_t pass_pixel_count = 0;
+          if (cmd_state->per_layer_render_area) {
+@@ -1172,10 +1179,75 @@ struct tu_autotune::rp_history {
+          /* Drawcalls access the memory in SYSMEM rendering (ignoring CCU). */
+          sysmem_bandwidth += total_draw_call_bandwidth;
+ 
+-         /* Drawcalls access GMEM in GMEM rendering, but we do not want to ignore them completely.  The state changes
+-          * between tiles also have an overhead.  The magic numbers of 11 and 10 are randomly chosen.
++         /* What the tiled path saves on the draw-call traffic.
++          *
++          * The discount below has never been priced - its own comment says the magic
++          * numbers of 11 and 10 are randomly chosen - and applied to all draw traffic it
++          * is wrong in both directions, which is what the feature matrix of
++          * results/rp-mode-feature.log separates.  There, passes with the same fragment
++          * work and the same colour CLEAR/STORE, each measured forced into both modes,
++          * come out on one side or the other according to one feature:
++          *
++          *    depth test and write on, no blending        SYSMEM  7..65% faster
++          *    depth test off, no blending                 SYSMEM  7..18% faster
++          *    no depth attachment at all                  SYSMEM  2..3% faster
++          *    test on, write off, no blending             SYSMEM 10..21% faster
++          *    blending on, and the depth test rejecting   SYSMEM 19..65% faster
++          *    blending on, and nothing rejecting          GMEM   23..28% faster
++          *    blending, 1 draw per pass                   SYSMEM 15..48% faster
++          *    blending, 4 or more draws per pass          GMEM   11..22% faster
++          *
++          * Blending alone does not make the tiled path win: a blended pass whose draws
++          * reject each other measures SYSMEM-faster.  Overdraw alone does not make it
++          * win either: eight surviving writes per pixel measure SYSMEM-faster.  Both are
++          * needed, and together they are the one thing that keeping a pixel on-chip
++          * removes from memory.  A destination read k times per pixel is read and written
++          * k times, and only k - 1 of those rounds are saved by never going off-chip, so
++          * the repeats the samples counter can show are
++          *
++          *    repeated = mean_samples - pixels
++          *
++          * (a lower bound: the counter counts samples that passed, not the distinct
++          * pixels they hit, so a pass that blends the same tenth of the frame eight times
++          * is credited nothing here and falls back to SYSMEM, the default), and each
++          * repeat carries the read plus the intermediate write it forces before the
++          * surviving one, write_bpp bytes apiece, which the pipeline already counts
++          * twice in color_bandwidth_per_sample and records as
++          * drawcall_rmw_bandwidth_per_sample_sum.
++          *
++          * Both rounds, not only the read.  Scored against the 57 measured cells whose own
++          * run-to-run spread decides which mode is faster, the credit for the repeated
++          * reads alone is right in all 57 by itself but in 51 of them once the
++          * tile-replay charge below is on: the six it loses are blended cells with few
++          * draws per pass, which the charge pushes out of GMEM and the smaller credit no
++          * longer defends.  Counting both rounds is right in 57 of 57 with and without
++          * that charge, where the discount it replaces is wrong in 31 and in 15.
++          *
++          * Charging the rest of the draw traffic to GMEM at full weight is not a
++          * pessimism added on top: writing a pixel that nobody reads back costs the
++          * tiled path the same rasteriser round trip it costs the linear one, and on this
++          * hardware the tiled path measures slower doing it, by 2% to 65%.
+           */
+-         gmem_bandwidth = (gmem_bandwidth * 11 + total_draw_call_bandwidth) / 10;
++         uint64_t coalesced_rmw_bandwidth = 0;
++         if (credit_rmw) {
++            if (rp_state->drawcall_count && mean_samples > pass_pixel_count) {
++               const uint64_t rmw_bandwidth_per_sample =
++                  rp_state->drawcall_rmw_bandwidth_per_sample_sum /
++                  rp_state->drawcall_count;
++               const uint64_t repeated_samples = mean_samples - pass_pixel_count;
++               coalesced_rmw_bandwidth =
++                  MIN2(2 * repeated_samples * rmw_bandwidth_per_sample,
++                       total_draw_call_bandwidth);
++            }
++            gmem_bandwidth = gmem_bandwidth * 11 / 10 + total_draw_call_bandwidth -
++                             coalesced_rmw_bandwidth;
++         } else {
++            /* Drawcalls access GMEM in GMEM rendering, but we do not want to ignore them
++             * completely.  The state changes between tiles also have an overhead.  The
++             * magic numbers of 11 and 10 are randomly chosen.
++             */
++            gmem_bandwidth = (gmem_bandwidth * 11 + total_draw_call_bandwidth) / 10;
++         }
+ 
+          /* GMEM does not render a draw once, it renders it once per tile: the binning
+           * pass and each tile's rendering pass carry the draw's state, so a decoded
+@@ -1231,12 +1303,14 @@ struct tu_autotune::rp_history {
+             "   mean_samples=%" PRIu64 ", draw_bandwidth_per_sample=%.2f, total_draw_call_bandwidth=%" PRIu64
+             ", render_areas[0]=%" PRIu32 "x%" PRIu32 ", sysmem_bandwidth_per_pixel=%" PRIu32
+             ", gmem_bandwidth_per_pixel=%" PRIu32 ", sysmem_bandwidth=%" PRIu64 ", gmem_bandwidth=%" PRIu64
+-            ", vsc_tile_count=%" PRIu32 ", tile_replay_bandwidth=%" PRIu64,
++            ", vsc_tile_count=%" PRIu32 ", tile_replay_bandwidth=%" PRIu64
++            ", coalesced_rmw_bandwidth=%" PRIu64,
+             history.hash, rp_state->drawcall_count, render_mode_str(mode), mean_samples,
+             static_cast<float>(rp_state->drawcall_bandwidth_per_sample_sum) / rp_state->drawcall_count,
+             total_draw_call_bandwidth,
+             extent.width, extent.height, pass->sysmem_bandwidth_per_pixel, pass->gmem_bandwidth_per_pixel,
+-            sysmem_bandwidth, gmem_bandwidth, vsc_tile_count, tile_replay_bandwidth);
++            sysmem_bandwidth, gmem_bandwidth, vsc_tile_count, tile_replay_bandwidth,
++            coalesced_rmw_bandwidth);
+ 
+          return mode;
+       }
+@@ -2108,9 +2182,10 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+       return history.profiled.get_optimal_mode(history);
+ 
+    if (config.is_enabled(algorithm::BANDWIDTH))
+-      return history.bandwidth.get_optimal_mode(history, cmd_state, pass, framebuffer,
+-                                                rp_state, vsc_tile_count,
+-                                                config.test(mod_flag::GMEM_TILE_REPLAY));
++      return history.bandwidth.get_optimal_mode(
++         history, cmd_state, pass, framebuffer, rp_state, vsc_tile_count,
++         config.test(mod_flag::GMEM_TILE_REPLAY),
++         config.test(mod_flag::GMEM_RMW_COALESCE));
+ 
+    return default_mode;
+ }
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -6471,6 +6471,8 @@ tu_render_pass_state_merge(struct tu_cmd_buffer *cmd, const struct tu_render_pas
+ 
+    dst->drawcall_bandwidth_per_sample_sum +=
+       src->drawcall_bandwidth_per_sample_sum;
++   dst->drawcall_rmw_bandwidth_per_sample_sum +=
++      src->drawcall_rmw_bandwidth_per_sample_sum;
+    if (!dst->lrz_disable_reason && src->lrz_disable_reason) {
+       dst->lrz_disable_reason = src->lrz_disable_reason;
+       dst->lrz_disabled_at_draw =
+@@ -8813,6 +8815,8 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+ 
+    rp->drawcall_bandwidth_per_sample_sum +=
+       cmd->state.bandwidth.color_bandwidth_per_sample;
++   rp->drawcall_rmw_bandwidth_per_sample_sum +=
++      cmd->state.bandwidth.color_rmw_bandwidth_per_sample;
+ 
+    /* add depth memory bandwidth cost */
+    const uint32_t depth_bandwidth = cmd->state.bandwidth.depth_cpp_per_sample;
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -385,6 +385,11 @@ struct tu_render_pass_state
+     */
+    uint32_t drawcall_bandwidth_per_sample_sum;
+ 
++   /* The read-modify-write part of the above, summed the same way over the draws of
++    * the render pass.  See tu_autotune.cc::get_optimal_mode.
++    */
++   uint32_t drawcall_rmw_bandwidth_per_sample_sum;
++
+    const char *lrz_disable_reason;
+    uint32_t lrz_disabled_at_draw;
+    const char *lrz_write_disable_reason;
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -3141,6 +3141,7 @@ tu_calc_bandwidth(struct tu_bandwidth *bandwidth,
+    bool rop_reads_dst = cb->logic_op_enable && tu_logic_op_reads_dst(static_cast<VkLogicOp>(cb->logic_op));
+ 
+    uint32_t total_bpp = 0;
++   uint32_t rmw_bpp = 0;
+    for (unsigned i = 0; i < cb->attachment_count; i++) {
+       const struct vk_color_blend_attachment_state *att = &cb->attachments[i];
+       if (!(cb->color_write_enables & (1u << i)))
+@@ -3166,10 +3167,12 @@ tu_calc_bandwidth(struct tu_bandwidth *bandwidth,
+ 
+       if (rop_reads_dst || att->blend_enable) {
+          total_bpp += write_bpp;
++         rmw_bpp += write_bpp;
+       }
+    }
+ 
+    bandwidth->color_bandwidth_per_sample = total_bpp / 8;
++   bandwidth->color_rmw_bandwidth_per_sample = rmw_bpp / 8;
+ 
+    if (rp->attachments & MESA_VK_RP_ATTACHMENT_DEPTH_BIT) {
+       bandwidth->depth_cpp_per_sample = util_format_get_component_bits(
+--- a/src/freedreno/vulkan/tu_pipeline.h
++++ b/src/freedreno/vulkan/tu_pipeline.h
+@@ -52,6 +52,14 @@ struct tu_lrz_blend
+ struct tu_bandwidth
+ {
+    uint32_t color_bandwidth_per_sample;
++
++   /* The part of color_bandwidth_per_sample that is a read of the colour attachment
++    * rather than a write to it: blending or a read-back logic op makes the ROP read
++    * what is already there.  It is the only per-sample traffic the on-chip buffer can
++    * keep off memory, so the mode estimator prices it separately; see
++    * tu_autotune.cc::get_optimal_mode.
++    */
++   uint32_t color_rmw_bandwidth_per_sample;
+    uint32_t depth_cpp_per_sample;
+    uint32_t stencil_cpp_per_sample;
+    bool valid;

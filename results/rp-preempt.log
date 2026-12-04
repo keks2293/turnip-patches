@@ -1,0 +1,122 @@
+Can anything run inside a batch that is already executing? (0055's legality, 2026-12-03)
+
+0055 prices the per-tile CP_WAIT_FOR_IDLE in front of RM6_BIN_RENDER_END at -8.4% on a GMEM chain
+frame and -18% at 2560x1440 (results/rp-tile-end-wfi.log), and keeps it out of the tree because the
+marker that closes a tile is documented as a preemption-relevant point: CP_SET_MARKER_0.USES_GMEM
+is "used by preemption to determine if GMEM needs to be saved or not".  The question is therefore
+whether a preemption can happen inside a batch on this machine at all - and, specifically, whether
+the marker itself is a switch point.
+
+tests/a740-preempt-probe.c (scripts/build-test.sh builds it) runs two VkDevices - two msm fds, two
+submit queues - and a short batch submitted a third of the way into a long batch.  Every boundary
+of the long batch is timestamped, and query timestamps come from one GPU counter, so the short
+batch's two timestamps sit in the long batch's own timeline; "nothing runs inside a batch" means
+they land after the long batch's last timestamp, "preemption" means they land between two
+boundaries and inflate that interval.
+
+Priority is not one-dimensional here: MSM_PARAM_PRIORITIES is nr_rings * 3 (12 on this unit, four
+rings), turnip clamps the value it reports to 3, and it maps HIGH to submitqueue priority 1 and
+MEDIUM to 2 - both ring 0 - while LOW maps to 3, which is ring 1.  msm only preempts across rings
+(a6xx_preempt_trigger/get_next_ring), so the "high" arm below is a same-ring control that could not
+see a preemption even if one existed; the "low" arm is the real test.  A LOW queue being accepted
+at all is the in-band proof that this kernel has more than one ring.
+
+Two long-batch shapes.  "clears" is 24 linear-tiled 16 MiB clears and contains no CP_SET_MARKER;
+it can answer the cross-ring question but not the marker question.  "gmem" is 24 GMEM render
+passes (2048x2048, clear + full-screen draw + store, TU_DEBUG=gmem) and contains
+CP_SET_MARKER(USES_GMEM) and RM6_BIN_RENDER_END once per tile - the batch 0055 actually edits.  The
+stress run at the end samples the driver's own render-mode histogram (TU_DBG_RM_HIST=1) and counts
+every pass by mode and reason, so "this was a GMEM batch" is measured, not assumed.
+
+5 rounds per arm, 24 boundaries per long batch, GPU at the idle state the clock wrapper
+reports below (the work is memory-bound; the ordering, not the absolute time, is the measurement):
+
+device=Turnip Adreno (TM) 740 driver=109457507 api=4211056 timestampPeriod=52.083 ns
+queue family 0: queueCount=1 global_priority_advertised=1 priorityCount=3 [LOW,MEDIUM,HIGH]
+device A: default-priority (MEDIUM, ring 0)
+device B: HIGH
+# long batch = 24 linear clears of 2048x2048 (16 MiB) on device A; short batch = 1 clear on device B
+0        13333958     9374062    -3959896      388802     5435469         yes           0  B-after-A (B began in clear 24 of 24, A's mean clear 555582 ns, A wall 10.0 ms)
+1        10118854     9870729     -248125      406615     7536042         yes           0  B-after-A (B began in clear 24 of 24, A's mean clear 421619 ns, A wall 10.9 ms)
+2        10105052     9916510     -188542      388906     7491927         yes           0  B-after-A (B began in clear 24 of 24, A's mean clear 421044 ns, A wall 10.9 ms)
+3        10271927     9739479     -532448      387865     7415313         yes           0  B-after-A (B began in clear 24 of 24, A's mean clear 427997 ns, A wall 10.9 ms)
+4         9648125     9944583      296458      389115     7637760         yes           0  B-after-A (B began in clear 24 of 24, A's mean clear 402005 ns, A wall 10.9 ms)
+summary: B intruded in 0 of 5 rounds; device B was HIGH; priorityCount=3
+gpu_clock dominant_mhz=680 top_mhz=680 below_top_pct=11.76 min_mhz=220 p05_mhz=220 seen_mhz=220,475,680 ms=475:16,680:120
+
+device=Turnip Adreno (TM) 740 driver=109457507 api=4211056 timestampPeriod=52.083 ns
+queue family 0: queueCount=1 global_priority_advertised=1 priorityCount=3 [LOW,MEDIUM,HIGH]
+device A: LOW (ring 1)
+device B: HIGH
+# long batch = 24 linear clears of 2048x2048 (16 MiB) on device A; short batch = 1 clear on device B
+0        13333698     9831875    -3501823      388542     6789323         yes           0  B-after-A (B began in clear 24 of 24, A's mean clear 555571 ns, A wall 11.4 ms)
+1        10193281     9741771     -451510      388229     7722916         yes           0  B-after-A (B began in clear 24 of 24, A's mean clear 424720 ns, A wall 11.2 ms)
+2        10550104     9797344     -752760      396042     6882760         yes           0  B-after-A (B began in clear 24 of 24, A's mean clear 439588 ns, A wall 10.4 ms)
+3         9362239     9497396      135156      388281     7840833         yes           0  B-after-A (B began in clear 24 of 24, A's mean clear 390093 ns, A wall 11.0 ms)
+4         9782344    10325052      542708      388333     8572187         yes           0  B-after-A (B began in clear 24 of 24, A's mean clear 407598 ns, A wall 11.9 ms)
+summary: B intruded in 0 of 5 rounds; device B was HIGH; priorityCount=3
+gpu_clock dominant_mhz=680 top_mhz=680 below_top_pct=9.68 min_mhz=220 p05_mhz=220 seen_mhz=220,475,680 ms=475:12,680:112
+
+device=Turnip Adreno (TM) 740 driver=109457507 api=4211056 timestampPeriod=52.083 ns
+queue family 0: queueCount=1 global_priority_advertised=1 priorityCount=3 [LOW,MEDIUM,HIGH]
+device A: default-priority (MEDIUM, ring 0)
+device B: HIGH
+# long batch = 24 GMEM render passes of 2048x2048 on device A (forced with TU_DEBUG=gmem); short batch = 1 linear clear on device B
+0         8629531     8629583          52      555260     7999584         yes           0  B-after-A (B began in pass 24 of 24, A's mean pass 359564 ns, A wall 11.0 ms)
+1         8643385     8616562      -26823      555573     6982396         yes           0  B-after-A (B began in pass 24 of 24, A's mean pass 360141 ns, A wall 9.9 ms)
+2         8621927     6303021    -2318906      388073     3922032         yes           0  B-after-A (B began in pass 24 of 24, A's mean pass 359247 ns, A wall 6.8 ms)
+3         6060000     6055937       -4062      387865     5061667         yes           0  B-after-A (B began in pass 24 of 24, A's mean pass 252500 ns, A wall 7.1 ms)
+4         6064010     6054687       -9323      388698     5019115         yes           0  B-after-A (B began in pass 24 of 24, A's mean pass 252667 ns, A wall 7.1 ms)
+summary: B intruded in 0 of 5 rounds; device B was HIGH; priorityCount=3
+gpu_clock dominant_mhz=680 top_mhz=680 below_top_pct=48.15 min_mhz=220 p05_mhz=220 seen_mhz=220,475,680 ms=220:4,475:48,680:56
+
+device=Turnip Adreno (TM) 740 driver=109457507 api=4211056 timestampPeriod=52.083 ns
+queue family 0: queueCount=1 global_priority_advertised=1 priorityCount=3 [LOW,MEDIUM,HIGH]
+device A: LOW (ring 1)
+device B: HIGH
+# long batch = 24 GMEM render passes of 2048x2048 on device A (forced with TU_DEBUG=gmem); short batch = 1 linear clear on device B
+0         8636302     6053802    -2582500      388073     3933020         yes           0  B-after-A (B began in pass 24 of 24, A's mean pass 359846 ns, A wall 6.9 ms)
+1         6035833     6047500       11667      457031     5320990         yes           0  B-after-A (B began in pass 24 of 24, A's mean pass 251493 ns, A wall 7.4 ms)
+2         6050104     6040260       -9844      387656     4750469         yes           0  B-after-A (B began in pass 24 of 24, A's mean pass 252088 ns, A wall 6.8 ms)
+3         6055573     6051406       -4167      394792     5031250         yes           0  B-after-A (B began in pass 24 of 24, A's mean pass 252316 ns, A wall 7.1 ms)
+4         6057917     6047031      -10885      388125     5066458         yes           0  B-after-A (B began in pass 24 of 24, A's mean pass 252413 ns, A wall 7.2 ms)
+summary: B intruded in 0 of 5 rounds; device B was HIGH; priorityCount=3
+gpu_clock dominant_mhz=680 top_mhz=680 below_top_pct=16.67 min_mhz=220 p05_mhz=220 seen_mhz=220,475,680 ms=220:8,475:8,680:80
+
+# stress: 200 rounds of the cross-ring GMEM arm, with the driver's render-mode histogram
+# (TU_DBG_RM_HIST=1) counting what the long batch actually was.  Only the first histogram
+# window and the summary are kept; the point is gmem/binned counts and the reason.
+TU: info: [RM] passes: 24 sysmem: 0 gmem: 24 binned: 24
+TU: info: [RM]   gmem      24  binned    24  TU_DEBUG(GMEM)
+TU: info: [RM] passes: 3336 sysmem: 0 gmem: 3336 binned: 3336
+TU: info: [RM]   gmem    3336  binned  3336  TU_DEBUG(GMEM)
+
+Reading.
+
+* Preemption is enabled on this unit.  Turnip reports MIN(MSM_PARAM_PRIORITIES, 3) = 3, while the
+  raw parameter is 12 = 4 rings, and the LOW queue - submitqueue priority 3, ring 1 - is accepted.
+  A one-ring kernel rejects exactly that.  So the earlier "priorityCount=3, maybe no preemption"
+  hedge was wrong: this is the preemption-enabled case.
+* The same-ring arm is a control, not evidence: MEDIUM and HIGH both land on ring 0, and drm_sched
+  priority within one ring never interrupts a running job.  Its B-after-A result is expected by
+  construction.
+* The cross-ring clear arm is B-after-A in every round: the short batch's fence latency equals the
+  long batch's remaining time (about 7-8 ms of a 10 ms batch) rather than its own ~0.39 ms, while
+  vkQueueSubmit returns in tens of microseconds.  No clear interval is stretched.
+* The cross-ring GMEM arm - the one that matters for 0055 - is also B-after-A in every round.  Its
+  long batch is ~6 ms of 24 GMEM render passes (~250 us each), and the short batch waits out the
+  remainder every time (~4-5 ms of 6.0 ms).  The 200-round stress run is 0 intrusions, with the
+  histogram confirming more than 3000 passes, all gmem and all binned, reason TU_DEBUG(GMEM).  So
+  the tile end - CP_SET_MARKER(USES_GMEM) followed by RM6_BIN_RENDER_END - is not a preemption
+  point that a cross-ring submit can take on this unit.
+* That agrees with the kernel's model: a6xx_flush_yield emits CP_CONTEXT_SWITCH_YIELD once per
+  submit ("yield the floor on command completion"), and the switch is taken at such a yield, i.e.
+  at the batch boundary.  Nothing is inserted inside one submit, marker-bearing or not.
+* Limit of the claim, stated so it is not over-read: this is the behaviour of this kernel and
+  firmware on this unit, measured with the preemption it actually enables.  It does not prove that
+  another a7xx/a740 firmware could not switch at the marker, and it does not replace the upstream
+  contract.  But it does remove the local blocker: on this host the hazard cannot be produced in
+  the batch 0055 edits, so a local-only candidate with an explicit escape hatch (TU_DEBUG) is
+  supported by measurement; an upstream MR still needs the contract.
+
+Reproduce: scripts/rp-preempt-probe.sh (ICD/BENCH/ROUNDS/CLEARS/MIB overridable).

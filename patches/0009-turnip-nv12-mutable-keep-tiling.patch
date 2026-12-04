@@ -1,0 +1,128 @@
+NV12 + MUTABLE_FORMAT: do not drop the image to linear, drop only UBWC
+
+tu_image.cc: in the planar NV12 branch, images with
+VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT got two restrictions at once:
+
+    ubwc_enabled = false;
+    force_linear_tile = true;
+
+The first is necessary and sufficient. The second is redundant, and
+because of it NV12 + MUTABLE + SPARSE_RESIDENTCY could not be created
+at all: patch 0004 refuses creation when tile_mode != TILE6_3, because
+sparse-block addressing describes a tiled layout, and a linear sparse
+image silently reads the wrong addresses.
+
+Why the layout does not change. tu_image_view_init reinterprets the
+same plane 0 as Y8/R8: the comment in the code calls this exactly a
+difference in compression ("the 0'th plane of this format has a
+different UBWC compression"), i.e. the reinterpretation is treated as
+identical in layout. And the layout is built by exactly the same
+format: tu6_plane_format() returns PIPE_FORMAT_Y8_UNORM for plane 0,
+and that same value goes into tu_image_init. The base format of plane 1
+also matches (R8_UNORM / PIPE_FORMAT_R8_UNORM). So only what the data
+is compressed with changes, not the geometry of the planes, and a
+separate tiling prohibition is unnecessary.
+
+What this gives, besides removing the rejection:
+
+ - NV12 + MUTABLE stops being linear. For video this is a common
+   configuration, and the demotion to linear costs bandwidth and
+   tiling.
+ - The only path reachable from vkd3d into the 0004 rejection is
+   removed, so patching vkd3d is not required.
+ - The change is not in a gen2 quirk but in common code: the UBWC
+   refusal stays (that was the point of the branch), only tiling
+   changes. The effect is the same on gen2/g3/a8xx, and 0004 keeps
+   working for all other paths into a linear sparse image.
+
+Verified by measurement, probe N in tests/rp6-vkd3d-sparse-test.c:
+
+    | build                     | N2: NV12+MUTABLE+SPARSE |
+    |---------------------------|-------------------------|
+    | stock                     | SUCCESS                 |
+    | 0004-0008                  | FEATURE_NOT_PRESENT     |
+    | 0004-0008 + this patch    | SUCCESS                 |
+
+The signal is independent of size computation: the 0004 gate in
+tu_image.cc refuses exactly when tile_mode != TILE6_3, so SUCCESS means
+TILE6_3 directly.
+
+Planar layout measurements (probe W) and memreq are given in
+docs/analysis.md, section 18.
+
+Upstream-worthiness: the change removes an unnecessary demotion and
+adds no chip checks, so it is an upstream candidate as a separate
+tu_image.cc fix.
+
+Dropped 30.11.2026, restored 04.12.2026 on the pre-registered gate.
+The drop reason was "no reproducible FPS win", which turned out to be
+unmeasurable rather than absent: the RE4 windows carried no NV12
+traffic at all (identical ram_used), so the drop note set a gate for
+bringing it back - a byte-exact plane view over a tiled NV12 on the
+sampling path plus a traffic measurement. Both now pass natively, no
+game involved (tests/a740-nv12-bench.c, results/nv12-0009-ab.log):
+
+ - correctness: per-plane b2i + readback byte-exact, then sampling
+   through the canonical plane views byte-exact, on the candidate's
+   tiled-no-UBWC mutable image. The views that match what the driver
+   builds are R8_UNORM (luma) and R8G8_UNORM (chroma, plane 1 is
+   PIPE_FORMAT_R8G8_UNORM, tu_image.cc); R8_UINT, R16_UINT and
+   R16G16_* read 0xFFFF back from a real NV12 image, so the drop
+   note's R8/Y8-integer probe class cannot even be asked of them.
+ - price at 1920x1080, ABBA against the p61 line, 3 rounds, all runs
+   dominant 680 MHz: mutable phase -17.55% gpu_ns (delta 15x the
+   candidate spread), layout-mismatch copy phase -53.75% (216x),
+   the untouched plain control -0.91% (within noise), and the sparse
+   + layout suite stays 94 EXACT / 0 MISMATCH on the candidate .so.
+
+The hunk is small and stays in its pre-0050 context: at the 0008
+stage, where this patch sits in sorted order, the next branch reads
+`} else if (!mutable_ubwc_fc) {` (0050 renames that variable later in
+the stack).
+
+p63 shipped the original body unchanged, and that left two texts in the
+tree describing the line this patch deletes: the comment above the branch
+still said "We have to fall back to linear always", and the perf_debug()
+message still said "Disabling UBWC and tiling" - a demotion that no
+longer happens, and a lie in any TU_DEBUG=perf log. p64 folds both into
+this patch instead of carrying a separate text-only patch, so the comment
+says what the code does: the image loses UBWC, the plane geometry does not
+change, the tiles stay. Comment and message only - the behaviour, the
+measured numbers and the upstream-worthiness argument above are unchanged;
+the .so differs from p63 by that one string in the binary.
+Relations: builds on 0004 - it removes the only path reachable from
+vkd3d into the rejection that patch introduces. Applies standalone even
+without 0004.
+
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+index f6449ea50e4..6473934866e 100644
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -557,22 +557,22 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+                                                    fmt_list)) {
+          bool mutable_ubwc_fc = device->physical_device->info->props.ubwc_all_formats_compatible;
+ 
+-         /* NV12 uses a special compression scheme for the Y channel which
+-          * doesn't support reinterpretation. We have to fall back to linear
+-          * always.
++         /* NV12's Y plane uses a compression scheme which does not support
++          * reinterpretation, so this image must lose UBWC.  Only UBWC: the
++          * plane geometry does not depend on which view reads it (plane 0 is
++          * reinterpreted as Y8/R8, plane 1 stays R8_UNORM), so the tiling stays.
+           */
+          if (pCreateInfo->format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM) {
+             if (ubwc_enabled) {
+                perf_debug(
+                   device,
+-                  "Disabling UBWC and tiling on %dx%d %s resource due to mutable formats "
++                  "Disabling UBWC on %dx%d %s resource due to mutable formats "
+                   "(fmt list %s)",
+                   image->vk.extent.width, image->vk.extent.height,
+                   util_format_name(vk_format_to_pipe_format(image->vk.format)),
+                   fmt_list ? "present" : "missing");
+             }
+             ubwc_enabled = false;
+-            force_linear_tile = true;
+          } else if (!mutable_ubwc_fc) {
+             if (ubwc_enabled) {
+                if (fmt_list && fmt_list->viewFormatCount == 2) {

@@ -1,0 +1,200 @@
+================================================================================
+The per-tile wait before RM6_BIN_RENDER_END: what kind of wait it would take,
+and what the correctness gate can and cannot say here.
+2026-12-03, A740, a740-rp-bench (five-pass deferred chain) + a740-tile-resolve-probe.
+================================================================================
+
+`results/rp-tile-end-wfi.log` attributed 16 of a GMEM chain frame's 27
+CP_WAIT_FOR_IDLE to one line and priced deleting it at -8.36%. Its closing
+suggestion was to replace the full idle with a cheaper wait that keeps the same
+guarantee. This log tests that suggestion, and records the state of the
+correctness gate that any variant has to pass - including a retraction, because
+the first version of the gate's "under pressure" mode tested nothing.
+
+--------------------------------------------------------------------------------
+1. The cost is the stall, not the strength of the wait
+--------------------------------------------------------------------------------
+Same `.so` for every arm, differing only in `TU_DEBUG`, so the arms cannot
+differ by anything but the packet: `out/tile-end-wmr` (branch
+`tile-end-wmr-probe` off `d2329b73679`, tip `efcbbd102dd`, `.so` sha256
+ec6a0d186cf01607e1033d64d394dced9dc0ead29f30bde4cbec60a1441ffa29,
+`patches/diag/0030-tile-end-wfi-arms.patch`):
+
+  (default)                CP_WAIT_FOR_IDLE            what ships
+  TU_DEBUG=wmr_tile_end    CP_WAIT_MEM_WRITES (0x12)   "writes complete", no idle
+  TU_DEBUG=nowait_tile_end nothing                     the upper bound of the prize
+
+gpu_ns, median of 5 rounds of 4 000 cycles, ABBA, shape 0 (five-pass chain, 16
+tiles at 1600x900), all rounds at the top clock state (680 MHz dominant, p05
+680 MHz, worst share below top 3.7%):
+
+  arm                     gpu_ns median   per round                                   delta              same-arm floor
+  baseline (WFI)          774 270         773749 774270 774062 775312 775208          -                  1 563 ns
+  wmr_tile_end            706 302         706302 706302 707083 707447 706197          -67 968 (-8.78%)
+  baseline (WFI)          774 843         774218 775312 774843 774479 775520          -                  1 406 ns
+  nowait_tile_end         704 999         704635 704999 705833 706041 704635          -69 844 (-9.01%)
+  SYSMEM control          653 749 -> 654 479   (line never runs in SYSMEM)            +730 (+0.11%)      1 771 ns
+
+  - Both arms are far outside their floors: 43 and 50 times the same-arm spread.
+  - The two arms are 1 303 ns apart, which is *below* both floors (1 563 and
+    1 406 ns). This session cannot distinguish CP_WAIT_MEM_WRITES from not
+    waiting at all, while both are ~68 us away from the shipped packet.
+  - The SYSMEM control is inert, so the gain is the tile path and not the flag
+    plumbing.
+
+Reading, and it kills the suggestion rather than confirming it: a weaker wait
+does not buy back part of the prize at reduced risk, it buys back essentially
+all of it, which means `CP_WAIT_MEM_WRITES` is not waiting for the tile at all.
+That is what the packet means - `adreno_pm4.xml:463` documents it as "wait for
+memory writes to complete", i.e. system-memory writes, while the thing in front
+of `RM6_BIN_RENDER_END` has to order GMEM writes made by the tile's draws. Per
+tile the shipped wait costs 4 248 ns and the whole 16-tile frame 68 us; there is
+no packet in the vocabulary that orders the render pipeline more cheaply, so the
+narrowing has to come from waiting *less often*, not from waiting *less hard*.
+
+Independent reproduction of the original number: -8.78%/-9.01% here against
+-8.36% in the 0029 session, two builds and two sessions, same floor scale.
+
+--------------------------------------------------------------------------------
+2. Correctness gate: built, validated on the unpatched driver, run on both arms
+--------------------------------------------------------------------------------
+`tests/a740-tile-resolve-probe.c` (binary sha256
+61cf98b227aaf9fc6bbfa5bdae96d0d69ef12a55beb612de5842030cf7fe3cc8) renders a
+chain of passes where pass N+1 samples what pass N stored, with a CPU-side
+bit-exact expectation for every pixel of every iteration, at sizes that put 16
+and more tiles in the pass. Two things it needed before it could be evidence:
+
+  - `vkInvalidateMappedMemoryRanges` before reading the readback buffer. The
+    device's host-visible cached memory type is
+    `DEVICE_LOCAL|HOST_VISIBLE|HOST_CACHED` *without* `HOST_COHERENT` (printed
+    by the throwaway diagnostic), so without an invalidate the CPU can read
+    stale zeros and a correct driver looks broken.
+  - `precision highp int;` in the shaders. GLSL ES gives `int` no default
+    precision in a fragment shader and this device runs an unqualified one at
+    16 bits: measured, a 32-bit hash came out with its low half duplicated
+    (want `53847a61`, got `7a617a61`), and a variant identical except for the
+    qualifier passed. A probe cannot detect a driver bug while its own expected
+    values are wrong.
+
+Gate (`scripts/tile-resolve-gate.sh`, 2 000 iterations per case, GMEM and
+SYSMEM, one submit per chain and per pass, 640x512 / 1600x900 / 2560x1440,
+5 and 8 passes), baseline = `out/mode-replay-k2m` (`.so` sha256
+1465b8850ab1d552b36a86766ab614f813d0d5ad76fb70c5fb43eb879e7bcead), candidate =
+`out/tile-end-wmr`:
+
+  candidate TU_DEBUG=wmr_tile_end     12/12 cases exit 0, both arms clean
+  candidate TU_DEBUG=nowait_tile_end  12/12 cases exit 0, both arms clean
+  78 192 640 000 pixel checks across the two runs, 0 mismatches
+
+The baseline passing every case is the precondition, not a courtesy: 0052 was
+stranded by a probe that failed on the unpatched driver and therefore validated
+nothing.
+
+What this does NOT establish. The probe shows that in this workload, under
+normal scheduling, removing the wait does not corrupt pixels. The reason the
+wait may exist is not this workload: commit `b6432a6c66e` ("add missing
+USES_GMEM flag and BIN_RENDER_END markers") is what introduced the marker
+around it, and `adreno_pm4.xml` documents `CP_SET_MARKER_0.USES_GMEM` as "used
+by preemption to determine if GMEM needs to be saved or not". A pixel-perfect
+run without preemption is silent about that hazard. Neither arm is a candidate
+on this evidence, and neither is refuted by it.
+
+--------------------------------------------------------------------------------
+3. Retracted: the earlier "under pressure" pass, and the GPU faults it happened next to
+--------------------------------------------------------------------------------
+An earlier run of the same gate with `PRESSURE=1` also reported both arms clean,
+with a second process hammering the GPU. That verdict is withdrawn, for two
+independent reasons found afterwards.
+
+(a) There was no pressure. The gate's pressure mode started a second GPU
+process and the measurement says nothing competed inside a batch: the hog's own
+per-batch gpu_ns, GPU timestamps from inside its own batches, was 777 395 ns
+alone and 774 270 ns with three GPU-saturating competitors
+(`scripts/tile-resolve-pressure-check.sh`), -0.4%. If another context had run
+inside those batches the number would have inflated by hundreds of
+milliseconds, because the competing processes were CPU-bound per iteration and
+the batches were 777 us. Contexts here are time-sliced at batch granularity;
+whether the kernel can preempt at tile level at all is not readable on this host
+(`/sys/kernel/debug/dri` is root-only and the dmesg ring no longer holds the
+adreno init lines), so nothing in this repository can currently produce the one
+condition the wait is documented to protect against.
+
+(b) The same window contained GPU hangs. dmesg carries 8 faults at kernel time
+95 007-95 463, all `gpu fault ring 2 ... status 00E504E7` with identical
+`ib1 00000001032C6000 ib2 00000001032CBC30`, each followed by `hangcheck recover!`
+naming `offending task: a740-rp-bench`; a 9th appeared later, same signature. They fall
+in the window of the pressure experiments. They are now attributed, and it is the
+harness: `scripts/gpu-concurrency-matrix.sh` pins both drivers in a two-client run, 4
+repeats per cell -
+
+  hog driver        probe driver        device-lost   new faults
+  27-dev baseline   27-dev baseline     0/4           0
+  27-dev baseline   27-dev wmr arm      0/4           0
+  27-dev wmr arm    27-dev wmr arm      0/4           0
+  system ICD        27-dev baseline     2/4           +2
+  system ICD        27-dev wmr arm      4/4           +4
+  system ICD        no second client    0/4           0
+
+The system ICD is `mesa-vulkan-drivers-26.2.6-1.fc44`, `/usr/lib64/libvulkan_freedreno.so`
+- not a build from this line. A 26.2.6 client plus a second client loses the device and
+the kernel recovers; the same 26.2.6 client alone is clean, and two clients on our own
+builds are clean in twelve runs including the unpatched one. The gate's first pressure
+mode launched its competitor without `VK_DRIVER_FILES`, so the competitor ran on the
+system ICD - the fault cells, repeated for every case. So the faults came from mixing
+driver versions in one experiment, not from the wait, not from the patch, and not from a
+killed client (12 controlled kill scenarios on three drivers: 0 faults).
+
+Rule that came out of it, enforced in the scripts: every process in an experiment gets
+its `VK_DRIVER_FILES` named (`HOG_ICD` in the gate, defaulting to the arm under test),
+because a helper that silently falls back to the system driver turns a correctness run
+into a two-version concurrency test nobody intended.
+
+Any result produced next to those faults gets re-run before being quoted; the numbers in
+section 1 and 2 come from clean-dmesg sessions and the prize reproduces the earlier one.
+
+Consequence for the gate script: the pressure mode must not terminate clients
+with work in flight, and it must not claim to be a preemption test without
+measuring overlap. Both are enforced now - competitors run to a bounded cycle
+count and the mode reports the hog's gpu_ns inflation and refuses the label
+below 5%.
+
+--------------------------------------------------------------------------------
+4. What is left on this line
+--------------------------------------------------------------------------------
+- Waiting *less hard* is closed: no cheaper packet orders the render pipeline
+  (section 1).
+- Waiting *less often* is unpriced and is the only narrowing left: wait on the
+  last tile of a pass only; wait only where a store feeds a later pass. Both
+  are legality questions, not measurement questions, and the legality argument
+  is about preemption, which this host cannot reproduce (section 3a). They stay
+  in `0055` as priced-but-unshippable until a machine or an upstream reading of
+  the CP state machine settles it.
+- The gate itself is now usable for other work: it is fast (0.35 s for 28.8M
+  pixels), passes on the unpatched driver, and brackets GMEM/SYSMEM, one-submit
+  and many-submit, 5 and 8 pass chains. It is the functional gate 0052 needs.
+
+--------------------------------------------------------------------------------
+5. Reproduce
+--------------------------------------------------------------------------------
+Pricing (one .so, three arms):
+  ICD=$PWD/out/tile-end-wmr/freedreno_icd.hostout.json
+  BASE_ICD=$ICD CAND_ICD=$ICD BASE_ENV='TU_AUTOTUNE_ALGO=prefer_gmem' \
+  CAND_ENV='TU_AUTOTUNE_ALGO=prefer_gmem TU_DEBUG=wmr_tile_end' \
+  ROUNDS=5 RP_SHAPE=0 RP_CYCLES=4000 OUTDIR=/tmp/opencode/rp-bench/wmr-s0g scripts/run-rp-bench-ab.sh
+  CAND_ENV='TU_AUTOTUNE_ALGO=prefer_gmem TU_DEBUG=nowait_tile_end' \
+  ... OUTDIR=/tmp/opencode/rp-bench/nowait-s0g ...
+  BASE_ENV='TU_AUTOTUNE_ALGO=prefer_sysmem' ... OUTDIR=/tmp/opencode/rp-bench/wmr-s0s ...
+  python3 scripts/rp-ab-pair-summary.py /tmp/opencode/rp-bench/{wmr-s0g,nowait-s0g,wmr-s0s}
+
+Gate:
+  BASE_ICD=$PWD/out/mode-replay-k2m/freedreno_icd.hostout.json \
+  CAND_ICD=$PWD/out/tile-end-wmr/freedreno_icd.hostout.json \
+  CAND_ENV='TU_DEBUG=wmr_tile_end' ITER=2000 scripts/tile-resolve-gate.sh
+
+Was there overlap, was there a fault:
+  ICD=$PWD/out/mode-replay-k2m/freedreno_icd.hostout.json scripts/tile-resolve-pressure-check.sh
+  PHASES="base_run base_kill cand_kill stock_kill" scripts/gpu-fault-attribution.sh
+  CELLS="A B C D E F" REPEATS=4 scripts/gpu-concurrency-matrix.sh
+
+Binaries: probe 61cf98b227aa..., rp-bench 524d76844237..., driver .so as quoted
+above. Branch `tile-end-wmr-probe` tip `efcbbd102dd` off `d2329b73679`.

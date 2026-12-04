@@ -1,0 +1,143 @@
+Emit the LRZ buffer flip once per tile loop instead of once per tile.
+
+Only the first tile of a gmem renderpass can use an LRZ buffer flip, and turnip
+already makes the hardware see exactly one: tu_lrz_before_tiles() sets
+TU_PREDICATE_FIRST_TILE, tu_lrz_before_tile() guards FD_LRZ_FLIP with
+CP_COND_REG_EXEC(PRED_TEST, FIRST_TILE) and clears the bit again.  From the
+second tile on that predicate is clear and can never be set by anything else -
+the bit has no other user in the tree - so every tile after the first carries
+12 dwords that cannot do anything: 3 + 3 dwords of nested CP_COND_REG_EXEC, a
+2-dword CP_EVENT_WRITE7 that is skipped, and a 4-dword CP_REG_TEST that rewrites
+an already-clear bit.  Setting that bit costs 4 more dwords per renderpass.
+
+The driver knows at record time which tile is the first one of the tile loop, so
+the predicate becomes a flag in tu_lrz_state: tu_lrz_before_tiles() arms it and
+tu_lrz_before_tile() consumes it on the first tile that emits LRZ state, emitting
+the flip there.  What has to be reproduced is the predicate, not the tile index:
+tile_idx == 0 would be wrong for a renderpass that was suspended and resumed on
+a subset of the tiles, where the tile loop is emitted a second time,
+tu_lrz_before_tiles() runs again and the old code flips again.  The flag is
+consumed even when reuse_previous_state suppresses the flip, which is what the
+old unconditional predicate clear did.
+
+The CB_ENABLED cond_exec stays: that predicate is decided at run time by the
+dynamic-concurrent-binning patchpoint, so the CPU cannot fold it away.  The
+emission point is unchanged - after tu6_emit_lrz_buffer() and before
+tu_lrz_emit_view_info(), where this flip pairs with the BV-side flip in
+tu_lrz_tiling_begin() - so the surviving packet sits exactly where it sat in the
+stream before.  Bit 5 of enum tu_predicate_bit is retired without renumbering
+the bits below it.
+
+Expected command-stream effect, per gmem renderpass with an LRZ image and N
+emitted tiles and no reuse of the previous LRZ state: CP_COND_REG_EXEC -(2N-1),
+CP_REG_TEST -(N+1), CP_EVENT_WRITE7 -(N-1), total -(12N-1) dwords.  With
+reuse_previous_state (depth LOAD_OP_LOAD) no flip was ever emitted, so only the
+predicate clears go: CP_REG_TEST -(N+1), -(4N+4) dwords.  A single-tile
+renderpass still keeps its outer cond_exec and its event, so it saves 11 dwords
+(the formula with N=1), and nothing at all changes on A6XX, where
+before_tiles() returns before the flag and the A7XX-only block in before_tile()
+is not compiled in.
+
+Status: built for A740 from dc235840b19 + 0051 + 0050 with no new warnings, and
+the functional gate for it, tests/a740-lrz-tile-probe.c (single tile, many
+tiles, a second draw behind the first under COMPARE_OP_LESS, and a second
+renderpass with LOAD_OP_LOAD for reuse_previous_state), builds and is not run
+yet.  The measurement that decides whether this is worth shipping is the RD
+census in scripts/run-lrz-tile-census.sh against the counts above, followed by
+that probe and the depth/LRZ subsets of CTS; both are deferred here because the
+host ran out of memory for device work on 2026-12-01.  No GPU-time or FPS claim.
+
+Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
+Independent of 0050 and 0051: it touches tu_lrz.cc, tu_lrz.h and tu_common.h,
+which neither of them edits.
+
+diff --git a/src/freedreno/vulkan/tu_common.h b/src/freedreno/vulkan/tu_common.h
+index dfa46d8b359..eafd3a31770 100644
+--- a/src/freedreno/vulkan/tu_common.h
++++ b/src/freedreno/vulkan/tu_common.h
+@@ -155,7 +155,11 @@ enum tu_predicate_bit {
+    TU_PREDICATE_CB_ENABLED = 2,
+    TU_PREDICATE_VTX_STATS_RUNNING = 3,
+    TU_PREDICATE_VTX_STATS_NOT_RUNNING = 4,
+-   TU_PREDICATE_FIRST_TILE = 5,
++   /* Bit 5 was TU_PREDICATE_FIRST_TILE, used to emit the LRZ buffer flip on the
++    * first tile only. The driver knows which tile is first at record time, so
++    * it is a flag in tu_lrz_state now; the numbering of the bits below is left
++    * alone.
++    */
+    TU_PREDICATE_SUBSAMPLED_FAST_STORE = 6,
+    TU_PREDICATE_SUBSAMPLED_NO_FAST_STORE = 7,
+    TU_PREDICATE_NON_SUBSAMPLED_FAST_STORE = 8,
+diff --git a/src/freedreno/vulkan/tu_lrz.cc b/src/freedreno/vulkan/tu_lrz.cc
+index 92b24538f06..fd2c118ce6e 100644
+--- a/src/freedreno/vulkan/tu_lrz.cc
++++ b/src/freedreno/vulkan/tu_lrz.cc
+@@ -716,7 +716,11 @@ tu_lrz_before_tiles(struct tu_cmd_buffer *cmd, struct tu_cs *cs, bool use_cb)
+    if (CHIP < A7XX)
+       return;
+ 
+-   tu7_set_pred_bit(cs, TU_PREDICATE_FIRST_TILE, true);
++   /* Arm the flip for the tiles emitted below. This stays before the
++    * !image_view return so that it covers every tile loop, like the predicate
++    * it replaced did.
++    */
++   cmd->state.lrz.tile_flip_pending = true;
+ 
+    if (!cmd->state.lrz.image_view)
+       return;
+@@ -786,20 +790,22 @@ tu_lrz_before_tile(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+ 
+       if (CHIP >= A7XX) {
+          /* If CB is dynamically enabled, then flip the buffer BR is using.
+-          * This pairs with the LRZ flip in tu_lrz_tiling_begin. FIRST_TILE is
+-          * cleared in tu_lrz_before_tiles().
++          * This pairs with the LRZ flip in tu_lrz_tiling_begin. A flip is only
++          * useful for the first tile of the tile loop, so instead of guarding
++          * it with a predicate on every tile, it is emitted once and the
++          * driver-side flag is consumed here whether or not the flip happens:
++          * reuse_previous_state is what the predicate used to gate on top.
+           */
+-         if (!lrz->reuse_previous_state) {
+-            tu_cond_exec_start(cs, CP_COND_REG_EXEC_0_MODE(PRED_TEST) |
+-                                   CP_COND_REG_EXEC_0_PRED_BIT(TU_PREDICATE_CB_ENABLED));
+-            tu_cond_exec_start(cs, CP_COND_REG_EXEC_0_MODE(PRED_TEST) |
+-                                   CP_COND_REG_EXEC_0_PRED_BIT(TU_PREDICATE_FIRST_TILE));
+-            tu_emit_event_write<CHIP>(cmd, cs, FD_LRZ_FLIP);
+-            tu_cond_exec_end(cs);
+-            tu_cond_exec_end(cs);
++         if (lrz->tile_flip_pending) {
++            lrz->tile_flip_pending = false;
++
++            if (!lrz->reuse_previous_state) {
++               tu_cond_exec_start(cs, CP_COND_REG_EXEC_0_MODE(PRED_TEST) |
++                                      CP_COND_REG_EXEC_0_PRED_BIT(TU_PREDICATE_CB_ENABLED));
++               tu_emit_event_write<CHIP>(cmd, cs, FD_LRZ_FLIP);
++               tu_cond_exec_end(cs);
++            }
+          }
+-
+-         tu7_set_pred_bit(cs, TU_PREDICATE_FIRST_TILE, false);
+       }
+ 
+       tu_lrz_emit_view_info(cmd, cs);
+diff --git a/src/freedreno/vulkan/tu_lrz.h b/src/freedreno/vulkan/tu_lrz.h
+index c475655d952..b132c8cb53f 100644
+--- a/src/freedreno/vulkan/tu_lrz.h
++++ b/src/freedreno/vulkan/tu_lrz.h
+@@ -45,6 +45,16 @@ struct tu_lrz_state
+    bool reuse_previous_state : 1;
+    bool gpu_dir_set : 1;
+ 
++   /* Whether the LRZ buffer flip for the current tile loop still has to be
++    * emitted. tu_lrz_before_tiles() arms it and tu_lrz_before_tile() consumes
++    * it on the first tile it emits, because a flip only has an effect on the
++    * first tile. It replaces the CP-side TU_PREDICATE_FIRST_TILE: the point is
++    * that the tile loop was started, not that the tile index is zero, so a
++    * renderpass resumed after being suspended (tu_restore_suspended_pass)
++    * re-arms it and flips again, exactly like the predicate did.
++    */
++   bool tile_flip_pending : 1;
++
+    bool color_written_with_z_test : 1;
+    bool has_lrz_write_with_skipped_color_writes : 1;
+ 

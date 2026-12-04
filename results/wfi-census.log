@@ -1,0 +1,92 @@
+A740 WFI census, driver-only diagnostic (2026-11-30)
+
+Source: Mesa a740-opt commit dc235840b19deb87d6a718fe8625c11d6dec86b6
+(0009 reverted). Diagnostic patch: patches/diag/0027-wfi-census.patch.
+Runner: scripts/run-wfi-census.sh. Build: podman, build/ccache under /tmp,
+-j2. Driver copied immediately after build to out/wfi-census/.
+libvulkan_freedreno.so sha256:
+cdbf59e0822bb7000be72dc49360a8794f1598e06a59ab54585d02674c492c95
+
+Scope: deterministic Vulkan workloads clear, i2b, secondary, cmdbuf from
+tests/a740-candidates-bench.c. TU_DEBUG=wfi_census logs both:
+- bit requests in tu_flush_for_stage(), with call site and raw stage masks;
+- packets actually emitted by tu_cs_emit_wfi() and tu6_emit_flushes(), tagged
+  with the emission site (prologue, flush:main, generic_clear_front, timestamp)
+  and kind (wfi, subpass_fence, wait_for_br).
+The fprintf traffic perturbs timing, so the medians below are only a sanity
+check that all workloads ran; they are NOT clean performance evidence and no
+FPS claim is made.
+
+Stage mask values:
+  0x00000001 TOP_OF_PIPE
+  0x00000400 COLOR_ATTACHMENT_OUTPUT
+  0x00002000 BOTTOM_OF_PIPE
+  0x00010000 ALL_COMMANDS
+
+Bit requests from tu_flush_for_stage() (per full run):
+  workload  site      reason                         count  raw stage masks
+  clear     subpass   promote-src-all-invalidate         1  1 -> 10000, 10000 -> 2000
+  clear     subpass   reverse-bv-wfi                     1  same start barrier
+  i2b       barrier   reverse-bv-wfi                     1  10000 -> 10000 (setup CB)
+  secondary subpass   promote-src-all-invalidate         1  1 -> 10000, 10000 -> 2000
+  secondary subpass   reverse-bv-wfi                     1  same start barrier
+  cmdbuf    subpass   promote-src-all-invalidate      7072  1 -> 10000
+  cmdbuf    subpass   reverse-bv-wfi                  7072  same start barrier
+  cmdbuf    barrier   reverse-bv-wfi                  7072  400 -> 10000
+
+Actually emitted sync packets (per full run):
+  workload  prologue  flush:main  generic_clear_front  timestamp  subpass_fence
+  clear            2           1                    1          2              1
+  i2b              4           3                    0          2              0
+  secondary        2           1                    0          2              1
+  cmdbuf       14144       14144                 7072        442           7072
+
+All rows except subpass_fence are full CP_WAIT_FOR_IDLE packets. The
+subpass_fence row is FD_SUBPASS_FENCE / FD_SUBPASS_SLICE_FENCE, not a WFI.
+No wait_for_br packet was emitted in these runs even though reverse-bv-wfi
+sets that bit; the concurrent-binning path is not taken with this workload
+configuration.
+
+cmdbuf uses 32 primary command buffers, 20 warmup + 200 timed iterations, and
+is re-recorded every iteration: 32 * 221 = 7072 per CB class. Per recorded CB
+that is 2 prologue WFI + 2 flush:main WFI + 1 generic-clear-front WFI and 1
+subpass fence; the 442 timestamp WFI are 2 per batch (221 batches), added by
+the benchmark itself. The renderpass end barrier (10000 -> 2000,
+non_fb_local=1) produces no reverse request and no emitted WFI.
+
+Request-to-packet check on cmdbuf:
+- 14144 reverse-bv-wfi requests map 1:1 to 14144 full WFI in flush:main.
+- 7072 promote-src-all-invalidate events are stage promotions, not extra
+  packets; they do not double the WFI count.
+- The 7072 clear-front WFI and 14144 prologue WFI come from separate emission
+  sites and are not counted by tu_flush_for_stage().
+
+Diagnostic timing only (ns, median / p5 / p95):
+  clear      cpu 117812 / 112760 / 159167   gpu  61041 /  60572 /  61093
+  i2b        cpu 117760 / 114895 / 162188   gpu  51145 /  50416 /  51979
+  secondary  cpu  69270 /  63802 / 104011   gpu  14427 /  14270 /  32031
+  cmdbuf     cpu 3695157 / 2299531 / 4673646 gpu 1625885 / 713802 / 1652812
+
+Interpretation:
+- The start barrier (TOP_OF_PIPE -> ALL_COMMANDS from an UNDEFINED attachment
+  layout) emits an incoherent CCU clean/invalidate set. tu_flush_for_stage()
+  promotes the source from BV_CP to BR and then requests a reverse-BV full WFI
+  plus WAIT_FOR_BR. This is upstream's deliberate external-dependency path,
+  not a stale bookkeeping bit; the prologue WFI happens before this clean.
+- The end barrier (ALL_COMMANDS -> BOTTOM_OF_PIPE) does not emit a WFI.
+- The explicit legacy COLOR_ATTACHMENT_OUTPUT -> ALL_COMMANDS barrier with
+  dstAccess MEMORY_READ maps to broad sysmem/UCHE/CCU/CCHE/RTU read domains.
+  Its BR -> BV_CP reverse WFI is needed for the execution dependency and for
+  the invalidates that make the render target visible to later reads.
+- The i2b hit is in one-time setup, not the timed copy loop.
+- Packet-level census confirms there is no hidden double emission to fold:
+  the requested reverse waits map one-to-one to emitted WFI, and the sites are
+  separated by real GPU work (CCU clean/invalidate and the clear itself).
+
+Conclusion: no safe narrow WFI reduction was found. Refactoring can improve
+readability or make the bit-request logic table-testable, but it cannot remove
+packets by merging two requests that already coalesce before emission. Do not
+remove full WFI, WAIT_FOR_BR, or promote logic on A740 without new evidence.
+WFI-reduction line closed as a negative diagnostic result.
+
+Raw logs: results/raw/wfi-census/ (gitignored).

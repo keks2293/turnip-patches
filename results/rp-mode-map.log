@@ -1,0 +1,54 @@
+shape 2 (one forward pass, colour+depth, depth test): GMEM vs SYSMEM, gpu_ns median of clock-clean runs
+cell = gmem/sysmem  price of GMEM relative to SYSMEM
+  '<' GMEM slower beyond the noise floor   '>' SYSMEM slower   '=' inseparable
+
+area        tiles                  draws=4                 draws=8                draws=16                draws=32
+   320x256     1 13515/13697 -1%= [never tuned]18802/14192 +32%< [est G]24453/16249 +50%< [est G]34947/24322 +44%< [est G]
+   640x512     2 33385/33333 +0%= [never tuned]57265/34739 +65%< [est G]82161/40572 +103%< [est G]120729/55833 +116%< [est G]
+  1280x720     4 85624/85468 +0%= [never tuned]144322/95520 +51%< [est G]165598/116770 +42%< [est G]208072/159166 +31%< [est G]
+  1600x900     5 138385/138333 +0%= [never tuned]224921/158020 +42%< [est G]285208/197291 +45%< [est G]427499/275520 +55%< [est G]
+ 1920x1080    10 197187/196718 +0%= [never tuned]302187/222812 +36%< [est G]356302/274062 +30%< [est G]464895/377395 +23%< [est G]
+ 2560x1440    14 366093/365989 +0%= [never tuned]525677/420052 +25%< [est G]614687/529114 +16%< [est G]795807/745885 +7%< [est G]
+
+shape 2 (one forward pass, colour+depth, depth test)  [ts]: GMEM vs SYSMEM, gpu_ns median of clock-clean runs
+cell = gmem/sysmem  price of GMEM relative to SYSMEM
+  '<' GMEM slower beyond the noise floor   '>' SYSMEM slower   '=' inseparable
+
+area        tiles                  draws=4
+   320x256     1 18255/13802 +32%< [est G]
+   640x512     2 46718/33541 +39%< [est G]
+  1280x720     4 133489/85494 +56%< [est G]
+  1600x900     5 204270/138593 +47%< [est G]
+ 1920x1080    10 275104/196900 +40%< [est G]
+ 2560x1440    14 479270/366874 +31%< [est G]
+
+shape 3 (one blended pass, colour loaded and stored): GMEM vs SYSMEM, gpu_ns median of clock-clean runs
+cell = gmem/sysmem  price of GMEM relative to SYSMEM
+  '<' GMEM slower beyond the noise floor   '>' SYSMEM slower   '=' inseparable
+
+area        tiles                  draws=4                 draws=8                draws=16                draws=32
+   320x256     1 21093/22760 -7%+ [never tuned]30468/41171 -26%+ [est G]51614/70468 -27%+ [est G]93854/149088 -37%+ [est G]
+   640x512     2 68697/70729 -3%= [never tuned]99817/137630 -27%+ [est G]184218/273254 -33%+ [est G]352968/540260 -35%+ [est G]
+  1280x720     2 171562/172864 -1%= [never tuned]249010/352604 -29%+ [est G]478020/691979 -31%+ [est G]936249/1373489 -32%+ [est G]
+  1600x900     2 252135/263437 -4%= [never tuned]389322/517499 -25%+ [est G]749739/1037343 -28%+ [est G]1470364/2059114 -29%+ [est G]
+ 1920x1080     6 356614/346562 +3%= [never tuned]578437/724583 -20%+ [est G]1091249/1431302 -24%+ [est G]2130260/2853489 -25%+ [est G]
+ 2560x1440     6 653437/661406 -1%= [never tuned]1028697/1300885 -21%+ [est G]1961145/2511822 -22%+ [est G]3800937/5077083 -25%+ [est G]
+
+shape 3 (one blended pass, colour loaded and stored)  [ts]: GMEM vs SYSMEM, gpu_ns median of clock-clean runs
+cell = gmem/sysmem  price of GMEM relative to SYSMEM
+  '<' GMEM slower beyond the noise floor   '>' SYSMEM slower   '=' inseparable
+
+area        tiles                  draws=4
+   320x256     1 19895/21457 -7%= [est G]
+   640x512     2 57656/70390 -18%+ [est G]
+  1280x720     2 134322/169635 -21%+ [est G]
+  1600x900     2 209322/263958 -21%+ [est G]
+ 1920x1080     6 322291/340833 -5%+ [est G]
+ 2560x1440     6 569166/640052 -11%+ [est G]
+
+The price is (gmem - sysmem)/sysmem over the medians of clock-clean runs;
+a cell is marked only when the difference exceeds the widest same-mode
+spread in that cell.  tiles = render area / bin, and in the GMEM stream
+cffdump counts 1+tiles CP_DRAW_INDX_OFFSET per draw (measured: shape 2 at
+1600x900 has 5 tiles and 48 draws for 8 draws of work, shape 3 has 2 tiles
+and 16), i.e. the draw state is re-emitted once per bin.

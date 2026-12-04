@@ -1,0 +1,20 @@
+Diagnostic A/B only: revert patch 0009 for the NV12 cutscene experiment.
+
+Applies to the local ship stack 1b007224a0a (0001-0014). Restores the
+force_linear_tile fallback that 0009 removed, so NV12 + MUTABLE gets the
+pre-0009 linear layout. This is not a patch candidate: on gen2 it recreates
+the 0004 sparse-linear rejection for NV12 + MUTABLE + SPARSE, which is why a
+separate diagnostic gate relaxation is needed for the "linear" build.
+
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+index f10b743ac1d..e281bca3db6 100644
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -578,6 +578,7 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+                   fmt_list ? "present" : "missing");
+             }
+             ubwc_enabled = false;
++            force_linear_tile = true;
+          } else if (!mutable_ubwc_fc) {
+             if (ubwc_enabled) {
+                if (fmt_list && fmt_list->viewFormatCount == 2) {

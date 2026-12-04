@@ -1,0 +1,1043 @@
+# A740 / Turnip Driver Optimization Backlog (non-DGC)
+
+Date: 2026-11-29  
+Scope: general Turnip (freedreno Vulkan) optimization opportunities for Adreno A740 / A7xx gen2, excluding `VK_EXT_device_generated_commands` / DGC implementation work.  
+Baseline inspected: `/tmp/opencode/mesa27-a740-opt`, branch `a740-opt`, commit `1b007224a0a` ("armada: the local ship stack 0001-0014, on top of Mesa 27").  
+Evidence labels: `[measured]` = artifact/measurement in workspace, `[code]` = verified in source, `[hypothesis]` = plausible but not measured.
+
+## Goals
+
+- Improve A740 driver performance, robustness, and capability coverage in general, not for one title.
+- Prefer changes that can be measured with repeatable A/B runs and/or packet/counter deltas.
+- Keep DGC separate. Do not mix DGC commits or debug instrumentation into this branch.
+
+## Already Closed / Do Not Re-open
+
+| Area | Status | Evidence | Why closed |
+|---|---|---|---|
+| Generic driver drirc/env knobs | `[measured]` closed | `turnip-patches/docs/findings-2026-11-19.md` §6.1, §13, §15.7; `turnip-patches/results/series-*.txt` | softfloat off, FL 11_1, prefer_gmem, governor, autotune, `TU_MAX_DRAW_STATES`, inline-uniform preamble, gen3 props: ~0; `big_gmem` ~-12%; uncached-as-cache-coherent off ~-8%; `enable_tp_ubwc_flag_hint` caused artifacts. |
+| RE4 memory-latency wall characterization | `[measured]` closed as diagnosis | `turnip-patches/docs/fdperf-a7xx.md` | UCHE 90% busy, 39% arbiter stall, ~220 ns UCHE→VBIF, DRAM read ~15.1 GB/s (~30% peak), texture reads 81% of DRAM reads. Not a pure bandwidth wall. |
+| UBWC format coverage | `[measured/code]` mostly at HW ceiling | ship stack 0005/0010/0011/0012/0014; `tu_image.cc:396-468`, `:545+` | 44/72 vkd3d classes have UBWC, no class is linear. Remaining 28 blocked by HW/layout/real reinterpretation: BC/planar cut by `ubwc_possible`, R8 by `has_8bpp_ubwc=false` (memreq ceiling exists but content corrupted), 96-bit by `!util_is_power_of_two_or_zero(cpp)`. |
+| Gen2 UBWC reinterpretation | `[measured]` closed | exp-1..5, exp-6, exp-10 in `turnip-patches/experiments/README.md`, `docs/analysis.md` | Driver-side UBWC metadata reinterpretation on format change is not viable on gen2; MUTABLEEN tricks are harmful or ineffective. Narrower app-supplied format lists are the only remaining path. |
+| A740 full-WFI reduction | `[diagnostic]` closed | `results/wfi-census.log`, `patches/diag/0027-wfi-census.patch`, `docs/a740-flush-copy-audit.md` §0027 | Packet-level census confirms one emitted WFI per reverse-wait request; the heavy `cmdbuf` WFIs are renderpass start/external dependencies and an explicit `ALL_COMMANDS` memory-read barrier. No safe narrow reduction exists without new evidence. |
+| GMEM allocation algorithm | `[diagnostic]` closed for current workloads | `results/gmem-alloc-census.log`, `patches/diag/0028-gmem-alloc-census.patch` | The TODO mixed-cpp example is not reproduced by the deterministic workloads; all GMEM blocks are consumed and the clear bottleneck is the color allocations. Reopen only with a concrete mixed-cpp render pass showing unused blocks or higher achievable min-pixels. |
+| DGC as general Teardown win | `[measured]` not applicable | `dgc/results/raw/teardown-patched-20261128-224234.log` | In that session: `DGCDBG: instance init` present, `CreateCommandSignature` count 0, `ExecuteIndirect` count 0. Teardown path there did not exercise DGC. |
+| Game fps as the surface for driver work | `[measured]` closed as an instrument | `results/game-re4-menu-line-vs-stock.log`, audit 12.30 | RE4 main menu, memory precondition satisfied (agent stopped, /tmp emptied, ~4.0 GiB MemAvailable at launch): the line vs the packaged Mesa 26.2.6 gives p25 25.72 vs 25.37 fps, inside a widest same-side spread of 0.46 fps, and the rows say why - `gpu_load` 97-99% at 680 MHz with `below_top` 0.0%, GPU 65-70 C. A driver that deleted all of its per-frame work would add no frames to a scene that occupies the whole top clock. Price driver work on the deterministic benches; expect a game delta only where the GPU is not saturated. |
+
+## Corrections / Non-candidates
+
+These were considered during audit and should not be planned as wins without new evidence:
+
+- **Secondary command buffer end-flush elimination for vkd3d/DX12** — rejected `[code]`. vkd3d-proton records primary Vulkan command buffers (`libs/vkd3d/command.c:180,2199,24967`, `memory.c:185`, `swapchain.c:2635`) and does not call `vkCmdExecuteCommands` (`vulkan_procs.h` declares it; no use in `libs/vkd3d`). Bundles are replayed at D3D12 API level (`libs/vkd3d/bundle.c`). Turnip secondary-CB flush work may still matter for other clients, but not for the vkd3d/DX12 path.
+- **`TU_UBWC` env toggle** — absent `[code]`. UBWC is decided during image creation (`src/freedreno/vulkan/tu_image.cc`). A forced-off mode would be a temporary measurement probe, not an existing knob.
+- **SSBO/texel buffer emulation policy** — not an active optimization target `[code]`. A740 advertises 128 MiB/128M elements; emulation can raise limits to 2 GiB-1/512M-1 but adds shader address-math/bounds lowering. Keep existing app/engine-specific drirc matches only; revisit only for a concrete oversized-buffer repro.
+- **"Calibrated timestamps on msm are two lines"** — not accurate `[code]`. `VK_EXT_calibrated_timestamps` is exposed only when `has_persistent_counter && device->has_gpu_timestamp` (`tu_device.cc:217`). KGSL implements `device_get_calibrated_timestamps` (`tu_knl_kgsl.cc:2070`); MSM/virtio set `has_gpu_timestamp` but have no calibrated-timestamps backend. MSM path also needs the right time-domain/query support.
+
+## Prioritized Backlog
+
+| Priority | Item | Type | Evidence | Expected benefit | Risk | First measurement / gate |
+|---:|---|---|---|---|---|---|
+| P0 | **Render-mode decision quality (PS-11): decide GMEM vs SYSMEM from measured time** | perf | `[measured/code]` 60-cell crossover map (`results/rp-mode-map.log`, `scripts/rp-mode-map.sh`): same driver, forced modes, area x draws, two shapes - with a depth-tested forward pass SYSMEM is 7-116% faster, with a blended pass whose attachment is loaded GMEM is 5-37% faster, and the default `BANDWIDTH` estimator answers **GMEM in all 48 cells where it decides** (`tu_autotune.cc:1025-1080`, per-pixel terms from `tu_pass.cc:905-931`, which has no SYSMEM term for a loaded attachment at all). Mechanism in the command stream: 48 `CP_DRAW_INDX_OFFSET` for 8 draws at 5 tiles (cffdump), i.e. per-tile draw re-emission worth ~7.8 us/tile. Candidate **0053** charges exactly that - `gmem_bandwidth += (vsc_tile_count - 1) * drawcall_count * 2 MiB` - behind `TU_AUTOTUNE_FLAGS=tile_replay`, **and since 2026-12-03 on by default via 0056**; in a same-build A/B it is **-24.7% GPU and -46% CPU on the five-pass chain** (landing on its forced-SYSMEM time; the default was worse than *both* forced modes), -6..-36% on the forward pass with every multi-tile cell at the forced optimum, and no cell of the blended shape moving by more than 0.9% (`results/rp-mode-tile-replay.log`, `results/rp-mode-patch-check-k2m.log`, `scripts/rp-mode-patch-check.sh`). The chain's -24.7% is one decision: the depth-only shadow pass, read out of the per-pass logs (`scripts/rp-chain-passes.py`). `TU_AUTOTUNE_ALGO=profiled` reaches the same modes (-29.8% on the forward pass, +0.05% where the default is already right). The older "prefer_gmem ~0" in the closed table is RE4-specific, not a general closure. | Measured -24.7% GPU and -46% CPU on the chain, -6..-36% on the depth-tested shape, both at the forced-mode optimum; the eight 1-tile cells that a per-tile charge cannot reach are closed by 0057/0058 (-39.5% and -15.0% as a default, -0.50% on the frame of sixteen identities). No FPS claimed - GPU/CPU time of a synthetic vehicle. | Shipped default since 0056; `TU_AUTOTUNE_FLAGS=no_tile_replay` returns every behaviour described here to the pre-0053 driver (measured +0.01% against it). The coefficient is still fitted on one a740 from three workload kinds inside a 3.0x window (1.22e6 < k < 3.69e6), but the decisions that window feeds were bounded: the closest blended cell survives k 2.14x too large and the loosest flipped cell 0.17x too small, so no decision moves anywhere inside the window (`scripts/rp-tile-replay-sensitivity.py`, `results/rp-many-hash.log` sec. 5). | Step 1, **closed 2026-12-03 (audit 12.22, `results/rp-many-hash.log`, candidate 0056): flipped.** New `RP_SHAPE=5` in `tests/a740-rp-bench.c` records 16 renderpass identities per command buffer (distinct attachment images, which is what `rp_key` hashes, `tu_autotune.cc:826-880`), a product of four extents and four draw counts with the depth-tested and blended kinds alternating, and it is additive - the sum of the map's per-cell medians is within 0.28% of the measured cycle - so each decision has a measured optimum to be scored against. Result: the uncharged default converges to GMEM for all twelve decided identities (equal to `prefer_gmem` to -0.08% on a 13.8 us floor); with the charge five depth cells move to SYSMEM where the map says 31-51% faster, zero blended cells move out of GMEM, no cell oscillates (one transition each, at the frame the samples counter arrives), and the frame is **-320 755 ns (-5.29%)** against the old default on a 22.6 us floor - where the map predicts -5.81% from the five flipped cells alone. Flip cost is one transition per cell at startup, which the uncharged default also pays in the other direction. The remaining P0 here is no longer a measurement but the 1-tile family and the startup transient below. Step 2, **closed 2026-12-02 (audit 12.18, `results/rp-profiled-lock.log`, backlog 0054)**: the profiled route was built (`FAST_LOCK`, an absolute `max_avg - min_avg` difference behind `TU_AUTOTUNE_FLAGS=fast_lock`) and measured on runs long enough to contain a lock (`RP_CYCLES` 90 000-200 000). It is rejected: the ceiling of any lock is 0.03-0.54% of median / 0.8-1.1% of mean gpu_ns (measured against forced modes, i.e. exploration off), and locking on the tuner's own comparison - which pits an average sampled 99 of 100 renderpasses against one sampled 1 of 100 - stranded one shape-0 round permanently on the slower mode at +18.2%. `profiled` remains the better procedure for *deciding*; it must not commit. 0053 stays the cheaper fix for the same decisions. Not to do: re-tune the byte-count terms - 12.13 and `scripts/rp-mode-map-fit.py` rule both forms the code uses out by 3.2x and 9x. Closed 2026-12-02 (audit 12.16, `results/rp-mode-term-limit.log`): the whole family `k * (tiles + alpha) * draws` - which is what charging the binning pass as well as the render passes would mean - admits exactly one alpha, -1, the term 0053 already ships; `exec` (alpha 0) needs k > 9.22e5 against k < 5.00e5, and two-term forms have no feasible point. The reason is in the same log: differencing the map's draw counts gives ns per draw, and the GMEM/SYSMEM ratio is 0.84-1.05x at 3+ tiles (the extra executions are free) but 1.6-3.3x at one tile, so the eight small cells are not a missing coefficient - they need a per-draw cost that depends on what the draw writes to, which the model does not have. First candidate for it, LRZ, measured and rejected: `TU_DEBUG=nolrz` moves a 640x512 GMEM frame by -0.3% and its per-draw slope by -4.5%, against a mode gap of 3.32x. **Step 3, closed 2026-12-03 (audit 12.23, `results/rp-mode-feature.log`, `results/rp-mode-rmw-rule.log`, candidates 0057/0058): the 1-tile family closed on a feature of the draw, not on a coefficient.** Probe rev 4's `RP_PIPE=0..5` forces both modes over pipelines that differ in one state each and finds the tiled path ahead only where samples both survive *and* read the destination - blending alone loses 19-65%, eight surviving samples per pixel alone lose 10-21%, both together win 23-28%. So the `/10` discount on the draw traffic (`gmem = (gmem_pp * pixels * 11 + D) / 10`, its own comment calls 11 and 10 randomly chosen) is keyed on the wrong feature; `D` was never missing. `coalesced = 2 * (mean_samples - pixels) * rmw_bandwidth_per_sample` (the read-modify-write part `tu_calc_bandwidth` already computes, now reported as `color_rmw_bandwidth_per_sample`) replaces the discount, and scored over the 57 cells whose own spread decides the sign it is wrong in 0 where the discount is wrong in 31 (7.34% regret) and the discount plus this patch's own charge in 15 (2.33%). `scripts/rp-mode-map-fit.py` reaches the same place algebraically: a term charging the draw traffic of passes whose samples exceed their pixels is feasible with k_min 0.833 and no upper bound. Step 4, **closed 2026-12-03 (audit 12.24, `results/rp-mode-small-rp.log`, candidates 0059/0060)**: the draw-count cutoff is lifted for the bandwidth estimator. `get_optimal_mode` returned SYSMEM for any pass below five draws before the algorithm dispatch (`ignore_small_rp`, "Too few draws to tune"), and its stated reason - a small pass is hard to hash so a tuner can recognise it across command buffers - describes a tuner that learns, not the estimator, which keeps no history. Priced first with `TU_AUTOTUNE_FLAGS=tune_small` on one build (the behaviour minus the patch): a blended pass with a loaded colour attachment and four draws is **-22.0% at 1280x720** (172 708 -> 134 687 on an 11 406 ns floor, its forced-GMEM time in the map being 134 374), -12.1% at 2560x1440, -15.4% and -5.5% at 640x512 and 1920x1080 inside their floors, the 16-identity frame -0.7%; scored offline over the twelve d=4 cells of the crossover map, the model as it ships is right in twelve of twelve; identity by identity inside the frame, the two blended d=4 identities go to GMEM, the two depth-tested ones are asked and stay SYSMEM, no already-decided identity moves, each crossing once. Shipped as `SMALL_RP_DECIDE` (0059, off) and on by default (0060), the flip gated on two builds and no environment difference: **-0.8% on the frame** (-44 687 ns, floor 12 396), the four blended cells -9.4% to -17.3%, the passes that keep SYSMEM +53..+261 ns, three controls inside their spread; the flag reproduces `tune_small` and `no_small_rp_decide` is the previous default name for name. What the refusal actually saved is now measured too: the estimator's input is a per-pass GPU counter, so deciding a pass emits a pair of `CP_EVENT_WRITE7` (24 -> 26 per render pass, every render packet identical, `results/rp-cs-census-smallrp.log`), and on a command buffer of 32 tiny clear passes that all answer SYSMEM either way that costs +0.8% between builds / -0.5% recovered by the flag. Still open here: the first-frames transient of the samples counter (3 frames here, longer at a real frame time); the p4-style cell that survives eight samples per pixel without reading and measures SYSMEM 7% faster; the coefficient's absolute value (a second a740 or a counter census). |
+| P0 | **Barrier/flush audit and reduction** | perf | `[code]` `tu_EndCommandBuffer` always cleans CCU color+depth and emits flush/WFI (`tu_cmd_buffer.cc:5465-5515`, TODO at 5472). `CmdExecuteCommands` sets `cmd->state.dirty = ~0u` and reinitializes caches conservatively (`tu_cmd_buffer.cc:6726+`). `tu6_emit_*`/draw state re-emission is coarse. | Fewer unnecessary CCU cleans, WFI, cache invalidates, and state packets on barrier-heavy / secondary-heavy / ExecuteCommands-heavy workloads. | Medium-high: visibility/correctness regressions. | Count `CCU_CLEAN_*`, `WFI`, cache flush packets, and draw-state emits per frame before/after. Start with read-only packet accounting; only then change semantics. **Attributed and priced 2026-12-02** (audit 12.19, `results/rp-tile-end-wfi.log`, backlog `0055`): the 0028 site census (label taken from the macro's expansion point, so no call site can be missed - 0027 tagged 13 of the driver's 35 `tu_cs_emit_wfi()` sites by hand, which is why these read `site=unknown`) puts **16 of a GMEM chain frame's 27 `CP_WAIT_FOR_IDLE` on one line**: `tu_cs_emit_wfi(cs)` in `tu6_render_tile()` immediately before `RM6_BIN_RENDER_END`, one per tile per pass. The same census in SYSMEM counts 12 and none of them here, so the tiled path's extra waits are this line plus the binning pass. Cost, by guarding that single emit (`out/tile-end-nowait`, `TU_DEBUG=nowait_tile_end`, so both arms are the same `.so`): **-8.36% gpu on the 16-tile chain (777 968 -> 712 916 ns on a 4 505 ns floor), -8.34% at 640x512, -17.99% at 2560x1440**, 3.5-8.0 us per tile, with the SYSMEM control unmoved (+312 ns on a 1 146 ns floor). Deletion is not thereby legal: the marker is what makes a skipped IB2 legal (`CP_SKIP_IB2_ENABLE_GLOBAL` is re-enabled a few lines above) and the pass's resolves finish here, so the gate is a many-tile multi-pass pixel-readback probe validated on the unpatched driver, then narrowing variants - last tile only, stores-that-feed-a-later-pass only, or the resolve-completion event instead of a full idle. `results/wfi-census.log` closed full-WFI reduction for clears/blits/secondaries/command-buffer workloads, none of which renders passes in a loop, and stays closed for those. |
+| P0 | **Submit robustness under memory pressure** | robustness/perf stability | `[diagnostic]` `flush_submit_list:135: submit failed: -12` in `dgc/results/raw/teardown-patched-20261128-195018.log:693`; source-line match identifies `src/freedreno/drm/msm/msm_ringbuffer_sp.c:135`, not the turnip Vulkan submit. Instrumentation in `patches/diag/0031-submit-failure-diag.patch`; controlled repro failed to reproduce -12 (`results/submit-oom-diagnostic.log`). | Avoid lost submits/hitches/corrupted runs; reduce noisy perf measurements. | Medium-high: kernel/BO lifetime interactions. | Gated: capture `FD_DBG_SUBMIT=1` plus `TU_DEBUG=submit` in a future failing run. No semantic fix until the failing nr_bos/cmd/errno/MemAvailable shape is observed. |
+| P1 | **Hot-path CPU overhead audit** | perf | `[code]` `tu_cmd_render_tiles` has subsampled apron malloc/free concern in optimization notes; `dirty=~0u` after ExecuteCommands; global `bo_mutex` around BO/iova tables; submit/queue paths allocate and lock. Native DGC probes showed small per-call costs, but FEX/DX12 translation amplifies CPU overhead `[measured/hypothesis boundary]`. | Lower driver CPU overhead in draw/submit-heavy workloads, especially under translation layers. | Low-medium if isolated. | Profile `queue_submit`, draw dispatch, state emit, and lock contention; count allocations/locks per frame. No change without profile. |
+| P1 | **UBWC/tiling staging copies in blits** | perf | `[code]` UBWC<->UBWC blit can fall back to staging with `perf_debug("TODO: Do in-place UBWC decompression for UBWC->UBWC blits")` (`tu_clear_blit.cc:3553-3558`). r8g8/tile-layout incompatibilities also force staging. | Avoid extra readback/copy bandwidth and memory traffic in blit-heavy paths. | Medium-high: UBWC decompression/reinterpretation is subtle. | Add perf_debug/counter census for staging-blit reasons; microbench UBWC->UBWC and r8g8 crossings; only implement after seeing real frequency. |
+| P1 | **Clear attachment command-stream size** | perf | `[code]` `tu_clear_gmem_attachments` emits per-rect/per-attachment packets and logs `TODO: Swap tu_clear_gmem_attachments() loop for smaller command stream` when `rect_count > 1` (`tu_clear_blit.cc:5073-5110`). | Smaller command streams and less CPU emit in multi-rect clears. | Low-medium. | Count clear packets/bytes in traces; synthetic multi-rect clear benchmark. |
+| P2 | **Dynamic/renderpass state re-emission granularity** | perf | `[code]` Many draw states are emitted through `CP_SET_DRAW_STATE`; dynamic state has per-state draw-state objects, but ExecuteCommands and dirtying are conservative (`tu_cmd_buffer.cc:6726`, `8863+`). | Fewer redundant state packets and CPU writes. | Medium: easy to miss dirty edge cases. | Diff emitted draw-state packet counts in command traces; add targeted tests for secondary/cmdbuf boundaries. |
+| P2 | **UBWC prize sizing instrumentation** | measurement | `[code]` no `TU_UBWC` debug env; UBWC decided per image. `[measured]` old fdperf doc suggested `TU_UBWC=0` A/B, never run. | Gives an upper bound for remaining texture-compression work before investing in risky changes. | Low if debug-only and guarded. | Add temporary debug-only force-disable; A/B with p25 fps and fdperf UCHE/arbiter/DRAM counters; never ship as default behavior. |
+| P2 | **MSAA resolve/copy path audit** | perf | `[hypothesis/code]` `vkCmdResolveImage`/r3d resolve paths read samples from sysmem; vkd3d resolves outside render passes in common patterns. `tu_clear_blit.cc` has MSAA resolve shaders and GMEM resolve flows. | Reduce bandwidth on MSAA-heavy titles if resolves happen outside renderpass. | Medium: needs cross-stack change (vkd3d) for best fix. | perf_debug census of resolve calls; count resolved pixels/bytes; prototype in vkd3d fork only after confirming hot path. |
+| P3 | **Fragment shader interlock / ROV feasibility** | capability/perf-enabling | `[measured/code]` vkd3d reports ROV support only with `fragmentShaderPixelInterlock && fragmentShaderSampleInterlock` (`vkd3d-proton/libs/vkd3d/device.c:9275`); missing interlock caps FL 12_1. Turnip A740 dump lacks EXT_fragment_shader_interlock. | Unlocks FL 12_1 / ROV workloads; avoids ROV PSO creation failure. | High: tiler ordering semantics and HW feasibility uncertain. | Feasibility spike first: HW/register docs, CTS expectations, small prototype; do not advertise before correctness. |
+| P3 | **Fragment shader barycentric** | capability | `[code]` Cheaper than it looked, and dearer: the driver exposes neither `VK_EXT/KHR_fragment_shader_barycentric` *nor* `VK_EXT_mesh_shader` (223 extensions, `vulkaninfo` on the p61 `.so`), so vkd3d-proton's "no barys but mesh shaders → disable mesh shaders" UE5 trap (`libs/vkd3d/device_workarounds.c:1074-1082`) never fires here and nothing else is gated by its absence. The claim that ir3 "already emits barycentric system values" covers only the **vec2 interpolation** sysvals (`nir_intrinsic_load_barycentric_{pixel,sample,centroid}`, `ir3_compiler_nir.c:2915-2917`); the extension's per-primitive weights lower to the **vec3** `load_barycentric_coord_*`, which ir3 does not handle at all, and no register in the a7xx database mentions barycentrics. vkd3d-proton cannot emulate it for us either: `BarycentricsSupported = fragmentShaderBarycentric \|\| d3d12_device_allow_emulated_barycentrics()`, and that emulation needs AMD vendorID + `VK_AMD_shader_explicit_vertex_parameter` + `minSubgroupSize == 32` (`device_workarounds.c:1176-1182`). | Avoids shader failure for `SV_Barycentrics` users; **no GPU-time win for any workload measured here**. | High: a NIR lowering of `load_barycentric_coord_*` (RADV needs its own pass, `radv_nir_lower_fs_barycentric`, `radv_shader_graphics.c:1945`), per-vertex FS attribute plumbing, the feature struct, and the whole `dEQP-VK.fragment_shader_barycentric.*` group including MSAA sample-position semantics; HW support unproven. | Reopen only on evidence from the client: run the game with `VKD3D_DEBUG=warn` and look for `Attempting to use barycentrics in shader %016..., but this is not supported` (`device.c:10768`). Documented demand is one title (Crimson Desert, `device_workarounds.c:186-191`), handled upstream by an AMD-only RDNA1-compat path. |
+| P3 | **MSM calibrated timestamps** | capability/correctness | `[code]` KGSL has calibrated timestamps; MSM does not. vkd3d uses calibrated timestamps for clock calibration/present timing. | Better timestamp/present-timing behavior for vkd3d/profilers. | Medium: needs MSM time-domain semantics. | Implement MSM backend only with clear GPU/CPU domain mapping; validate against timestamp calibration tests. |
+| P3 | **RT pipeline / DXR** | capability | `[code]` A740 has ray_query/AS-related props; RT pipeline not exposed. vkd3d DXR tier requires KHR_ray_tracing_pipeline. | Major capability gap, but not a small optimization. | Very high. | Separate project; not part of general perf backlog. |
+
+## Suggested Execution Order
+
+1. **Instrumentation first**: packet/flush/state counters, staging-blit reason census, submit allocation/failure logs. No semantic changes.
+2. **Robustness fix**: investigate and handle `flush_submit_list -12` under memory pressure.
+3. **Low-risk perf wins**: clear command-stream compaction, staging-blit avoidance where obviously safe, dirty-state granularity after profiling.
+4. **Large features**: interlock/barycentric/calibrated timestamps/RT only with dedicated feasibility and CTS plans.
+
+## Measurement Rules
+
+- Compare only inside one driver build; warm pipeline/vkd3d caches before A/B.
+- Use p25 over a fixed window and ignore contaminated runs (swap storm, GPU clock collapse, zombie process).
+- For driver CPU work, record both native and FEX/translation cases; native-only microbench can understate real overhead.
+- Treat packet-count wins as provisional until end-to-end fps/power/latency is measured.
+- For correctness-sensitive areas (barriers, flushes, UBWC, resolves), require relevant CTS/Vulkan tests or targeted repros before claiming win.
+- For game rounds, record memory state the way clock state is recorded: free RAM at launch and reclaim inside the window.  RE4 wants 5.8-6.7 GiB of a 7.3 GiB unit, so a series run with the agent open (~3.0 GiB available) measures reclaim and is thrown away; `scripts/with-agent-off.sh --min-avail 4 --clean-tmp` supplies the precondition and `scripts/game-menu-ab-report.py` marks the rounds that failed it anyway.  Two rules that measurement added: the window must be gated on the scene (RE4 reaches the menu at 40-60 s, so a fixed 40-50 s window prints 26 or 83 fps from one build), and the first round after a cache wipe pays for the wipe (PSI mem 13.8%, 701 504 pages scanned directly) and is dropped.
+
+## Immediate Next Patch Candidates (small, concrete)
+
+Status 2026-11-30: flush/copy audit was completed in `turnip-patches/docs/a740-flush-copy-audit.md`. 0015-0026 are applied in `a740-opt` and pushed to `keks2293/mesa-src`: 0015 CCU invalidate cleanup, 0016 dst swapped-format mutability fix, 0017 dst UBWC-reinterpretation mutability fix, 0018 moves the copy-path reinterpretation rule into one function and uses the gen2 compat-type check; the gen3 blanket widening was reverted, 0019 swaps the GMEM clear loops so per-attachment state is emitted once per attachment rather than once per clear rect, 0020 hoists the slow-path GMEM store wait out of the layer loop, 0021 hoists GMEM clear resolve IDs and masks out of the rect/layer loops, 0022 batches non-rotated unaligned-VA image-to-buffer copies when the pitch is aligned, 0023 narrows the post-secondary dirty reset to a fixed mandatory mask, 0024 hoists the slow-path GMEM store sync across attachments, 0025 hoists generic-clear resolve IDs, format and write mask out of the rect/layer loops, 0026 hoists generic clear color/event setup out of the layer loop. All built/smoke-tested; probe/sparse unchanged; 0016/0017 latent on stock A740/gen2 default layouts; 0018 RE4 census found no staging signal, but an isolated gen2 copy benchmark now shows -66.84% GPU p5 and -38.66% CPU p5 on the same-compat UBWC path; a targeted 953-case CTS run on `a740-opt-no0009` now reports 553 Pass / 0 Fail / 400 NotSupported (`results/cts-a740-opt-no0009.log`). A deterministic Vulkan benchmark is complete (`results/bench-a740-candidates.log`, `docs/a740-cts-bench-validation.md`): stable wins on the unaligned image-to-buffer path and forced slow GMEM stores; no stable default-clear, secondary, or cmdbuf win. A driver-only WFI census (`results/wfi-census.log`) found no safe narrow WFI reduction and closed that line as a negative diagnostic result. No FPS claim. Generic counters are not added unless a future change needs a baseline. A driver-only GMEM allocation census (`results/gmem-alloc-census.log`) found no unused GMEM blocks in the deterministic workloads, so the `tu_render_pass_gmem_config()` TODO is closed for this workload set without a semantic change. A render-mode/tiling architecture audit (`docs/a740-architecture-audit.md`, `results/architecture-audit.log`) confirmed the default sysmem choice for `clear`/`secondary`, rejected forced FDM and binning changes here, and found one synthetic signal: forced GMEM is -6.02% GPU p5 on repeated tiny `cmdbuf` renderpasses. That is a narrow autotuner follow-up, not a global heuristic change. The final read-only audit candidate is now 0048: a gated 3D/MSAA slow GMEM store setup hoist with packet-count proof, green targeted CTS, and a bimodal synthetic benchmark (GPU p5 -41.22% in 8/8 rounds, no stable median/FPS claim); no driver-only setup-hoist candidate remains open.  **2026-12-03: 0048 is shipped on the line** - the bimodality did not reproduce once each round carried its clock state (8/8 rounds in 12 083..12 135 ns, -41.01% against its own base, -42.08% rebased onto 0061, neutral control on the non-MSAA frame), and four gates are clean on the rebased build; `results/bench-0048-reprice.log`, audit 12.29.
+
+1. CTS correctness gate for 0015-0024 is green on the targeted 953-case subset (0 Fail); a 7200 s full-CTS run was partial but found no 0030 regression among the 542 failures it reached, and all of those failures also fail on base (`results/cts-0030-full-summary.log`); the gen3 widening was reverted, so no gen3 correctness run is pending for 0018. The `TU_DEBUG=perf` UBWC-staging census for 0018 found zero hits in RE4, but the isolated gen2 copy benchmark now measures -66.84% GPU p5 and -38.66% CPU p5 in 6/6 rounds (`results/bench-0018-gen2.log`). The deterministic benchmark is complete; no game A/B was run.
+2. Keep the extended `tests/a740-clear-attachments-probe.c` coverage (D32_SFLOAT_S8_UINT, a three-layer multiview case, forced `TU_DEBUG=gmem,fdm`, and forced `TU_DEBUG=gmem,unaligned_store`), `tests/a740-unaligned-i2b-probe.c`, `tests/a740-secondary-dirty-probe.c` and `tests/a740-secondary-tessellation-suspend-probe.c` in the 0019-0026 regression set; the tessellation/suspend-resume secondary probe is 16/16 pixel-exact on base and candidate; gen3 coverage is out of scope.
+3. Do not add a generic staging-blit reason census: the 0018 census found no signal in RE4 and the direction was rejected as not useful. Revisit only with a concrete staging-copy change to measure.
+4. Detailed -12 submit diagnostics are in place (`results/submit-oom-diagnostic.log`); the original prefix points at the freedreno DRM `flush_submit_list`, not turnip. Controlled BO/pressure probes did not reproduce -12, so wait for a real `FD_DBG_SUBMIT` failure log before considering a semantic change.
+5. Narrow packet accounting was added for 0020/0022/0024 with RD dumps and `cffdump`; reuse `results/rd/` and the same decode recipe for any later flush/cache-state patch. Do not turn it into a generic counter.
+6. The architecture-audit `cmdbuf` signal is now an opt-in candidate (0030), not a global rule change: repeated tiny clear renderpasses prefer GMEM on A740 in synthetic ns. Do not change the default `Too few draws to tune` rule; keep the profiled-only gate and its CPU cost explicit.
+
+## RE4 0018 census (A740, 2026-11-30)
+
+- **Goal**: check whether 0018 removes real `vkCmdCopyImage` UBWC-staging in RE4.
+- **Builds**: persistent artifacts, WSI x11/wayland, `TU_DEBUG=perf`, MangoHud log enabled.
+  - `base0017`: pre-0018 (`1f8011d4ddf`) in `out/base0017/`, plus a local debug-only instrumentation patch adding the same `copy_image_to_image: staging between UBWC formats ...` perf_debug string (base0017 itself did not have that log).
+  - `copy0018c-ab`: 0018 candidate (`dc7a744a43b`) in `out/copy0018c/`.
+- **Runs** (no fixed scene/save, not an FPS A/B):
+  - base0017-instr, 100s timeout: `exit=124`, `ubwc_staging=0`, raw `results/raw/game-patched-base0017-instr.log`, hud `/tmp/opencode/mangologs/re4_2026-11-30_00-21-18_summary.csv`.
+  - copy0018c-ab, 100s timeout (user-requested): `exit=0`, `ubwc_staging=0`, raw `results/raw/game-patched-copy0018c-ab.log`, hud `/tmp/opencode/mangologs/re4_2026-11-30_00-15-35.csv`.
+  - Earlier base0017 150s run was not comparable for this signal because pre-0018 lacked the perf_debug string.
+- **Result**: no `staging between UBWC formats` signal in either instrumented 100s run. 0018 shows no measured RE4 profit here. Not evidence of FPS parity/regression because scene/window differed.
+
+## A740 architecture audit (2026-11-30)
+
+- **Goal**: decide whether render-mode/tiling decisions are optimal for A740/gen2 without a game run.
+- **Evidence**: `docs/a740-architecture-audit.md`, `results/architecture-audit.log`, `patches/diag/0029-architecture-audit.patch`, `scripts/run-architecture-audit.sh`.
+- **Decision census**: all deterministic workloads chose sysmem with reason `Too few draws to tune`; hardware line `tile_align=96x32`, `gmem_size=3145728`, `color_ccu_offset=3096576`, `depth_ccu_offset=2899968`.
+- **Result**: forced GMEM is much worse on `clear` (+110.61% GPU p5) and `secondary` (+56.33% GPU p5); forced FDM is worse again. Binning toggles are noise-level. `cmdbuf` is the only positive signal: forced GMEM -6.02% GPU p5, 4/4 rounds, but CPU is inconclusive and the workload is a synthetic repeated tiny clear renderpass.
+- **Conclusion**: keep the current global heuristic. Reopen only as a narrow small-renderpass autotuner experiment with CTS and deterministic A/B; no FPS claim.
+- **Packet follow-up**: `results/architecture-packet-diff.log` shows the `cmdbuf` win comes from an extra barrier-induced CCU invalidate pair paid by sysmem on every repeated clear pass; `secondary` has no such barrier, so forced GMEM only adds resolve packets and is much slower.
+
+## 0030 profiled small-RP tuning (A740, 2026-11-30)
+
+- **Change**: `PROFILED` and `PROFILED_IMM` autotune algorithms imply `tune_small`; the default bandwidth path is untouched. Patch `patches/0030-turnip-profiled-small-rp.patch`.
+- **Evidence**: `docs/a740-small-rp-autotune.md`, `results/bench-0030-small-rp.log`, `results/cts-0030-profiled.log`.
+- **Benchmark**: under `TU_AUTOTUNE_ALGO=profiled`, repeated tiny clear passes improve -4.65% GPU p5 in 4/4 rounds, but CPU p5 rises +10.46%. `secondary` (+3.09% GPU p5) and `clear` (+0.69%) are not improved; default-env controls are unchanged. Mode histogram: candidate picks GMEM for 27/64 `cmdbuf` passes and leaves the single-pass controls at sysmem.
+- **Validation**: targeted 953-case CTS with the profiled env: 553 Pass / 0 Fail / 400 NotSupported, identical to the baseline case list. A 7200 s full-CTS run timed out after 622781 Pass / 542 Fail / 871278 NotSupported; all 542 failures also fail on base. Later: `results/cts-0030-full-summary.log`, `results/cts-0030-fullfail-summary.log`.
+- **Decision**: keep as an opt-in candidate only. Do not enable small-RP tuning for the default bandwidth heuristic and do not describe the result as an FPS win.
+
+## 0018 gen2 copy benchmark (A740, 2026-11-30)
+
+- **Goal**: isolate 0018 from the rest of the candidate stack and measure its gen2 profit on the path it actually changes.
+- **Builds**: clean podman builds with build/ccache under `/tmp` and `-j2`, both with 0009 reverted; only source delta is 0018.
+  - pre-0018: `1f8011d4ddf52604199a256f37453d87b02a8e0c`, `out/base0017-no0009/`, sha256 `258396512b7a88c66fbdee767eab60b51f3f33032e36b78b254f4fa364c62611`.
+  - 0018: `dc7a744a43b3bd571845013eff50e82e63744e97`, `out/0018-no0009/`, sha256 `0ed5fbde72ad18f530cb801de033e4ac950d98b52f06348fca55297642dc7b8a`.
+- **Workload**: `tests/a740-0018-copy-bench.c` copies between non-mutable, tiled, UBWC `R8G8B8A8_UNORM` and `R8G8B8A8_UINT` images. Both map to the same gen2 `fd6_ubwc_compat_mode()`, so 0018 replaces two blits via a linear scratch BO plus CCU clean/invalidate/WFI with one direct reinterpretation blit per copy. Image memreq is 1056768 B against 1048576 B linear; byte-exact readback passes before timing.
+- **Path proof**: the instrumented pre-0018 driver `out/base0017` (sha256 `a754c7eaa9585997b2753aa1b7ed038ea76dbdb6839dbe735a71456233111b41`) logs four `staging between UBWC formats` messages with `TU_DEBUG=perf`; the clean 0018 driver logs zero. Raw logs: `results/raw/bench/0018-perf/`.
+- **Result**: 6/6 alternating rounds faster. GPU p5 38775 -> 116926 ns (-66.84%), GPU median -66.82%; CPU p5 108359 -> 176666 ns (-38.66%). Full summary: `results/bench-0018-gen2.log`, raw runs under `results/raw/bench/0018-copy/`.
+- **Boundary**: this is a synthetic copy microbenchmark, not an FPS claim. The RE4 census found zero staging hits, so no game-level gain is implied; the gen3 widening was reverted and there is no gen3 hardware in scope.
+
+## RE4 0009 NV12 tiling A/B (A740, 2026-11-30)
+
+- **Goal**: check whether the suspected cutscene drop after 0009 comes from
+  keeping NV12 + MUTABLE tiled (`TILE6_3`) rather than from path availability.
+- **Builds**: three ICDs from the ship stack `1b007224a0a` (0001-0014) in
+  `out/nv12-ab/`: `tiled` (0009 applied), `fallback` (0009 reverted, sparse
+  create rejected) and `linear` (0009 reverted plus a diagnostic sparse-gate
+  bypass). Diagnostic diffs are in `patches/diag/`; details in
+  `docs/re4-nv12-ab-kit.md`.
+- **Runs**: two 100 s rounds (second in reverse order), DirectX12,
+  `HUDINTERVAL=100`, `ram,vram` in the MangoHud config. All loaded the intended
+  ICD; hashes are in `results/raw/nv12ab-sha256.txt`.
+- **Result**: the ordering flips between rounds. Round 1 favours `fallback`,
+  round 2 favours `tiled`; `linear` is middle then last. The 40-50 s menu
+  control also flips, and RAM/VRAM are identical. No stable FPS difference is
+  attributable to the NV12 layout.
+- **Conclusion**: the hypothesis is not supported; do not claim a 0009
+  cutscene regression from these runs. See `docs/re4-nv12-ab-kit.md` for the
+  numbers and the conditions under which a future A/B would be meaningful.
+- **Decision**: 0009 was dropped from the working stack anyway as a
+  conservative choice, not as a measured FPS improvement. The patch lives in
+  `patches/dropped/`; p14 remains historically unchanged. Build and probe
+  results for the 0009-less stack are in `results/test-ship-no0009.log`.
+- **Status 2026-12-04, closes this line**: the drop note's own gate ran natively
+  (`tests/a740-nv12-bench.c`) - byte-exact plane views over a tiled mutable NV12,
+  and an ABBA price against the p61 line: mutable texel path -17.55% gpu_ns,
+  layout-mismatch copy -53.75%, plain control neutral (`results/nv12-0009-ab.log`).
+  0009 is restored into the ship stack and ships in `27.0.0-devel-p62`; the RE4
+  question stays closed as designed - those windows carried no NV12 traffic.
+
+## 0019 GMEM clear loop swap (A740, 2026-11-30)
+
+- **Change**: `tu_clear_gmem_attachments()` now walks attachment -> rect. Per-attachment trace markers, `A6XX_RB_RESOLVE_GMEM_BUFFER_INFO` and the GMEM blit flush are emitted once per attachment; only resolve coordinates, layer mask and clear packets are emitted per rect/layer. The resolve group still sees formats in the same first-use order.
+- **Artifact**: `out/clearcs-0019/freedreno_icd.hostout.json`, built from base `dc7a744a43b` in podman with `-j2`, build/ccache under `/tmp`.
+- **Validation**: `tests/a740-clear-attachments-probe.c` passes with zero mismatches on two RGBA8 attachments/three rects, a two-layer multiview image/two rects, and D32_SFLOAT_S8_UINT depth+stencil/two rects, both for 0019 and the 0018c baseline. `TU_DEBUG=gmem` + `TU_DBG_RM_HIST=1` confirms the GMEM path; adding `fdm` also passes. Copy-mutable probe unchanged; sparse probe aborts at the same pre-existing `fdl_cpp_shift` assertion on both drivers.
+- **CTS status**: targeted 953-case subset (copy/blit/sync/cmdbuf/clear) passed with 0 failures on `a740-opt-no0009` (`results/cts-a740-opt-no0009.log`). Benchmark result below.
+- **Benchmark status**: Default-path clear benchmark is flat; the forced slow GMEM store path is -15.36% GPU and -11.87% CPU median-of-rounds (`results/bench-a740-candidates.log`). No FPS claim.
+
+## 0020 GMEM store sync hoist (A740, 2026-11-30)
+
+- **Change**: in the slow `tu_store_gmem_attachment()` path, the `FD_CACHE_INVALIDATE` / `FD_CCU_CLEAN_BLIT_CACHE` / WFI wait is emitted once before the layer loop instead of once per `store_cp_blit()` call. The per-store trailing `FD_CCU_CLEAN_COLOR` is unchanged.
+- **Artifact**: `out/storesync-0020/freedreno_icd.hostout.json`, built from base `81d8f1baf8d` in podman with `-j2`, build/ccache under `/tmp`.
+- **Validation**: `tests/a740-clear-attachments-probe.c` with `TU_DEBUG=gmem,unaligned_store` (forced slow store path) passes with zero mismatches on all three cases, both for 0020 and the 0019 baseline; the multiview case now uses three layers to exercise the hoist, and adding `fdm` also passes. Copy-mutable probe 0 FAIL/0 SKIP; sparse probe output identical to 0018c apart from the ICD path, including the same pre-existing `fdl_cpp_shift` abort.
+- **Packet count**: RD dump of the forced-slow-path probe shows CACHE_INVALIDATE7 13 -> 8, CCU_RESOLVE_CLEAN 14 -> 9 and CP_WAIT_FOR_IDLE 31 -> 26 (`docs/a740-packet-count-evidence.md`).
+- **CTS status**: targeted 953-case subset (depth/stencil, MSAA resolve, sync/cmdbuf) passed with 0 failures on `a740-opt-no0009` (`results/cts-a740-opt-no0009.log`). Benchmark result below.
+- **Benchmark status**: Forced slow GMEM store benchmark is -15.36% GPU and -11.87% CPU median-of-rounds (`results/bench-a740-candidates.log`). No FPS claim.
+
+## 0021 GMEM clear ID hoist (A740, 2026-11-30)
+
+- **Change**: in `tu_clear_gmem_attachments()`, aspect mask, pipe/write mask and resolve-group buffer IDs are computed once per attachment before the rect/layer loops instead of once per rect/layer. First-use order in the resolve group is unchanged.
+- **Artifact**: `out/clearids-0021/freedreno_icd.hostout.json`, built from base `42b1553b995` in podman with `-j2`, build/ccache under `/tmp`.
+- **Validation**: `tests/a740-clear-attachments-probe.c` passes with zero mismatches under `TU_DEBUG=gmem`, `gmem,fdm` and `gmem,unaligned_store`, including the three-layer multiview and D32S8 depth+stencil cases. Copy-mutable probe 0 FAIL/0 SKIP; sparse probe output identical to 0018c apart from the ICD path, including the same pre-existing `fdl_cpp_shift` abort.
+- **CTS status**: targeted 953-case subset (copy/blit/sync/cmdbuf/clear) passed with 0 failures on `a740-opt-no0009` (`results/cts-a740-opt-no0009.log`). Benchmark result below.
+- **Benchmark status**: Default-path clear benchmark is flat; forced slow and FDM clear paths show small-to-clear stack wins (`results/bench-a740-candidates.log`). No FPS claim.
+
+## 0022 unaligned image-to-buffer row batching (A740, 2026-11-30)
+
+- **Change**: non-rotated `tu_copy_image_to_buffer()` copies with unaligned destination VA but a 64-byte-aligned pitch emit one multi-row blit instead of one blit per row. The per-row fallback remains for rotated copies and unaligned pitch; `MAX_VIEWPORT_SIZE` overflow handling is preserved.
+- **Artifact**: `out/unaligned-i2b-0022/freedreno_icd.hostout.json`, built from base `5b66e268f2f` in podman with `-j2`, build/ccache under `/tmp`.
+- **Validation**: new `tests/a740-unaligned-i2b-probe.c` compares aligned, unaligned-VA and unaligned VA+pitch copies with disjoint destinations: 0 mismatches on both the candidate and the 0021 baseline. Clear-attachments probe with `TU_DEBUG=gmem,unaligned_store` passes; copy-mutable probe 0 FAIL/0 SKIP; sparse probe output identical to 0018c apart from the ICD path, including the same pre-existing `fdl_cpp_shift` abort.
+- **Packet count**: RD dump shows CP_BLIT 514 -> 259 over the whole probe, consistent with the 256-row unaligned-VA copy becoming one blit (`docs/a740-packet-count-evidence.md`).
+- **CTS status**: targeted 953-case subset (copy/blit/sync) passed with 0 failures on `a740-opt-no0009` (`results/cts-a740-opt-no0009.log`). Benchmark result below.
+- **Benchmark status**: Unaligned image-to-buffer benchmark: -80.19% GPU and -64.09% CPU median-of-rounds, stable in 4/4 rounds (`results/bench-a740-candidates.log`).
+
+## 0023 secondary dirty narrowing (A740, 2026-11-30)
+
+- **Change**: `tu_CmdExecuteCommands()` ORs a fixed mandatory dirty mask onto the primary's pending bits instead of replacing all bits with `~0u`. The mask forces `DRAW_STATE`, `COMPUTE_DESC_SETS`, `PROGRAM`, `TES`, `TCS`, `LRZ` and `FS`; all other bits are regeneration inputs for the primary's cached IBs and are re-emitted by `DRAW_STATE`.
+- **Artifact**: `out/secondary-dirty-0023/freedreno_icd.hostout.json`, built from base `9e0858afd0b` in podman with `-j2`, build/ccache under `/tmp`.
+- **Validation**: new `tests/a740-secondary-dirty-probe.c` covers a graphics secondary that changes pipeline, vertex buffer and push constants, and a compute secondary that changes descriptor sets. Primary draws/dispatches after `vkCmdExecuteCommands()` are correct with 0 mismatches on both the candidate and the 0022 baseline, plain and with `TU_DEBUG=gmem`. Clear-attachments probe with `TU_DEBUG=gmem,unaligned_store` passes; copy-mutable probe 0 FAIL/0 SKIP; sparse probe output identical to 0018c apart from the ICD path, including the same pre-existing `fdl_cpp_shift` abort.
+- **CTS status**: targeted 953-case subset (command-buffer/sync/multiview) passed with 0 failures on `a740-opt-no0009` (`results/cts-a740-opt-no0009.log`). Tessellation and suspend/resume coverage is now closed by the targeted probe below; benchmark result below.
+- **Benchmark status**: Graphics secondary benchmark: p5 is unchanged (-0.55% GPU, -2.30% CPU); high medians are intermittent outliers, so no stable win is claimed (`results/bench-a740-candidates.log`).
+
+## 0023 tessellation and suspend/resume coverage (A740, 2026-11-30)
+
+- **Gap closed**: `tests/a740-secondary-tessellation-suspend-probe.c` covers a patch-list TCS/TES primary pipeline followed by a non-tessellation secondary and an unrebound final primary draw, plus a valid three-section dynamic-rendering suspend/resume chain (`SUSPENDING`, `RESUMING|SUSPENDING` with the secondary, `RESUMING`) around the same state sequence.
+- **Result**: 16/16 pixel-exact PASS runs on the 0022 baseline and the 0023 candidate, plain and with `TU_DEBUG=gmem`; the no-tessellation and no-secondary controls change exactly one expected pixel each. See `results/secondary-tess-suspend-0023.log`.
+- **Interpretation**: no new state-loss or GMEM-path regression from the narrowed dirty mask. This is correctness coverage only; no FPS claim.
+
+## 0024 GMEM store sync batch hoist (A740, 2026-11-30)
+
+- **Change**: `tu6_emit_gmem_stores()` emits the slow-path `FD_CACHE_INVALIDATE` / `FD_CCU_CLEAN_BLIT_CACHE` / WFI triplet once for the whole store batch and passes `emit_sync=false` to each qualifying attachment. The hoist is limited to A7xx+, non-FDM, non-conditional, non-MSAA stores and batches without a GMEM->GMEM resolve load; any other case keeps the 0020 per-attachment sync. A shared fast-path predicate prevents the caller and store path from drifting.
+- **Artifact**: `out/storebatch-0024/freedreno_icd.hostout.json`, built from base `9b2b1975879` in podman with `-j2`, build/ccache under `/tmp`.
+- **Validation**: clear-attachments probe passes with 0 mismatches on the candidate and the 0023 baseline under forced `gmem,unaligned_store`, plus a `gmem,fdm` run. Copy-mutable probe 0 FAIL/0 SKIP; secondary-dirty probe PASS; sparse probe identical to 0018c apart from the ICD path, including the same pre-existing `fdl_cpp_shift` abort.
+- **Packet count**: CACHE_INVALIDATE7 8 -> 7, CCU_RESOLVE_CLEAN 9 -> 8 and CP_WAIT_FOR_IDLE 26 -> 25 over the whole probe (`docs/a740-packet-count-evidence.md`). The two-RGBA8-attachment case shares one sync; multiview and conditional D32S8 stores are unchanged.
+- **CTS status**: targeted 953-case subset (depth/stencil, MSAA, multi-attachment store paths) passed with 0 failures on `a740-opt-no0009` (`results/cts-a740-opt-no0009.log`). Benchmark result below.
+- **Benchmark status**: Forced slow GMEM store benchmark is -15.36% GPU and -11.87% CPU median-of-rounds; this batch hoist shares that win with 0019-0021 (`results/bench-a740-candidates.log`). No FPS claim.
+
+## 0025 generic clear ID hoist (A740, 2026-11-30)
+
+- **Change**: `tu_clear_attachments_generic()` and `tu7_generic_clear_attachment()` resolve the pipe format, aspect write mask and resolve-buffer IDs once per attachment before the rect/layer loops, then pass a small state struct to the per-layer helper. First-use order in the resolve group is unchanged (D32 depth, then S8 stencil, or one color ID).
+- **Artifact**: `out/generic-clear-0025/freedreno_icd.hostout.json`, built from base `c855f09aab3` in podman with `-j2`, build/ccache under `/tmp`.
+- **Validation**: clear-attachments probe passes with 0 mismatches under forced `gmem,unaligned_store` and `gmem,fdm`; copy-mutable probe 0 FAIL/0 SKIP; secondary-dirty probe PASS; sparse probe identical to 0018c apart from the ICD path, including the same pre-existing `fdl_cpp_shift` abort.
+- **Packet count**: unchanged from the 0024 candidate (CACHE_INVALIDATE7 7, CCU_RESOLVE_CLEAN 8, CP_WAIT_FOR_IDLE 25, CP_BLIT 22, `RB_RESOLVE_CLEAR_COLOR_DW0` 24, `RB_RESOLVE_OPERATION` 30, `RB_RESOLVE_SYSTEM_BUFFER_INFO` 34, `CCU_RESOLVE` 42). This is a CPU-side bookkeeping reduction only.
+- **CTS status**: targeted 953-case subset (clear/command-buffer, including multiview and D32S8 cases) passed with 0 failures on `a740-opt-no0009` (`results/cts-a740-opt-no0009.log`). Benchmark result below.
+- **Benchmark status**: Default-path clear benchmark is flat; generic clear setup is CPU bookkeeping with no stable measured win here (`results/bench-a740-candidates.log`).
+
+## 0026 generic clear layer setup hoist (A740, 2026-11-30)
+
+- **Change**: for single-plane generic clears, clear color plus `RB_RESOLVE_GMEM_BUFFER_INFO`, `RB_RESOLVE_CNTL_0` and `RB_RESOLVE_OPERATION` are emitted once per rect before the layer loop. D32S8 keeps its depth/stencil setup per layer, preserving the interleaved D/S resolve order. Per-layer system-buffer info, image refs, GMEM base and `CCU_RESOLVE` are unchanged.
+- **Artifact**: `out/generic-packets-0026/freedreno_icd.hostout.json`, built from base `64c0737ea71` in podman with `-j2`, build/ccache under `/tmp`.
+- **Validation**: clear-attachments probe passes with 0 mismatches under forced `gmem,unaligned_store` and `gmem,fdm`; copy-mutable probe 0 FAIL/0 SKIP; secondary-dirty probe PASS; sparse probe identical to 0018c apart from the ICD path, including the same pre-existing `fdl_cpp_shift` abort.
+- **Packet count**: `RB_RESOLVE_CLEAR_COLOR_DW0` 24 -> 16, `RB_RESOLVE_OPERATION` 30 -> 22, `RB_RESOLVE_CNTL_0` 30 -> 22, `RB_RESOLVE_GMEM_BUFFER_INFO` writes 28 -> 20 over the whole probe. `CCU_RESOLVE` stays 42 and `RB_RESOLVE_SYSTEM_BUFFER_INFO` stays 34 (`docs/a740-packet-count-evidence.md`).
+- **CTS status**: targeted 953-case subset (clear/command-buffer, including multiview and D32S8 cases) passed with 0 failures on `a740-opt-no0009` (`results/cts-a740-opt-no0009.log`). FDM is covered by the forced `TU_DEBUG=gmem,fdm` probe; benchmark result below.
+- **Benchmark status**: Default-path clear benchmark is flat; FDM clear GPU p5 is -1.41% in 4/4 rounds, CPU inconclusive (`results/bench-a740-candidates.log`). No FPS claim.
+- **Non-generic control**: diagnostic `TU_FORCE_PROPS=no_has_generic_clear` builds of 0025 and 0026 both pass the clear-attachments probe with 0 mismatches, confirming the non-generic GMEM clear path is unchanged (`results/nongeneric-clear-0026.log`, `patches/diag/0032-no-generic-clear-diag.patch`). No production behavior change.
+
+## 0027 WFI census (A740, 2026-11-30)
+
+- **Change**: none in driver semantics. The diagnostic patch adds `TU_DEBUG=wfi_census` to `tu_flush_for_stage()` (call site + raw stage masks) and to the emission points in `tu_cs_emit_wfi()` / `tu6_emit_flushes()` (site + packet kind); see `patches/diag/0027-wfi-census.patch` and `scripts/run-wfi-census.sh`.
+- **Artifact**: `out/wfi-census/freedreno_icd.hostout.json`, built from `dc235840b19` in podman with `-j2`, build/ccache under `/tmp`; `.so` sha256 `cdbf59e0822bb7000be72dc49360a8794f1598e06a59ab54585d02674c492c95`.
+- **Result**: the `cmdbuf` workload has 7072 `promote-src-all-invalidate` plus 14144 `reverse-bv-wfi` requests per run (`32 * 221` per class). Packet census shows 14144 `flush:main` WFI, 14144 prologue WFI, 7072 clear-front WFI and 442 benchmark timestamp WFI, plus 7072 subpass fences. Reverse-wait requests map 1:1 to emitted WFI; the promote events add no packet. Other workloads have one or two requests. The renderpass end barrier emits nothing. Full counts are in `results/wfi-census.log`; raw logs are under gitignored `results/raw/wfi-census/`.
+- **Interpretation**: the start barrier comes from an `UNDEFINED` attachment layout with incoherent CCU clean/invalidate and is upstream's external-dependency WFI. The explicit `COLOR_ATTACHMENT_OUTPUT -> ALL_COMMANDS` barrier has `dstAccess=MEMORY_READ`, which maps to broad read domains and needs the `BR -> BV_CP` wait. The per-CB prologue WFI occurs before the start-barrier clean, so it cannot replace the later wait. Refactoring could make the policy table-testable, but merging bit requests cannot remove packets that already coalesce before emission.
+- **Decision**: no safe narrow WFI reduction; WFI-reduction line closed as a negative diagnostic result. No FPS claim, and the debug-log medians are not clean performance evidence.
+
+## 0031 submit -12 diagnostic (A740, 2026-11-30)
+
+- **Correction**: the historical `flush_submit_list:135: submit failed: -12` message matches `src/freedreno/drm/msm/msm_ringbuffer_sp.c:135`. It is the freedreno DRM path, not the turnip Vulkan submit in `tu_knl_drm_msm.cc`.
+- **Instrumentation**: `patches/diag/0031-submit-failure-diag.patch` adds failure-triggered logging plus opt-in all-submit logging: `FD_DBG_SUBMIT=1` for freedreno DRM, `TU_DEBUG=submit` for turnip. It also adds `TU_DBG_NO_VM_BIND=1` to force the legacy BO-list shape for controlled reproduction. No semantic change.
+- **Artifacts**: turnip `.so` sha256 `4e8f9dbdc9be3e41681e7558dd96eec5c590e869bf79481bd286754c838f6c5e`; `fdperf` sha256 `c7c7a0d3841d29eac4389111aa8f218e4c3ad9c009cf234de84ef1a2a6d062fc`; patch sha256 `5cd804a02995236c16a34f207f067d63c7fc9fdc05ff1efe6645d6f90bb929e1`.
+- **Controlled repro**: `tests/a740-submit-pressure.c` submits one tiny fill-buffer with 256-8192 live legacy-path BOs, 64 KiB-3 MiB ballast, up to 3300 MiB anonymous hog, and cgroup memory limits. Every submit returned `ret=0`; 1248 BOs with `MemAvailable=0` still passed. Full table in `results/submit-oom-diagnostic.log`; raw logs are under gitignored `results/raw/submit-pressure*/`.
+- **Interpretation**: BO count and low `MemAvailable` alone are insufficient to reproduce -12 here. The historical 1248-BO shape is consistent with a large `kzalloc()` in `msm_gem_submit.c`, but no failing allocation was observed. Do not add retries, submit splitting, or changed BO ownership speculatively.
+- **Next gate**: capture a real failing run with `FD_DBG_SUBMIT=1` (and `TU_DEBUG=submit` for comparison). The logs will show `nr_bos`, `nr_cmds`, cmd bytes, BO-array allocation mode, errno and `MemAvailable`. No game/Wine run was made for this diagnostic.
+
+## 0033 D32S8 generic-clear common setup hoist (A740, 2026-11-30)
+
+- **Change**: `RB_RESOLVE_GMEM_BUFFER_INFO` and `RB_RESOLVE_CNTL_0` are emitted once per D32S8 attachment before the depth/stencil plane loops. The packed clear color and `RB_RESOLVE_OPERATION` remain per plane, preserving the interleaved depth/stencil resolve order. Single-plane and non-generic clear paths are unchanged.
+- **Artifact**: `out/d32s8-clear/freedreno_icd.hostout.json`; `.so` sha256 `a90eba09373659d5ef675d979db484043d47c6563414d268d7cce0ec91ee043f`; patch `patches/0033-turnip-d32s8-clear-common-hoist.patch` sha256 `330716218da92600a846631a9743dfa6b2f12d5c5f04d5a50a2687a8dbba122f`. Built from base `dc235840b19` in podman with `-j2`; build/ccache under `/tmp`.
+- **Validation**: `tests/a740-clear-attachments-probe.c` reports PASS / 0 mismatches on base and candidate with `TU_DEBUG=gmem,unaligned_store`; targeted CTS is 553 Pass / 0 Fail / 400 NotSupported, identical to base (`results/cts-candidates-targeted.log`).
+- **Packet count**: `RB_RESOLVE_GMEM_BUFFER_INFO` 20 -> 17 and `RB_RESOLVE_CNTL_0` 22 -> 19; clear color, operation, system-buffer info and `CCU_RESOLVE` are unchanged (`results/rd-0033-0034-counts.log`).
+- **Benchmark status**: default clear GPU median is flat; forced `gmem,fdm` CPU p5 is -1.25% in 4/4 rounds, but this is too small to claim a stable win (`results/bench-d32s8-clear.log`). No FPS claim.
+
+## 0034 staged-copy region batching (A740, 2026-11-30)
+
+- **Change**: one `vkCmdCopyImage2` with at least two color regions that share the same staging-blit conversion now uses one scratch BO, one setup, one clean/invalidate/cache/WFI chain and one teardown. Restrictions: same src/dst images, no same-image copies, no MSAA, single-layer 2D regions, color aspect, no compressed formats, equal block sizes, 4K-aligned staging slots and at most 64 regions. Every other copy keeps the existing per-region path.
+- **Artifact**: `out/staged-copy-batch/freedreno_icd.hostout.json`; `.so` sha256 `dec550837175722571665ceb4c5b9039455a971d70c1ef5c317b172ef48b10e8`; patch `patches/0034-turnip-staged-copy-batch.patch` sha256 `b482fae6e04ae4a2bea81183c11e8e21f2abb4c3be215a039266b457a4f7873d`. Built from base `dc235840b19` in podman with `-j2`.
+- **Probe**: new `tests/a740-staged-copy-batch.c` uses 512x512 `R8G8B8A8_UNORM` -> `R32_UINT`, which forces gen2 staging without a component swap. `scripts/run-staged-copy-ab.sh` alternates base/candidate. The probe allocates setup, correctness, restore and timed CBs (`3 + WARMUP + ITERS`); an earlier test-only off-by-one allocation caused a segfault and was fixed before the recorded runs.
+- **Path proof and correctness**: with `TU_DEBUG=perf`, `GRID=4 WARMUP=1 ITERS=4`, the base emits 96 staging warnings (16 regions x 6 copy commands) and the candidate emits 6 (one per copy command). Readback is byte-exact on both.
+- **Packet count**: CP_BLIT stays 2820; CCU_CLEAN_COLOR 1435 -> 49, CCU_INVALIDATE_COLOR 1432 -> 46, CACHE_INVALIDATE7 1436 -> 50 and CP_WAIT_FOR_IDLE 1462 -> 76 (`results/rd-0033-0034-counts.log`).
+- **CTS status**: targeted 953-case subset 553 Pass / 0 Fail / 400 NotSupported, identical to base (`results/cts-candidates-targeted.log`).
+- **Benchmark status**: two 4-round A/B runs at GRID=4 and GRID=8 give GPU p5 wins in 4/4 rounds each (-25.11% and -45.90% median-of-rounds on the rerun) and CPU p5 wins in 4/4 each (-10.65% and -33.76%). GPU medians are bimodal on the candidate, so no stable median win is claimed (`results/bench-staged-copy-batch.log`, `results/bench-staged-copy-batch-rerun.log`). No FPS claim.
+
+## 0035 sparse-residency format query (A740, 2026-11-30)
+
+- **Change**: `tu_get_image_format_properties()` no longer gates `VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT` on `ubwc_all_formats_compatible`. That gate contradicted 0004's `sparseResidencyImage2D = has_sparse_prr`, because sparse images are already tiled-only and the linear fallback is refused at create time. Only `has_sparse_prr` remains as the gate.
+- **Artifact**: `out/sparse-prop/freedreno_icd.hostout.json`; `.so` sha256 `4a927d13f71847d4be712ae414506b18a01fa11c4e71979a9c51ae1903e9ddcb`; patch `patches/0035-turnip-sparse-residency-format-query.patch` sha256 `625efe657a0ac2c2e46abb22c36aacf565f393787f121949aad1f54a876ddea1`.
+- **Full-CTS triage**: all 542 failures from the partial 0030 full run fail on base too. 0035 turns 18 of them into Pass with no regressions; the other 46 format-property failures are `MUTABLE_FORMAT_BIT | SPARSE_RESIDENCY_BIT`, which Mesa 27 intentionally demotes to linear and 0004 refuses to create (`results/cts-0030-fullfail-summary.log`).
+- **Targeted CTS**: 572 Pass / 0 Fail / 381 NotSupported versus base 553 Pass / 0 Fail / 400 NotSupported. The 19 newly passing cases are real sparse image-to-image copy tests; no test regresses (`results/cts-candidates-targeted.log`).
+- **Decision**: this closes the missing non-mutable part of the 0004 port. The mutable sparse combinations remain deliberately unsupported rather than advertising a create the driver refuses. No performance claim.
+- **Status (2026-12-01, evening)**: not a shippable state on its own. With this half applied and the layout untouched, `dEQP-VK.sparse_resources.*` reports 5370 Pass / **962 Fail** / 13070 NotSupported (`results/cts-sparse-resources-0051-rev1.log`), because the query then promises combinations the create path refuses. Removed from `patches/` on 2026-12-01 (`.patch` sha256 `625efe657a0ac2c2e46abb22c36aacf565f393787f121949aad1f54a876ddea1`, recoverable from git history); it is half (1) of `patches/0051-turnip-sparse-consistency-combined.patch`.
+
+## 0036 copy-buffer region setup hoist (A740, 2026-11-30)
+
+- **Change**: `tu_CmdCopyBuffer2()` already computes one common block size for every region. The A2D format setup and teardown now surround the region loop instead of being emitted per region. `handle_buffer_unaligned_store()` is still resolved once before the setup and `after_buffer_unaligned_buffer_store()` once after the loop, preserving the existing flush ordering. `vkCmdUpdateBuffer()` keeps the single-region wrapper.
+- **Artifact**: `out/copy-buffer-setup/freedreno_icd.hostout.json`; `.so` sha256 `01392e357ab1cc16e52393596f338b3478289bbbb36934d530731b5f8ff160a2`; patch `patches/0036-turnip-copy-buffer-region-setup.patch` sha256 `17fd58d9c3222db3357c6595d0cf084af35b2957fdde1fb7a5042bac230fb366`. Built from base `dc235840b19` in podman with `-j2`, build/ccache under `/tmp`.
+- **Probe**: new `tests/a740-copy-buffer-regions-probe.c` submits one `vkCmdCopyBuffer2` with 16 disjoint 4096-byte regions. `OFFSET` 0, 4 and 1 exercise common block sizes 16, 4 and 1. Destination regions are byte-exact and the 64-byte gaps remain untouched on base and candidate.
+- **Packet count**: the five A2D setup register writes drop from 16 to 1; CP_BLIT stays 16 and the CCU clean/invalidate/cache/WFI counts are unchanged (`results/rd-0036-counts.log`).
+- **CTS status**: targeted 953-case subset 553 Pass / 0 Fail / 400 NotSupported, identical to base (`results/cts-0036-targeted.log`).
+- **Benchmark status**: no end-to-end benchmark was added; this is a command-stream cleanup with no FPS claim.
+
+## 0037 buffer<->image region setup hoist (A740, 2026-11-30)
+
+- **Change**: `tu_copy_buffer_to_image()` and `tu_copy_image_to_buffer()` are split into prepare, setup, per-region and finish helpers. `tu_CmdCopyBufferToImage2()` and `tu_CmdCopyImageToBuffer2()` now emit one A2D setup/teardown for all regions when they share the same image aspect and have no transform. All other cases keep the original per-region helper path. For image-to-buffer, every `handle_buffer_unaligned_store()` call still runs before the shared setup and `after_buffer_unaligned_buffer_store()` still runs once after the loop.
+- **Artifact**: `out/buffer-image-setup/freedreno_icd.hostout.json`; `.so` sha256 `9f322edba07a32b070aef70b246c2d79ccbeb53d33d477d99db207cc6a03e6b3`; patch `patches/0037-turnip-buffer-image-region-setup.patch` sha256 `f6e0e9b94a57f82ac52604a68860217a009bf5ea52cda96abfa2ef13f00d46da`. Built from base `dc235840b19` in podman with `-j2`, build/ccache under `/tmp`.
+- **Probe**: new `tests/a740-buffer-image-regions-probe.c` submits 16 image rows in one `vkCmdCopyBufferToImage2` and copies them back in one `vkCmdCopyImageToBuffer2`. `UNALIGNED=0` uses 256-pixel 64-byte-aligned rows; `UNALIGNED=1` uses 255-pixel rows plus a 4-byte buffer offset to exercise the unaligned-store path. Readback is byte-exact with untouched prefix/tail on base and candidate in both modes.
+- **Debug note**: an intermediate build passed the probe but segfaulted on a compressed 3D image-to-buffer CTS case because the new store-size helper passed a null offset to `copy_compressed()`. The final build uses a local offset and passes the single case and the full targeted subset.
+- **Packet count**: `RB_A2D_PIXEL_CNTL`, `RB_A2D_BLT_CNTL`, `GRAS_A2D_BLT_CNTL` and `SP_A2D_OUTPUT_INFO` drop 32 -> 2; `TPL1_A2D_BLT_CNTL` drops 48 -> 18 because 16 image-to-buffer destination-buffer writes remain. `CP_BLIT` stays 32, `CCU_CLEAN_COLOR` drops 17 -> 2 and `CP_WAIT_FOR_IDLE` drops 18 -> 3 (`results/rd-0037-counts.log`).
+- **CTS status**: targeted 953-case subset 553 Pass / 0 Fail / 400 NotSupported, identical to base (`results/cts-0037-targeted.log`).
+- **Benchmark status**: no end-to-end benchmark was added; this is a command-stream cleanup with no FPS claim.
+
+## 0038 query reset write coalescing (A740, 2026-11-30)
+
+- **Change**: timestamp and acceleration-structure query slots are one 64-bit available flag followed by one 64-bit result. `emit_reset_query_pool()` now zeroes both with one 6-dword `CP_MEM_WRITE` per query. Query types whose reset fields are not contiguous keep the original loop and callback. Host-side `vkResetQueryPool()` is unchanged.
+- **Artifact**: `out/query-reset-write/freedreno_icd.hostout.json`; `.so` sha256 `7aab312ff4d6809475de9827d54470db0ae92b5fa9a13726132cdcfa77ac15b6`; patch `patches/0038-turnip-query-reset-write-coalesce.patch` sha256 `6c593d05db4b2405100568ce90d7401aca27576cbbd560517bbe2fc6c501a58e`. Built from base `dc235840b19` in podman with `-j2`, build/ccache under `/tmp`.
+- **Probe**: new `tests/a740-query-reset-probe.c` writes 16 timestamps, resets them on the GPU, then checks with `VK_QUERY_RESULT_PARTIAL_BIT` that all results are zero and without it that every query is unavailable. Base and candidate both report `nonzero_before=16 bad_results=0 bad_available=0` and `RESULT: PASS`.
+- **Packet count**: in the reset submit, `CP_MEM_WRITE` drops 32 -> 16; the base emits 32 five-dword packets, the candidate emits 16 seven-dword packets (`results/rd-0038-counts.log`). The timestamp-write submit is unchanged at 16 five-dword packets.
+- **CTS status**: targeted 953-case subset 553 Pass / 0 Fail / 400 NotSupported, identical to base (`results/cts-0038-targeted.log`).
+- **Benchmark status**: no end-to-end benchmark was added; this is a command-stream cleanup with no FPS claim.
+
+## 0039 LRZ slow-clear setup hoist (A740, 2026-11-30)
+
+- **Change**: `tu6_clear_lrz()` clears the two A7XX LRZ buffers with identical 2D setup and clear-value state; only the destination buffer and coordinates change. The shared `ops->setup()`, `ops->clear_value()` and `ops->teardown()` calls are moved outside the buffer loop. The cache flush before the loop and the flush-bit mask after it are unchanged.
+- **Artifact**: `out/lrz-clear-setup/freedreno_icd.hostout.json`; `.so` sha256 `a00357e9ce68815073ab5697a7255d85c23b15c8b323be801334aafa6ca72690`; patch `patches/0039-turnip-lrz-clear-setup-hoist.patch` sha256 `2bd48caaf324455d2835a8e9c94cb71ec2ea641a552db6e59f2b1048e3806bef`. Built from base `dc235840b19` in podman with `-j2`, build/ccache under `/tmp`.
+- **Probe**: new `tests/a740-lrz-clear-probe.c` clears a 256x256 D32_SFLOAT image out of render pass with `TU_DEBUG=nolrzfc`, copies it to a host-visible buffer and checks all depth words. Base and candidate both report `depth_bits=0x3e800000 bad_words=0 RESULT: PASS`.
+- **Packet count**: in the clear submit the setup registers and `RB_A2D_CLEAR_COLOR_DW0` drop 3 -> 2 (one image clear setup plus two LRZ setups become one plus one). `RB_A2D_DEST_BUFFER_INFO` and `CP_BLIT` stay 4, and CCU/cache/WFI counters are unchanged (`results/rd-0039-counts.log`).
+- **CTS status**: targeted 953-case subset 553 Pass / 0 Fail / 400 NotSupported, identical to base (`results/cts-0039-targeted.log`).
+- **Benchmark status**: no end-to-end benchmark was added; this is a command-stream cleanup with no FPS claim.
+
+## 0040 image-copy region setup hoist (A740, 2026-11-30)
+
+- **Change**: `tu_CmdCopyImage2()` now batches regions that share source and destination aspect masks when the direct non-staging path is selected. `tu_copy_image_to_image()` is split into prepare, per-region and setup/teardown parts; the staging path, D32S8 aspect splitting and mixed aspects keep the original per-region behavior.
+- **Artifact**: `out/image-copy-setup/freedreno_icd.hostout.json`; `.so` sha256 `61313cce88f0d850df4178c0305694a0a845f9704014bec058666e47a72ad552`; patch `patches/0040-turnip-image-copy-region-setup.patch` sha256 `c8819bc0d6aed1c6e6734af8db3b8025cd630b670cf36c0514b5a24476d991ce`. Built from base `dc235840b19` in podman with `-j2`, build/ccache under `/tmp`.
+- **Probe**: new `tests/a740-image-copy-regions-probe.c` fills two R8 images, submits 16 row regions in one `vkCmdCopyImage2()` and reads the destination back. Copied rows match the source pattern and untouched rows stay 0xa5 on base and candidate.
+- **Packet count**: in the image-copy submit the five A2D setup registers drop 16 -> 1; `CP_BLIT` stays 16 and CCU/cache/WFI counters are unchanged (`results/rd-0040-counts.log`).
+- **CTS status**: targeted 953-case subset 553 Pass / 0 Fail / 400 NotSupported, identical to base (`results/cts-0040-targeted.log`).
+- **Benchmark status**: no end-to-end benchmark was added; this is a command-stream cleanup with no FPS claim.
+
+## 0041 blit region setup hoist (A740, 2026-11-30)
+
+- **Change**: `tu6_blit_image()` is split into prepare, setup, per-region and teardown helpers. `tu_CmdBlitImage2()` shares one setup and teardown for regions with the same aspect masks, formats, filter, transform and derived blit parameters. D32S8 aspect splitting and mixed setup state keep the original per-region path.
+- **Artifact**: `out/blit-setup/freedreno_icd.hostout.json`; `.so` sha256 `84715f30ef8c3b3bff2779e2e93c521c61d99eff3657f5b088c424ff34fc9299`; patch `patches/0041-turnip-blit-region-setup.patch` sha256 `82d8890967339029b98694da20be52af122225e5d32d43876c1dacdf40166c86`. Built from base `dc235840b19` in podman with `-j2`, build/ccache under `/tmp`.
+- **Probe**: new `tests/a740-blit-regions-probe.c` fills two R8 images, submits 16 nearest-filtered row blits in one `vkCmdBlitImage2()` and reads the destination back. Copied rows match the source pattern and untouched rows stay 0xa5 on base and candidate.
+- **Packet count**: in the blit submit the five A2D setup registers drop 16 -> 1; destination/source coordinates, `CP_BLIT` and CCU/cache/WFI counters are unchanged (`results/rd-0041-counts.log`).
+- **CTS status**: targeted 953-case subset 553 Pass / 0 Fail / 400 NotSupported, identical to base (`results/cts-0041-targeted.log`).
+- **Benchmark status**: no end-to-end benchmark was added; this is a command-stream cleanup with no FPS claim.
+
+## 0042 slow GMEM store layer setup hoist (A740, 2026-11-30)
+
+- **Change**: `store_cp_blit()` is split into a per-plane setup and a per-layer emit. The invariant A2D setup, source texture info/size/pitch state is emitted once before the layer loop in `tu_store_gmem_attachment()`; the destination view, source base, `CP_BLIT` and CCU clean stay per layer.
+- **Artifact**: `out/gmem-store-setup/freedreno_icd.hostout.json`; `.so` sha256 `5500e36ecfc7c9e9a1b158716dc09877b234f778613f05f263dc1e26815b0975`; patch `patches/0042-turnip-gmem-store-layer-setup.patch` sha256 `11102a6cc12bf05e09f94f3f155f9ea5b0bc1b0064ed0065e34d32e0f2686204`. Built from base `dc235840b19` in podman with `-j2`, build/ccache under `/tmp`.
+- **Probe**: new `tests/a740-gmem-store-layers-probe.c` fills four layers of an R8 array image, clears a 13x11 unaligned render area to distinct colors under `TU_DEBUG=gmem`, and verifies cleared and untouched pixels on every layer. Base and candidate report `layers=4 render_area=13x11 bad_bytes=0 RESULT: PASS`, with and without the debug flag.
+- **Packet count**: in the render-pass submit six invariant setup registers drop 4 -> 1; the four source bases remain per layer, and destination writes, `CP_BLIT`, CCU/cache/WFI counts are unchanged (`results/rd-0042-counts.log`).
+- **CTS status**: targeted 953-case subset 553 Pass / 0 Fail / 400 NotSupported, identical to base (`results/cts-0042-targeted.log`).
+- **Benchmark status**: no end-to-end benchmark was added; this is a command-stream cleanup with no FPS claim.
+
+## 0043 slow GMEM store CCU clean hoist (A740, 2026-11-30)
+
+- **Change**: for multi-layer single-plane slow stores without FDM patchpoints or conditional execution, the `CCU_CLEAN_COLOR` event is emitted once after the layer loop instead of after every `CP_BLIT`. All other cases keep the per-blit clean.
+- **Artifact**: `out/gmem-ccu-hoist/freedreno_icd.hostout.json`; `.so` sha256 `9fc9255c6dae0e611c4389d52d80f6f20e08fe4b40ebed2ba074a380b86c9a2f`; patch `patches/0043-turnip-gmem-store-ccu-clean-hoist.patch` sha256 `892e696703d3c1d943e595a422330f7f3433dd37c96b380ed99e01ac4b0a9aed`. Built from base `dc235840b19` in podman with `-j2`, build/ccache under `/tmp`.
+- **Probe**: the same `tests/a740-gmem-store-layers-probe.c` as 0042 runs under `TU_DEBUG=gmem`; base and candidate report `layers=4 render_area=13x11 bad_bytes=0 RESULT: PASS`.
+- **Packet count**: in the render-pass submit `CCU_CLEAN_COLOR` drops 6 -> 3 (four store cleans become one); setup registers, destination writes, `CP_BLIT`, cache and WFI counts are unchanged (`results/rd-0043-counts.log`).
+- **CTS status**: targeted 953-case subset 553 Pass / 0 Fail / 400 NotSupported, identical to base (`results/cts-0043-targeted.log`).
+- **Benchmark status**: no end-to-end benchmark was added; this is a command-stream cleanup with no FPS claim.
+- **Closed 2026-12-04 as 0062, shipped in `27.0.0-devel-p63`**: benchmarked on the p62
+  base (`adb5358d556` + the 33-file stack) with `tests/a740-cp-store-bench.c`, the
+  single-sample twin of `a740-msaa-store-bench` that reaches `store_cp_blit`, ABBA
+  against the p62 library, clock-wrapped, all runs at the top pstate. The first
+  attempt was blind: without `TU_DEBUG=gmem` the autotuner keeps that pass in
+  SYSMEM, where there is no GMEM store, so no submit carried a `CP_BLIT` at all.
+  On the GMEM path the store submit carries 16 `CP_BLIT` on both arms and 18
+  CCU clean events against 3, and gpu_ns medians come out **-0.96% at 8 layers /
+  517x293** (5.5x the run-to-run floor), **-1.04% at 16 layers / 517x293** (7.7x),
+  **-7.63% at 16 layers / 13x11** (3.0x) - about 80-115 ns per deferred clean -
+  with 4 layers / 13x11 neutral and the four no-`TU_DEBUG` controls inside the
+  floor. Re-numbered 0043 -> 0062 because its hunk context sits in 0048's layer
+  loop, so the sorted apply order has to place it after 0048; 0049 is not reused
+  (deleted sparse-layout-gate candidate). Candidate `.so`
+  `4bbd4fb62879617efd27a97584ce45686d34dad43797c3eaa6ddb9b1f981660f`, patch
+  `patches/0062-turnip-gmem-store-ccu-clean-hoist.patch` sha256
+  `2c2810a20b948c70d0a69ae2018100bd0eff6c15ba50efb7bedb0118af333dca`. Numbers:
+  `results/bench-0062-cp-store.log`, packets: `results/rd-0062-counts.log`.
+
+
+## 0044 non-generic GMEM clear setup hoist - rejected (A740, 2026-11-30)
+
+- **Change considered**: split the invariant resolve format, control and clear-color setup out of the layer loops in `tu_emit_clear_gmem_attachment()` and `tu_clear_gmem_attachments()`.
+- **Result**: not promoted. A740 has `has_generic_clear`, so these helpers are only reached for R8G8 images through `QCTDD12766770_r8g8_fc_alignment`; R8 render-pass load clears and `vkCmdClearAttachments()` use the already-hoisted generic clear path. A deterministic two- and four-layer R8G8 probe failed identically on base and candidate (only layer 0 was cleared), so there is no safe reachable A740 workload that can demonstrate the hoist.
+- **Action**: candidate source and probe discarded; no patch, CTS run, or performance claim.
+
+## 0045 generic image clear range setup hoist (A740, 2026-11-30)
+
+- **Change**: `clear_image_event_blit()` is split so `tu_CmdClearColorImage()` can emit the invariant `RB_CLEAR_TARGET` and `RB_RESOLVE_CNTL_0` setup once before the range loop. The per-range resolve operation, clear color, coordinates and blit events are unchanged. `vkCmdClearDepthStencilImage()` and the non-generic clear path keep the original setup.
+- **Artifact**: `out/image-clear-ranges/freedreno_icd.hostout.json`; `.so` sha256 `5da35ba2a878e7c62152f8d4e60f8d4f48861a118f6738edafed8815bffd2dc4`; patch `patches/0045-turnip-image-clear-range-setup.patch` sha256 `b3de64efca70393cff67ced1418d3c96a7f0fa98c38c1903d53b368a98606de6`. Built from base `dc235840b19` in podman with `-j2`, build/ccache under `/tmp`.
+- **Probe**: new `tests/a740-image-clear-ranges-probe.c` fills eight R8 array layers with 0xa5, clears them with one `vkCmdClearColorImage()` and eight identical ranges, and verifies every readback byte. Base and candidate report `layers=8 clear=64 bad_bytes=0 RESULT: PASS`.
+- **Packet count**: in the clear submit `RB_CLEAR_TARGET` drops 9 -> 2 (one write comes from the cache flush) and `RB_RESOLVE_CNTL_0` drops 8 -> 1; resolve operations, clear colors, coordinates, CCU events and the resolve-group end are unchanged (`results/rd-0045-counts.log`).
+- **CTS status**: targeted 953-case subset 553 Pass / 0 Fail / 400 NotSupported, identical to base (`results/cts-0045-targeted.log`).
+- **Benchmark status**: no end-to-end benchmark was added; this is a command-stream cleanup with no FPS claim.
+
+## 0046 generic depth/stencil image clear range setup hoist (A740, 2026-11-30)
+
+- **Change**: the same `clear_image_event_setup()` helper is used to emit the invariant `RB_CLEAR_TARGET` and `RB_RESOLVE_CNTL_0` setup once before the `vkCmdClearDepthStencilImage()` range loop. The per-range resolve operation, clear color, coordinates, blit events and D32S8 plane split are unchanged. `vkCmdClearColorImage()` keeps its original per-range setup in this standalone patch.
+- **Artifact**: `out/depth-clear-ranges/freedreno_icd.hostout.json`; `.so` sha256 `6990772be567726dee20130b3531221321c8d782912cd7b3b0dbe259b35af799`; patch `patches/0046-turnip-depth-clear-range-setup.patch` sha256 `e674028216449274173000d220c9d110a1a669069574dd734e86a00616a8e9a7`. Built from base `dc235840b19` in podman with `-j2`, build/ccache under `/tmp`.
+- **Probe**: new `tests/a740-depth-clear-mips-probe.c` fills eight D32_SFLOAT mip levels with 0xa5, clears them with one `vkCmdClearDepthStencilImage()` and eight identical ranges, and verifies every readback word. Base and candidate report `mips=8 depth_clear=0.25 bad_bytes=0 RESULT: PASS`. A multi-layer depth probe failed identically on both drivers before the range-independent mip variant was used.
+- **Packet count**: in the clear submit `RB_CLEAR_TARGET` drops 9 -> 2 (one write comes from the cache flush) and `RB_RESOLVE_CNTL_0` drops 8 -> 1; resolve operations, clear colors, coordinates, CCU events and the resolve-group end are unchanged (`results/rd-0046-counts.log`).
+- **CTS status**: targeted 953-case subset 553 Pass / 0 Fail / 400 NotSupported, identical to base (`results/cts-0046-targeted.log`).
+- **Relations**: 0045 and 0046 are standalone patches against base and both refactor `clear_image_event_blit()`; apply only one. A combined patch would require revalidation.
+- **Benchmark status**: no end-to-end benchmark was added; this is a command-stream cleanup with no FPS claim.
+
+## 0047 combined generic clear range setup hoist (A740, 2026-11-30)
+
+- **Change**: combines 0045 and 0046 in one standalone patch. `clear_image_event_setup()` is emitted once before the range loop in both `vkCmdClearColorImage()` and `vkCmdClearDepthStencilImage()`, covering the invariant `RB_CLEAR_TARGET` and `RB_RESOLVE_CNTL_0`. Per-range resolve operations, clear colors, coordinates, blit events and the D32S8 plane split are unchanged.
+- **Artifact**: `out/clear-ranges-combined/freedreno_icd.hostout.json`; `.so` sha256 `150a034f0ce7a5967687bbdc2676a72b608b37bb5273bde324677bc6c431a986`; patch `patches/0047-turnip-clear-range-setup-combined.patch` sha256 `38ef41938bf667a3742f2eb6e7ca8377b34c3c194ddd7c0991b5533ed2d753dd`. Built from base `dc235840b19` in podman with `-j2`, build/ccache under `/tmp`.
+- **Probe**: reuses `tests/a740-image-clear-ranges-probe.c` and `tests/a740-depth-clear-mips-probe.c`; base and candidate report `RESULT: PASS` for both probes with `bad_bytes=0`.
+- **Packet count**: both clear submits show `RB_CLEAR_TARGET` 9 -> 2 and `RB_RESOLVE_CNTL_0` 8 -> 1, with resolve operations, clear colors, coordinates, CCU events and the resolve-group end unchanged (`results/rd-0047-counts.log`).
+- **CTS status**: targeted 953-case subset 553 Pass / 0 Fail / 400 NotSupported, identical to base (`results/cts-0047-targeted.log`).
+- **Relations**: supersedes 0045/0046 as a single applyable patch; 0045/0046 remain as validated standalone alternatives.
+- **Benchmark status**: no end-to-end benchmark was added; this is a command-stream cleanup with no FPS claim.
+
+## 0048 MSAA slow GMEM store setup hoist (A740, 2026-11-30) - re-priced clock-clean 2026-12-03, **shipped on the line**
+
+- **Change**: `store_3d_blit()` is split into setup, per-layer and teardown helpers. For a simple multi-layer single-plane MSAA store, the cache invalidate/WFI, scratch save/restore, `r3d_setup()`/`r3d_teardown()` and CCU clean are emitted once around the layer loop. Coordinates, destination view, GMEM source offset and `CP_DRAW_INDX_OFFSET` stay per layer. FDM patchpoints, conditional execution and separate stencil planes keep the original per-layer sequence.
+- **Artifact**: `out/msaa-store-setup/freedreno_icd.hostout.json`; `.so` sha256 `7b6402ef7932e88d004dd7e6bd9ec4f2a8b022397c9f892407875fe795ce10da`; patch `patches/0048-turnip-msaa-store-setup-hoist.patch` sha256 `2a0baa24855fedac3209224ff5e46c14cf8c86227cea5fa443d35f2a1e5e3f13`. Built from base `dc235840b19` in podman with `-j2`, build/ccache under `/tmp`; the final `.so` and ICD were copied to persistent `out/` immediately after linking. `git apply --check` passes on the clean base.
+- **Probe**: new `tests/a740-msaa-store-layers-probe.c` clears a four-layer 4x MSAA R8 image with a 13x11 unaligned render area, distinct per-layer attachment clears, full resolve and full readback. Base and candidate report `layers=4 samples=4 render_area=13x11 bad_bytes=0 hash=7eccacea860c9703 RESULT: PASS`, with `TU_DEBUG=gmem,unaligned_store` and without debug flags.
+- **Packet count**: whole-stream `CACHE_INVALIDATE7` 7 -> 4, `CP_WAIT_FOR_IDLE` 13 -> 10, `CP_REG_TO_SCRATCH` 8 -> 2, `CP_SCRATCH_TO_REG` 12 -> 3, `RB_CNTL`/`GRAS_SC_BIN_CNTL` 5 -> 2, `RB_BUFFER_CNTL` 6 -> 3, representative `r3d_setup()` writes 4 -> 1, `CCU_CLEAN_COLOR` 8 -> 5. Destination MRT buffer info, LRZ MRT buffer info, source texture writes and four `CP_DRAW_INDX_OFFSET` packets stay per layer (`results/rd-0048-counts.log`).
+- **CTS status (2026-11-30)**: targeted 953-case subset 553 Pass / 0 Fail / 400 NotSupported, identical to base at the time (`results/cts-0048-targeted.log`).
+- **Benchmark status (2026-11-30, superseded)**: new `tests/a740-msaa-store-bench.c` measures a four-layer 4x MSAA unaligned store with GPU timestamps and CPU submit/wait ns. Over 8 alternating rounds, GPU p5 is 12031 -> 20468 ns (-41.22%, 8/8 rounds) and CPU p5 is 64688 -> 71952 ns (-10.10%, 7/8 rounds); GPU median-of-rounds is 12213 -> 20572 ns (-40.63%, 5/8 rounds). The candidate read as bimodal - three rounds at 26-36 us instead of 12 us - so no stable median was claimed then (`results/bench-0048-msaa-store.log`).
+- **Benchmark status (2026-12-03, clock rule applied)**: `scripts/msaa-store-bench.sh` re-runs the same pair through `scripts/gpu-clock-wrap.py` and drops runs whose dominant clock is below the top pstate.  Against its own base (`.so e09b0015c710` vs `7b6402ef7932`): base 20 572 (20 572..20 624), candidate 12 135 (12 083..12 135), **delta -8 437 ns (-41.01%)** on a 52 ns floor, candidate ahead in 4 of 4 paired clock-clean rounds, **8 of 8 candidate rounds in 12 083..12 135 ns** - the bimodality did not reproduce.  Rebased onto `defb06d2565` (0059+0060+0061): 20 052 -> 11 614, **-8 438 ns (-42.08%)**, same 52 ns floor, 5 of 5 paired rounds.  Control on the many-tile non-MSAA frame: **+260 ns against a 6 718 ns floor**, i.e. invisible where the path does not run.  No FPS claim (`results/bench-0048-reprice.log`, `results/raw/msaa-store-bench-clk*/`, `results/raw/rp-bench/0048-frame-gmem`).
+- **Artifact (2026-12-03 rebase)**: worktree `/var/home/armada/opencode/mesa27-msaa-store`, branch `msaa-store-0048`, commit `034c128fd4c` = `defb06d2565` + the unchanged patch; `out/msaa-store-0048`, `.so` sha256 `c930248738167d2aaf39dce2ddba1cce1eec19afcd9352b0569afab71fd2ee2f`; patch sha256 unchanged at `2a0baa24855fedac3209224ff5e46c14cf8c86227cea5fa443d35f2a1e5e3f13`.
+- **Gate (2026-12-03, new build)**: MSAA layers probe byte-identical on both arms (`bad_bytes=0`, hash `7eccacea860c9703`); curated CTS `selected-a740.txt` **572 Pass / 0 Fail / 381 NotSupported with 0 case-by-case differences** against the current curated baseline (`results/raw/cts-0048-on-0061-20261203T063456Z/`; the 19 sparse `image_to_image` cases that read NotSupported in the 2026-11-30 run pass because 0050+0051 are in the line); MSAA-focused CTS (492 cases: `pipeline.multisample.*`, `pipeline.framebuffer_attachment.*`, `api.copy_and_blit.core.resolve_image.*`, `image.*samples*`) **76 Pass / 0 Fail on both arms, 0 differences**, the 416 skips being `shaderStorageImageMultisample` (252) and unsupported sample counts (160); `scripts/tile-resolve-gate.sh` **12 of 12 arms clean, 39 096 320 000 pixel checks, baseline arm first** (`results/raw/tile-resolve-0048/`).
+- **Status (2026-12-03)**: promoted onto the shipping line; `out/msaa-store-0048` replaces `out/tile-end-drop-wfi` as the current ICD.  Reason it had been held back: measurement, not mechanism (see the two benchmark bullets).  Unchanged limits: the -42% is the slow unaligned multi-layer MSAA store path in isolation, not a frame and not FPS; MSAA-heavy real clients are unmeasured on this host outside CTS and the two probes; no upstream review.
+
+## A740 code audit 2026-12-01
+
+- `docs/a740-code-audit-2026-12-01.md`: verified sparse-residency correctness block (S-1 feature/query disagreement, S-2 the 0004 gate tests the requested tile mode instead of the computed layout, S-3 mip-tail question, S-4 MSM sparse ordering), KGSL wait/submit CPU and syscall candidates (K-1..K-6), image and view CPU-side candidates (I-1..I-4), and gen2 property gating (P-1 `subpass_fence_cleans_resolve` never probed, P-2 `TU_FORCE_PROPS` coverage, P-3 `has_abs_bin_mask` re-probe, P-4 `QCTDD08901551_stsc_ss`).
+- No performance claim in that document; every item carries its first measurement gate. Order implied for sparse: S-2 fix, then 0035 (S-1), then the 46 mutable+sparse cases with their 17/29 split.
+
+## 0049 sparse-residency create gate tests the computed layout (A740, 2026-12-01)
+
+- **Change**: moves the 0004 `VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT` refusal in `tu_image_init()` from before the per-plane layout loop to after it and tests `image->layout[i].tile_mode` instead of the requested tile mode. `fdl6_layout_image()` still demotes an image to `TILE6_LINEAR` below the linear fallback threshold (gen2: `16 * blockwidth` texels), so the old gate let small sparse images reach `tu_sparse_vma_init()` over a linear layout, which is exactly what its comment says it prevents. Depth/stencil planes are kept tiled by `fdl6_layout_image()`, so they are unaffected. Audit item S-2 in `docs/a740-code-audit-2026-12-01.md`.
+- **Artifact**: `out/sparse-tile-fix/freedreno_icd.hostout.json`; `.so` sha256 `4e831fbdf02a25a82202a34375a6842c51cd60138ded56e01dfd980ae0beb8c4`; patch `patches/0049-turnip-sparse-layout-gate.patch` sha256 `1b57e5679badf79e5fddf7b9810c9b126ec7f600b725117f3533079ddf3c8167`. Built from base `dc235840b19` (`out/gmem-alloc-base`, `.so` sha256 `e09b0015c710c835fb540156e390edb599a9f7eae4e0ad3d8a3891b210630164`) in podman with `-j2`, build/ccache under `/tmp`; `.so` and host ICD copied to persistent `out/` immediately after linking. `git apply --check` passes on the clean base.
+- **Probe**: new `tests/a740-sparse-layout-gate-probe.c`, 11 format/extent cases around the threshold plus a functional 128x128 sparse bind/fill/readback. Base: 6 EXPECT-MISMATCH (8x8, 15x15, 8x64 RGBA8, 8x8 BGRA8, 8x8 R8, 32x32 BC1 all created over a layout `TU_DEBUG=layout` prints as `linear`), exit 1. Candidate: 0 mismatches, exit 0, every tiled case unchanged, readback EXACT (0/16384 texels wrong) on both (`results/probe-0049-sparse-layout-gate.log`).
+- **CTS status**: targeted 953-case subset 553 Pass / 0 Fail / 400 NotSupported, identical to base (`results/cts-0049-targeted.log`).
+- **Packet count**: none. This patch changes create-time behaviour only; it emits no commands.
+- **Relations**: applies standalone on base. Apply before 0035, which removes the `ubwc_all_formats_compatible` half of the sparse format query and would otherwise widen the reachable set of this hole. 0035 is not included here.
+- **Status (2026-12-01, evening)**: correct but insufficient, and on its own it only keeps sparse residency unavailable. Removed from `patches/` on 2026-12-01 (`.patch` sha256 `1b57e5679badf79e5fddf7b9810c9b126ec7f600b725117f3533079ddf3c8167`, recoverable from git history); it is half (3) of `patches/0051-turnip-sparse-consistency-combined.patch`, where the refusal is a backstop rather than the mechanism.
+
+## 0035 re-validated on top of 0049 (A740, 2026-12-01)
+
+- **Change**: no new code. `patches/0035-turnip-sparse-residency-format-query.patch` (sparse-residency format query drops `ubwc_all_formats_compatible`) applied on top of 0049 instead of on the clean base, which is the order the audit requires.
+- **Artifact**: `out/sparse-0035-on-0049/freedreno_icd.hostout.json`; `.so` sha256 `cc9e9202ae04dcbbb679f695b25ce7bbab3f9d6ee03366f8988e658bcdc73845`. Built from base `dc235840b19` + 0049 + 0035 in podman with `-j2`, build/ccache under `/tmp`; `.so` and host ICD copied to persistent `out/` immediately after linking.
+- **CTS status**: targeted 953-case subset 572 Pass / 0 Fail / 381 NotSupported. Against 0049 alone: +19 Pass, -19 NotSupported, 0 regressions; every gained case is `dEQP-VK.api.copy_and_blit.sparse.image_to_image.*` (`results/cts-0035-on-0049-targeted.log`).
+- **Probe status**: `tests/a740-sparse-layout-gate-probe.c` reports PROBE-PASS, and the functional 128x128 sparse bind/fill/readback stays EXACT (`results/probe-0035-on-0049-sparse-layout-gate.log`).
+- **Open follow-up**: with both patches, a sparse image below the linear fallback threshold is reported as supported by the format query and refused by `vkCreateImage` (audit item S-5). Not a demonstrated spec violation; closing it is folded into the format-decision refactor so query and create share one predicate.
+- **Status (2026-12-01, evening)**: the open follow-up recorded here became S-5 and turned out to be a 962-case conformance failure, not a shape question; closed by 0051 revision 2 (`results/cts-sparse-resources-rev2.log`). Note also that the probe expectations of this row ('the six below-threshold cases must be refused') were replaced the same day, see `results/probe-sparse-layout-gate-states.log`.
+
+## 0050 format-decision naming and invariant (A740, 2026-12-01)
+
+- **Change**: adds `tu6_tiled_layout_is_format_independent()` and uses it at the two sites that read `ubwc_all_formats_compatible` to decide whether one tiled layout can describe a whole mutable format list (`tu_formats.cc`, `tu_image.cc`); the property itself keeps answering only its real question, whether the part's UBWC metadata is format-independent (`fd6_ubwc_formats_compatible()`). The place where `fdl_image_params.is_mutable` is filled asserts `!is_mutable || tile_mode == TILE6_3`. Also removes three duplicated declarations in `tu_formats.h` left by the squashed ship-stack commit `1b007224a0a` and returns `tu6_mutable_format_list_forces_linear()`'s comment to its function.
+- **Artifact**: `out/format-decision-refactor/freedreno_icd.hostout.json`; `.so` sha256 `4010b167bf6276c92cc1e6e85ed57d29343c33e7c85c4484e5183426dfcf6c59`; patch `patches/0050-turnip-format-decision-naming.patch` sha256 `34e0f63f8fe8db33cddda2d1801eeb1bf7f943a5b44871a6f18cb6c27e36aadf`. Applies on base `dc235840b19` + 0049 + 0035; `git apply --check` verified against that state, built in podman with `-j2`, build/ccache under `/tmp`, `.so` and host ICD copied to persistent `out/` immediately after linking.
+- **Probe status**: `a740-copy-mutable-probe`, `a740-image-copy-regions-probe`, `a740-blit-regions-probe`, `a740-lrz-clear-probe`, `a740-query-reset-probe`, `a740-sparse-layout-gate-probe` run against the same tree with and without this patch are byte-identical, all exit 0 (`results/probe-0050-format-decision.log`).
+- **CTS status**: targeted 953-case subset 572 Pass / 0 Fail / 381 NotSupported, identical to 0049 + 0035 (`results/cts-0050-targeted.log`).
+- **Packet count**: none, this patch changes no gen2 branch: the property is false on gen2, both call sites keep their existing branch and `is_mutable` stays false.
+- **Audit status**: closes the section 5 refactor of `docs/a740-code-audit-2026-12-01.md` except the part the API cannot express (the format query gets no extent and no sample count, so the linear-fallback decision cannot be shared with it). That remainder, S-5, was first left as "documented, not a violation" and later measured to be a 962-case conformance failure; 0051 revision 2 closes it by removing the extent-dependent case from the decision functions instead of reconciling them.
+
+## 0051 sparse-residency consistency, three halves as one patch (A740, 2026-12-01, revision 2)
+
+- **Change**: three coupled fixes, one per file, because every subset of them is measurably worse than all three.
+  1. `tu_get_image_format_properties()` drops the `ubwc_all_formats_compatible` term from the `VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT` gate (the 0035 half).
+  2. `fdl6_layout_image()` no longer demotes a sparse image to `TILE6_LINEAR` when `width0` is below the linear fallback threshold, and a sparse image gets `layout->tile_all`, so one tile mode holds for every level and the narrow levels land in the sparse mip tail that the same function already computes (`params->sparse` is set only by turnip, `tu_image.cc`; gallium never sets it, so gallium is unaffected). Vulkan states the same rule for the application: `VUID-VkImageCreateInfo-tiling-04121`.
+  3. `tu_image_init()` refuses residency against the computed per-plane `tile_mode` instead of the requested tile mode (the 0049 half); with half 2 in place it is a backstop rather than the mechanism, and it is still the mechanism for a linear request the query refuses anyway (`HOST_TRANSFER_BIT`).
+- **Artifact**: patch `patches/0051-turnip-sparse-consistency-combined.patch` sha256 `65e14e75cde6e324ef619b09949ed86940d59212bd15c8a2fc9704081abe0026`. `git apply --check` passes on the clean base `dc235840b19`; after applying this patch plus 0050, `tu_image.cc`, `tu_formats.cc`, `tu_formats.h` and `fd6_layout.c` are byte-identical to the measured tree `out/sparse-tiled-guard` (`.so` sha256 `7712daee2bdb90509528bd5ba8598076254e344ed9b5ed865a88089860b94112`). Built in podman with `-j2`, build/ccache under `/tmp`; `.so` and host ICD copied to persistent `out/` immediately after linking.
+- **Why revision 1 is not a shippable state**: revision 1 was halves 1 + 3 only (sha256 `67a50dd3751cd18e021e56184fdbff5435e660d9b5fd573e88be12c5b03e363c`, pushed as commit `69c8f37`). `dEQP-VK.sparse_resources.*` (19402 cases, first run of that suite on this stack) puts it at 5370 Pass / **962 Fail** / 13070 NotSupported: the query answers `SUCCESS` and `vkCreateImage` then refuses every image below the fallback threshold. All 962 share one string (`vk.createImage(...): VK_ERROR_FEATURE_NOT_PRESENT at vkRefUtilImpl.inl:410`) and one width, 11 (11x11, 11x37, 11x137); by family 720 `shader_intrinsics`, 120 `image_sparse_memory_aliasing`, 62 `image_sparse_residency`, 60 `mipmap_sparse_residency` (`results/cts-sparse-resources-0051-rev1.log`).
+- **CTS status**: `dEQP-VK.sparse_resources.*` 6332 Pass / 0 Fail / 13070 NotSupported, against 2144 / 0 / 17258 on the base and 5370 / 962 / 13070 for revision 1. 5370 + 962 = 6332 and NotSupported does not move between the two patched rows, so half 2 removes exactly those failures and nothing else (`results/cts-sparse-resources-base.log`, `results/cts-sparse-resources-rev2.log`). Targeted 953-case subset unchanged at 572 / 0 / 381 (`results/cts-sparse-rev2-targeted.log`).
+- **Probe status**: `tests/a740-sparse-layout-gate-probe.c` expectations rewritten to pin the three states apart: base exit 1 with 10 query mismatches, revision 1 exit 1 with 6 create mismatches, this patch exit 0 with none. `TU_DEBUG=layout` prints `linear` for the six below-threshold sparse images on the base and `tiled` here (8x8 RGBA8 level size 2048 -> 4096 bytes, `aligned_height` 8 -> 16). The functional 128x128 sparse bind/fill/readback is EXACT (0/16384 texels wrong) in all three states (`results/probe-sparse-layout-gate-states.log`).
+- **The layout half measured on its own**: an intermediate build setting only `layout->tile_mode`, without `tile_all`, reached the same 6332 / 0 / 13070 but printed level 0 as tiled while the per-level `fdl_tile_mode()` still answered linear, so the tile mode depended on the accessor. That build (`.so` `587dc8955fe7...`) and a comment-only rebuild of it (`.so` `087485f05558...`, objdump diff 42 lines, all `__LINE__` immediates) are in `results/raw/` and summarised in `results/cts-sparse-resources-rev2.log`.
+- **Relations**: replaces revision 1 and is now the only sparse patch in `patches/`: the standalone `0035-...` and `0049-...` files were deleted on 2026-12-01 (see the status bullets of their sections for the sha256 values and the reason - 0035 alone reopens the S-2 hole, 0049 alone leaves the feature unavailable, and the pair without half 2 reproduces the 962-failure state). This is also the only file that has to be forward-ported; the mesa-side work is one commit, not three. 0050 applies on top (its context is the post-0049 `tu_image.cc` and the post-0035 `tu_formats.cc`). Closes S-5 and closes S-3 for the sparse path in `docs/a740-code-audit-2026-12-01.md`.
+- **Coverage lesson**: the curated 953-case list holds sparse cases only under `dEQP-VK.api.copy_and_blit.sparse.*`. Any future sparse change must also run `CASES='dEQP-VK.sparse_resources.*' scripts/run-cts.sh` (~9 min, 19402 cases): a patch can leave the curated list bit-identical and still break the suite.
+
+## 0052 LRZ buffer flip once per tile loop (A740, 2026-12-01/02) - packets verified, GPU null, functional gate open
+
+- **Change**: `TU_PREDICATE_FIRST_TILE` becomes a driver-side flag. `tu_lrz_before_tiles()` arms `tu_lrz_state::tile_flip_pending` instead of setting a CP predicate bit, and `tu_lrz_before_tile()` consumes it on the first tile that emits LRZ state and emits `FD_LRZ_FLIP` there, under the `CB_ENABLED` cond_exec that has to stay because that predicate is decided at run time. The flag is consumed even when `reuse_previous_state` suppresses the flip, matching the old unconditional predicate clear, and it is re-armed by every `before_tiles()` call, which is what keeps a suspended-and-resumed renderpass flipping once per tile loop as before. Bit 5 of `enum tu_predicate_bit` is retired without renumbering.
+- **Why**: with LRZ active, every tile after the first carried 12 dwords that cannot execute - a nested `CP_COND_REG_EXEC(PRED_TEST, FIRST_TILE)` around a skipped 2-dword `CP_EVENT_WRITE7` plus a `CP_REG_TEST` rewriting an already-clear bit - and every renderpass carried 4 more to set the bit. Bit 5 had no other user in the tree (set, consumed and cleared only in `tu_lrz.cc`).
+- **Artifact**: patch `patches/0052-turnip-lrz-flip-once-per-tile-loop.patch` sha256 `f70efd023a3b5419ea624cd7cabd20efbc3bd25665392d6f92d345f82d1bba9e`. `git apply --check` passes on the clean base `dc235840b19` on its own and alongside 0050 and 0051 (the three touch disjoint files); applying all three to the base reproduces the built tree byte-identically in all seven files. Built in podman with `-j1` (host memory), build and ccache under `/tmp`, `.so` and host ICD copied to `out/lrz-tile-flip` immediately after linking: `.so` sha256 `fe95dd163ea117e75f3ed847a9e0405d7aab451fb6eb55df765daf09317dc012`. 37 targets rebuilt, no new warnings (the one warning in the log is the pre-existing `tu_knl_drm_msm.cc:996 unused variable 'other_timepoint'` from 0001).
+- **Expected command-stream delta**: per gmem renderpass with an LRZ image and N emitted tiles, `CP_COND_REG_EXEC` −(2N−1), `CP_REG_TEST` −(N+1), `CP_EVENT_WRITE7` −(N−1), total −(12N−1) dwords; with `reuse_previous_state` only the predicate clears, −(N+1) `CP_REG_TEST` and −(4N+4) dwords; nothing changes on A6XX. `event LRZ_FLIP_BUFFER` count must not move.
+- **Gate, packet half (2026-12-02): run and confirmed.** `scripts/rp-cs-census.sh` + `scripts/rp-cs-census-report.py` (`results/rp-lrz-flip-packet-census.log`) decode one steady-state frame per arm with `cffdump` built from the same tree. The arms are `out/mode-replay-k2m` (base + 0051 + 0050 + 0053 with the flag off, which no forced mode consults) and `out/lrz-tile-flip`, so the difference between them is 0052 alone. One pass at `vsc_tile_count` = 5: `CP_COND_REG_EXEC` -9, `CP_REG_TEST` -6, `CP_EVENT_WRITE7` -4, total -59 dwords, i.e. `-(2N-1)`, `-(N+1)`, `-(N-1)`, `-(12N-1)` exactly. The chain frame: -26 / -19 / -12 and -178 dwords, which decomposes pass by pass into the two passes that flip (2 + 12 tiles) and the `LOAD_OP_LOAD` pass that only loses its predicate clears (2 tiles, -3 `CP_REG_TEST`, -12 dwords). Re-decoding a cell reproduces the decoded text byte for byte. The gate's own expectation that `event LRZ_FLIP_BUFFER` not change count was wrong - the base emits it per tile, 16 -> 4 in the chain frame - and is corrected in the audit.
+- **Gate, GPU half: null, as 12.4 of the audit already found.** ABBA on this pair (`results/raw/rp-bench/gmem-lrz-flip-0052-s{0,2}`, clock-clean medians): 225 729 -> 225 937 ns on the single pass (+0.1%, 0.2x the floor) and 776 979 -> 776 354 ns on the chain (-0.1%, 0.06x). `cpu_ns` is unreadable at this size on this host (baseline arm of the chain: 907, 1131, 1611 us over three rounds). No performance claim, and none is needed: the change is 19 packets and 59 dwords per frame of command stream that cannot execute.
+- **Gate, functional half: open, and the tool for it is broken.** `tests/a740-lrz-tile-probe.c` fails all four of its cases (`color_bad`/`depth_bad` at 100%) on the unpatched baseline driver, measured 2026-12-02, while `a740-clear-attachments-probe` passes on the same driver - so the probe was never validated and cannot have validated anything. Before 0052 can ship: fix the probe (its own readback expectations, not the driver), then the depth/LOS subsets of CTS. The runtime behaviour of the change is expected to be identical (the base's flip was already predicated to the first tile), which is exactly why a functional gate rather than a performance one is what decides it.
+- **Relations**: independent of 0050 and 0051 (disjoint files). Audit item L-1 in `docs/a740-code-audit-2026-12-01.md` section 8; the candidate now rests on the functional gate only: the packets are verified and the GPU does not care, so the question is whether the driver-side flag reproduces the CP predicate bit's lifetime (suspend/resume, `reuse_previous_state`, secondaries), not whether it is worth anything.
+
+## 0054 Lock reachability for sub-millisecond renderpasses (A740, 2026-12-02) - built, measured, **rejected**
+
+- **What was tried**: `profiled` never commits. 1 renderpass in 100 stays on the mode the tuner has already measured to be slower, for as long as the process runs, because `profiled_algo::update()` refuses to lock unless `max(avg_sysmem, avg_gmem) >= MIN_LOCK_THRESHOLD` (1 ms) - unreachable at a 158 us renderpass, where the 1/100 exploration rate never produces the ~7 consecutive losing renderpasses the level demands (measured: 1 442 gmem samples in 258 bursts, largest burst 5, over 139 185 sysmem samples). 0054 replaced the level with an absolute difference (`worth_it = long_enough || (fast_lock && max_avg - min_avg >= MIN_LOCK_DIFF)`, 50 us) behind `TU_AUTOTUNE_FLAGS=fast_lock`, default off, relative margin/sample counts/window unchanged. Branch `fast-lock-0054`, tip `7b2dd09c173`.
+- **The gate, and why the answer is no** (`results/rp-profiled-lock.log`, audit 12.18):
+  - *Ceiling*: measured against the same workload with exploration switched off (`TU_AUTOTUNE_ALGO=prefer_sysmem`/`prefer_gmem`), a perfect lock is worth **0.54% / 0.36% / 0.03% of median** and **1.08% / 0.97% / 0.81% of mean** gpu_ns on shapes 0 / 2 / 3. A run with exploration off still shows a "losing" band of 0.06-0.36% and a tax of 96-341 ns from devfreq and scheduler events - that is the floor, so anything under ~350 ns of tax is not a result.
+  - *The lock was already unreachable for a second reason*: instrumented on a 200 000-cycle run at 680 MHz, the recorded winner changed 22 times, the longest inversion-free stretch was 14 s and the 30 s window never elapsed (max 14.3 s). The inversions are transient-driven - the winning mode is sampled 99 of 100 renderpasses, so its average is ~100x fresher than the loser's and any clock or scheduler event inverts `avg_sysmem < avg_gmem` for a few updates (both averages jumping 157/223 -> 390/478 us together).
+  - *Fixing that (flip hysteresis at the lock's own 30% margin) made the lock reachable and showed what it can do*: shape 0 round 1 stepped from ~1% losing cycles to **100% on the slower mode** and stayed there for the remaining 45 000 cycles of the run - tail median 777 760 ns against 658 645 and 661 979 in the same arm, **+18.2%**, at a clean clock, with a tail exploration residue of 17 cycles in 60 000. `update()` walks the probability by that same stale-versus-fresh comparison, and locking sets `sysmem_prob = 0 or 100` plus `locked = true`, after which `update()` returns forever: a wrong transient becomes a decision the driver can never contradict.
+- **Verdict**: not shippable, and the flag does not ship inert either - it converts a 1% tax into a permanent full-mode-gap loss on the same input the tuner already misreads. Shape 2 alone behaved (+0.60% losing cycles, tax 782 -> 451 ns, lock stepping to zero at cycle 160 000-180 000), which is the whole upside on offer.
+- **What upstream owes this** (not ours to ship, worth reporting): the hazard is upstream's, held back only by a clock-dependent constant - `MIN_LOCK_THRESHOLD` is 1 ms and this GPU spans 220-680 MHz, so a ~330 us renderpass crosses 1 ms during the devfreq ramp at process start, exactly when the two averages are least comparable. A safe design must (a) refresh the losing mode before the recorded winner may change, comparing fresh against fresh, and (b) keep a residual sampling rate so a wrong lock stays observable to the driver.
+- **Measurement lessons kept**: `dominant_mhz == top_mhz` is not a sufficient clock filter (the +18% run reported it) - `scripts/gpu-clock-wrap.py` now also writes `below_top_pct`, `min_mhz`, `p05_mhz`, and `scripts/rp-profiled-lock-report.py` gates on `--max-below`; a lock is visible only as a step in a per-block table, never as a difference of run averages; `MAX_CYCLES` in `tests/a740-rp-bench.c` went 4 096 -> 262 144 because a run shorter than 30 s of wall clock cannot contain a lock.
+## 0055 Narrow the per-tile `CP_WAIT_FOR_IDLE` in front of `RM6_BIN_RENDER_END` (A740, 2026-12-02/03) - attributed and priced, "cheaper wait" closed on measurement, gate built and passing, hazard not producible on this unit
+
+- **Site**: `tu_cmd_buffer.cc:3911`, in `tu6_render_tile()`: `tu_cs_emit_wfi(cs);` immediately before `tu_set_render_mode<CHIP>(cs, {RM6_BIN_RENDER_END})`, one per tile per pass. Attribution: `patches/diag/0028-wfi-site-census.patch` (`out/wfi-census-0028`, `.so` sha256 `2b5f0f877d7e...`), which takes the label from the macro's expansion point - 0027 tagged 13 of the driver's 35 `tu_cs_emit_wfi()` sites by hand, which is exactly why these 16 read `site=unknown`. GMEM chain frame at 1600x900: 27 WFI, 16 of them here. The same census in SYSMEM: 12 WFI, none here (5 resolve, 4 flush, 2 init, 1 timestamp), so the tiled path's extra waits are this line plus the binning pass.
+- **Prize** (`results/rp-tile-end-wfi.log`; probe `patches/diag/0029-tile-end-wfi-cost-probe.patch`, `out/tile-end-nowait`, `.so` sha256 `9bb5cc99f4f4...`, both arms the same `.so` differing only in `TU_DEBUG=nowait_tile_end`): chain in GMEM **777 968 -> 712 916 ns, -8.36%** on a 4 505 ns same-arm floor; 640x512 **-8.34%**; 2560x1440 **-17.99%**; per tile-end wait 3.5 / 4.1 / 8.0 us. Control, which is what makes it a measurement: the same chain forced to SYSMEM, where the line never runs, moves +312 ns on a 1 146 ns floor, and the one-tile shapes move ~1 us. Largest driver-side GPU effect found on this host.
+- **Not a candidate yet, and why**: dropping a full-pipeline wait before the marker that closes a tile is not known to be legal. It may be there for the CP state machine (`RM6_BIN_RENDER_END` is what makes a skipped IB2 legal - `CP_SKIP_IB2_ENABLE_GLOBAL` is re-enabled a few lines above - so the marker may need to be seen by an idle pipe), or for memory (a pass's resolves finish here and in a chain a later pass samples the attachment). The vehicle reads no pixels, so neither was tested; the cost probe exists precisely because 8-18% is worth finding a legal form of.
+- **Wait strength priced, and the "cheaper wait" narrowing is closed** (`patches/diag/0030-tile-end-wfi-arms.patch`, branch `tile-end-wmr-probe` off `d2329b73679`, tip `efcbbd102dd`, `out/tile-end-wmr`, `.so` sha256 `ec6a0d186cf0...`; three arms in one `.so`; audit 12.20, `results/rp-tile-end-wait-arms.log`): shipped `CP_WAIT_FOR_IDLE` 774 270 ns → `CP_WAIT_MEM_WRITES` 706 302 ns (**-8.78%**) → no wait 704 999 ns (**-9.01%**), SYSMEM control inert at +730 ns on a 1 771 ns floor. The two candidate arms are 1 303 ns apart, below both same-arm floors (1 406 / 1 563 ns), so a weaker wait is indistinguishable from not waiting here while both are ~68 µs from what ships. The reason is in the packet's own doc (`adreno_pm4.xml:463`, "wait for memory writes to complete" - system memory, not GMEM): it does not order the tile's draws, which is *why* it is cheap. So the 4 248 ns per tile is the render pipeline draining and no CP packet does it cheaper - narrowing by waiting less *hard* is out, only waiting less *often* remains.
+- **Gate built, validated on the unpatched driver, and passed by both weak arms**: `tests/a740-tile-resolve-probe.c` + `scripts/tile-resolve-gate.sh` - a chain where pass N+1 samples what pass N stored, hash contract checked per pixel on the CPU, 6 cases (640x512/1600x900/2560x1440, 5 and 8 passes, one submit per chain and per pass, GMEM and SYSMEM), 2 000 iterations each, **78 192 640 000 pixel checks, 0 mismatches, baseline required to pass first**. Two probe bugs had to be fixed before it could say anything (both are method notes, not findings): the device's host-visible cached type lacks `HOST_COHERENT`, so readback needs `vkInvalidateMappedMemoryRanges`; and GLSL ES gives `int` no default fragment precision, where this device runs it at 16 bits (measured: want `53847a61`, got `7a617a61`; adding `precision highp int;` fixed it). It is also the functional gate 0052 needs.
+- **What the gate cannot say, and the retraction**: the documented reason for the wait is preemption (`CP_SET_MARKER_0.USES_GMEM`, "used by preemption to determine if GMEM needs to be saved or not", added with the marker in `b6432a6c66e`), and this host does not produce it - three GPU-saturating competitors moved the measured process's own per-batch `gpu_ns` by **-0.4%**, i.e. nothing ran inside its batches. The `PRESSURE=1` verdict given earlier for this line is **retracted**: overlap was never demonstrated, and the window contained GPU faults. The gate now never terminates a client with work in flight, sizes the competitor to finish by itself, and reports the competitor's `gpu_ns` inflation, refusing the "pressure" label below 5% (`OVERLAP_MIN`).
+- **The hazard asked through preemption itself: preemption is on, and neither a clear batch nor a GMEM tile-end batch is intruded** (2026-12-03, audit 12.25, `results/rp-preempt.log`).  `tests/a740-preempt-probe.c` (built by `scripts/build-test.sh`, run by `scripts/rp-preempt-probe.sh`) creates two `VkDevice`s - two msm fds, two submit queues - and submits a short batch a third of the way into a long batch, with timestamps on both from the one GPU counter.  Two priority arms per shape: long at default/MEDIUM (priority 2) against short at HIGH (priority 1) is a **same-ring control** - turnip reports `MIN(MSM_PARAM_PRIORITIES, 3)`, so "priorityCount=3" hid the raw **12 = 4 rings**, and both of those priorities map to ring 0, where drm_sched never interrupts a running job; long at **LOW (priority 3, ring 1)** against short at HIGH (ring 0) is the cross-ring case msm's `a6xx_preempt_trigger`/`get_next_ring` exists for.  That a LOW queue is accepted is itself the in-band proof that `nr_rings > 1`.
+  - **Clear shape** (24 linear 16 MiB clears, no marker): B-after-A in **10 of 10** control+cross-ring rounds, short fence equal to the long batch's remainder (about 7-8 ms of a 10 ms batch) rather than its own ~0.39 ms, `vkQueueSubmit` in tens of microseconds, no interval stretched.
+  - **GMEM shape** (24 render passes of 2048x2048, clear + full-screen draw + store, `TU_DEBUG=gmem`): each pass runs the tile loop, so the batch contains `CP_SET_MARKER(USES_GMEM)` and `RM6_BIN_RENDER_END` once per tile - the exact point 0055 edits.  B-after-A in **10 of 10** rounds again; the 200-round cross-ring stress run is **0 intrusions**; the driver's own render-mode histogram (`TU_DBG_RM_HIST=1`) confirms **3336 passes, all `gmem`, all `binned`, reason `TU_DEBUG(GMEM)`**, so the shape is measured rather than assumed.
+  - **Conclusion for 0055**: the tile end is not a preemption point a cross-ring submit can take on this unit, so the hazard the wait protects against cannot be produced here.  This is still a statement about this kernel/firmware, not a proof for every a740 or a replacement for the upstream contract, but it removes the local blocker: a **local-only 0061** that drops the wait behind an explicit `TU_DEBUG` escape hatch is defended by this measurement; an upstream MR still needs the contract.  It supersedes the earlier hedge ("cannot distinguish a kernel that does not preempt from a GPU that preempts only at batch boundaries").
+- **Also open on this line**: whether the wait is needed at all for a pass whose attachments are `DONT_CARE` on store, which the same correctness probe can answer per pass.
+
+## 0059 The bandwidth estimator may decide a render pass of fewer than five draws (A740, 2026-12-03) - candidate, measured, on by default via 0060
+
+- **Site**: `tu_autotune.cc`, `get_optimal_mode()`, the `ignore_small_rp` early return.  `SMALL_RP_DECIDE`
+  lifts it for `algorithm::BANDWIDTH` only; `profiled` and `profiled_imm` keep it, `tune_small` still lifts
+  it for everything.  `patches/0059-turnip-small-rp-bandwidth-decide.patch`, mesa `fc4871613e0`,
+  `out/small-rp-decide` (`.so` sha256 `89fc9573042573c0...`).
+- **Why**: the comment's reason is a balanced hash for a tuner that carries a decision from one command
+  buffer to the next.  The estimator keeps no such history - it answers from the pass in front of it - so
+  for it the return guarantees the default answer rather than a safe one.
+- **Priced before being written** (`tune_small` is the behaviour, one `.so`, the flag the only difference,
+  `results/rp-mode-small-rp.log` sec. 1, `gpu_ns` medians, no FPS): blended small pass with a loaded
+  colour attachment **-22.0%** at 1280x720 (172 708 -> 134 687, floor 11 406; the map's forced-GMEM time
+  there is 134 374), -12.1% at 2560x1440, -15.4% at 640x512 and -5.5% at 1920x1080 inside their own
+  floors, 16-identity frame **-40 208 ns (-0.7%)**, the d=8 controls unmoved.  Offline, over the twelve
+  d=4 cells of the crossover map whose spread decides the sign, the shipping model is right in twelve of
+  twelve (`scripts/rp-mode-rmw-rule.py`).  Identity by identity (`scripts/rp-many-hash-decisions.py` on
+  the diagnostic build): two blended d=4 identities join and answer GMEM, two depth-tested join and stay
+  SYSMEM, no already-decided identity changes, one crossing per moving cell.
+- **The flag on its own build** (sec. 3, same cells and round counts as sec. 1): 8 of 11 cells move, the
+  same four blended cells at -20.2 / -12.1 / -15.3 / -9.5%, the frame -42 604 ns - the equivalence check
+  that `SMALL_RP_DECIDE` reaches the branch in the comment and nothing else.  Names gated over thirteen
+  spellings on two builds (`results/rp-autotune-flags.log`).
+- **Cost, identified**: the estimator reads a per-pass GPU counter, so deciding a pass emits a pair of
+  `CP_EVENT_WRITE7` - census `scripts/rp-cs-smallrp-census.sh`, `results/rp-cs-census-smallrp.log`: 24 per
+  render pass becomes 26, every render packet identical.  On `cmdbuf` (32 tiny clear passes/CB, all
+  answered SYSMEM in both states) that is +0.8% between builds and -0.5% recovered by `no_small_rp_decide`,
+  ~170 ns per pass; `secondary` and `clear` inside their spread (sec. 6).  CPU cost of the new path was not
+  separable from the spread at seven rounds (sec. 2, `--metric cpu_ns`).
+- **Boundary**: probe shapes and the candidates bench only; no games, no FPS, no MSAA.  `profiled`
+  behaviour unchanged, so `docs/a740-small-rp-autotune.md`'s measurements stand (its advice against opening
+  the default estimator is corrected there).
+
+## 0060 Small-pass decisions on by default (A740, 2026-12-03) - shipped
+
+- **Site**: `get_default_mod_flags()` gains `SMALL_RP_DECIDE`, so the default mask is
+  `GMEM_TILE_REPLAY | GMEM_RMW_COALESCE | SMALL_RP_DECIDE` (0x70).  `patches/0060-turnip-small-rp-decide-default.patch`,
+  mesa `dcb901a5bac`, `out/small-rp-decide-default` (`.so` sha256 `349753b35245529d...`, identical after a
+  comment-only rebuild, which is why the recorded shas still name the measured binaries).
+- **Gate: two builds, no environment difference at all** (`results/rp-mode-small-rp.log` sec. 5): the four
+  blended d=4 cells **-9.4% to -17.3%**; the 16-identity frame 5 713 541 -> 5 668 854, **-44 687 ns (-0.8%)**
+  on a 12 396 ns floor; the passes that keep SYSMEM +53 to +261 ns; three controls the cutoff cannot reach
+  (d=8 versions of the same passes, the five-pass chain) +0, +52, +208 ns, inside their spread.
+- **Three routes agree** on the frame: `tune_small` -40 208, the flag -42 604, the default -44 687 ns, all
+  floors below all differences.  That is what licenses reading 0059 as the branch and not as a new behaviour.
+- **Way back**: `TU_AUTOTUNE_FLAGS=no_small_rp_decide` prints exactly the 0058 default
+  (`GMEM_TILE_REPLAY GMEM_RMW_COALESCE`), asserted over the thirteen spellings in
+  `results/rp-autotune-flags.log`, and on the 0058 build the new names are unknown, so configuration written
+  for the new driver is inert on the old one.
+- **Residual risk**: the counter pair costs ~0.8% of a command buffer made only of tiny passes (measured on
+  `cmdbuf`); a real workload of many tiny passes and no blended small pass would pay it.  The measured set is
+  the probe's d=4 cells plus the four d=4 identities of the frame; MSAA and game render passes are unmeasured.
+
+## 0061 The per-tile wait before `RM6_BIN_RENDER_END` is off by default (A740, 2026-12-03) - local candidate, measured, gated
+
+- **Site**: the `tu_cs_emit_wfi(cs)` in `tu6_render_tile()` immediately before
+  `tu_set_render_mode<CHIP>(cs, {RM6_BIN_RENDER_END})`, one per tile per GMEM pass (the line 0055
+  attributed and priced).  It is now `if (TU_DEBUG(WAIT_TILE_END)) tu_cs_emit_wfi(cs);`, so the default
+  drops it and `TU_DEBUG=wait_tile_end` restores the old driver exactly.
+  `patches/0061-turnip-tile-end-wfi-default-off.patch`, mesa branch `tile-end-nowait` off `dcb901a5bac`
+  (the 0059+0060 line), `out/tile-end-drop-wfi` (`.so` sha256 `bf3a99f52bd6...`).
+- **Price, same `.so` on both arms and the flag the only difference** (`results/rp-tile-end-0061.log`
+  sec. 1, `gpu_ns` medians, ABBA, no FPS): five-pass GMEM chain **783 177 -> 708 749 ns (-9.50%)** at
+  1600x900 on a 12 344 ns floor, **207 343 -> 190 312 (-8.21%)** at 640x512 on a 417 ns floor,
+  **1 724 531 -> 1 419 322 (-17.70%)** at 2560x1440 on a 12 344 ns floor.  The SYSMEM control, where the
+  line never runs, moves -312 ns (-0.05%) on a 1 407 ns floor.  Per tile-end: ~3.4 / 4.7 / 7.8 us at
+  5 / 16 / 39 waits per frame - a fixed bubble plus whatever pending resolve work the drain has left,
+  so the prize grows with the framebuffer.  This reproduces the diagnostic arm in
+  `results/rp-tile-end-wfi.log` (-8.36 / -8.34 / -17.99%) against a different build, which is why the
+  effect is the wait and not the build.
+- **Why removal is defensible on this unit**: the marker is documented as preemption-relevant, but a
+  cross-ring higher-priority submit does not enter a chain of binned GMEM passes that carries
+  `CP_SET_MARKER(USES_GMEM)` and `RM6_BIN_RENDER_END` once per tile - B-after-A 10 of 10, **0 intrusions
+  in 200 rounds**, histogram 3336 passes all gmem/all binned (`results/rp-preempt.log`, audit 12.25).
+  A preemption is taken at the per-submit `CP_CONTEXT_SWITCH_YIELD`, i.e. at the batch boundary.
+- **Gate** (`scripts/tile-resolve-gate.sh`, `results/rp-tile-end-0061.log` sec. 2): both arms pass all
+  six cases (gmem, split command buffer, 2560x1440, 640x512, eight passes, sysmem), **12 of 12 arms,
+  0 mismatches over 39 096 320 000 pixel checks**.  The baseline arm is clean first, so the probe is
+  valid; the candidate is clean in both forced modes, so the removal is inert in SYSMEM too.
+- **Way back**: `TU_DEBUG=wait_tile_end` reinstates the wait in this path; nothing else reads the flag,
+  and the old driver does not know the name.
+- **The rest of the category, priced the same day** (audit 12.27, `results/rp-wfi-rest.log`): the frame still
+  carries 11 waits after 0061 - 4 `tu6_emit_flushes`, 2 sysmem resolve/unresolve, 2 binning pass, 1 timestamp,
+  2 `tu_init_hw`.  `patches/diag/0031-remaining-wfi-cost-probe.patch` (`TU_DEBUG=no_wait_rest`) drops the four
+  repeatable sites, packet-verified **11 -> 3** with 141 draws / 64 markers unchanged, and the frame moves
+  -3 229 ns (-0.45%) in one run and -338 ns (-0.05%) in a longer one, i.e. ~0.4 us per wait against the
+  4.7 us per tile-end wait 0061 took.  **The wait category is closed**: what survives is cheap, and the parts
+  that cost anything have a stated reason (CP reads the VSC visibility stream; flush waits order cache
+  invalidates).  Remaining time in the tiled path is work per frame - resolves and stores - not waiting.
+- **Boundary**: this is a local candidate, not an upstream proposal - the contract for
+  `USES_GMEM`/`RM6_BIN_RENDER_END` is still open, and the measurement is one A740 with one
+  kernel/firmware.  MSAA, compute and games are unmeasured; the probe shapes are the five-pass chain and
+  the many-tile store->load chain.
+- **MSAA caveat, narrowed 2026-12-03**: the 0061 line is the *baseline arm* of the 4-layer MSAA store
+  probe (byte-identical `bad_bytes=0`, hash `7eccacea860c9703`) and of the MSAA-focused CTS set
+  (492 cases, 76 Pass / 0 Fail, 0 differences against the +0048 arm: `results/raw/cts-msaa-base-0048/`),
+  so dropping the tile-end wait is not seen corrupting a multisampled store or resolve on this unit.
+  Compute and games stay unmeasured.
+
+
+## Audit pass 2 recorded, no new patch (2026-12-02)
+
+Section 10 of `docs/a740-code-audit-2026-12-01.md` now covers the six files that
+section 9 item 2 listed: `tu_pipeline.cc`, `tu_shader.cc`, `tu_pass.cc`,
+`tu_descriptor_set.cc`, `tu_tile_config.cc`, `tu_autotune.cc`. Ten findings
+(`PS-1`…`PS-10`), all re-read in the tree at `measured-2026-12-01`, four statements
+from the draft corrected in the process (the corrections are listed in the section,
+because the wrong versions are the kind of thing that comes back).
+
+No patch was written for any of them and none is proposed yet: every finding is a
+recomputation or an emitted-bytes site whose cost is unmeasured, and the section
+names for each the census that can kill it without a build. The three cheapest to
+close are counters over the same deterministic workload - identical consecutive
+`VkRenderingInfo` (PS-1), `CP_SET_DRAW_STATE` dwords per renderpass boundary
+(PS-2/PS-7), `autotune_suballoc` allocations and BO wraps (PS-3).
+
+Two things worth remembering from the pass: the autotuner already implements the
+"decide GMEM vs sysmem by content" idea as profiling rather than heuristics, and it
+can be steered without a build through `TU_AUTOTUNE_ALGO=prefer_gmem|prefer_sysmem`
+and `TU_AUTOTUNE_FLAGS=big_gmem|tune_small|preempt_optimize`; and `PS-6`/`PS-3`/`PS-9`
+all sit behind that same early return, so one environment variable isolates their
+combined cost for a census (a census knob, not a clean A/B, because the render mode
+changes with it).
+
+## Audit pass 3 recorded: ir3 variants, varyings, FP16 (2026-12-02)
+
+Section 11 of `docs/a740-code-audit-2026-12-01.md` closes the compiler side of the
+four ported-from-RADV/ANV ideas discussed on 2026-12-01. Nothing here becomes a
+patch either; the pass mostly removed candidates, and one claim of mine:
+
+- **The "VPC dead output stripping" candidate is closed, and my own earlier statement
+  about it was wrong.** Unused VS outputs are eliminated in this tree - by
+  `nir_opt_varyings_bulk()` at `tu_shader.cc:3886-3887`, called from
+  `tu_link_shaders()` at `:4000`, on the whole shader set before variants are made.
+  The two observations I had quoted as evidence of a gap (no `nir_var_shader_out` in
+  the `nir_remove_dead_variables` call at `:1712`, no `vs_input_mask` in
+  `ir3_shader_key`) are both true and both irrelevant: cross-stage removal is a
+  shared NIR pass now, `nir_opt_varyings.c:98` "Outputs not used in the next shader
+  are removed" -> `remove_all_stores()` -> `nir_instr_remove()`
+  (`nir.c:3984-3987`). Recorded as IR-1 with the whole chain, and as correction 1 of
+  the section, because reading only `ir3_compiler_nir.c` leads to the opposite
+  conclusion - the backend's own `pack_inlocs()` is `gen < 6` only (`:6179-6180`).
+- **What is left of the idea is narrower and is not a driver bug (IR-2)**: the
+  elimination needs a consumer in the same compile, so with `num_shaders == 1` it is
+  skipped (`nir_opt_varyings.c:6251-6266`) - which is exactly the depth-only /
+  null-pixel-shader case, because turnip substitutes `empty_fs` only later, in
+  `tu_program_create`'s `done:` path (`tu_pipeline.cc:2082-2091`). Also pipeline
+  libraries with only the pre-raster bit, and single-stage creates. Cost boundary is
+  VS ALU + VS registers + `END` sources; VPC and DRAM are unaffected because
+  `ir3_link_shaders()` is consumer-driven (`ir3_shader.h:1386-1441`,
+  `tu_pipeline.cc:899-930`). A fix would be an upstream change to shared NIR
+  linking, so it is recorded, not attempted.
+- **IR-2 is now priced and dropped as a performance item**, which is what "recorded"
+  needed to become before anyone stopped asking: the codegen gap is real (vis VS body
+  36 -> 54 instructions, `outputs_written: 0,32-35`, while every pipeline created with
+  a fragment stage compiles the identical smaller program), and its price is **under
+  what this host can see**: the direct A/B gave +313 ns on a 1 042 ns floor, and a
+  calibration arm with 256 verified extra FMAs per vertex pins 2.29 ps per FMA per
+  vertex, which predicts **32 ns of a 436 us depth-only pass at 786 432 vertices** -
+  so the two agree on "not worth a patch". No parameter traffic either: 63 MB per cycle
+  would be 144 GB/s and nothing appears. `results/ir2-varying-dce-cost.log`,
+  `scripts/ir2-vs-cost.py`, new `RP_SHAPE=4` + `RP_MESH_HEAVY` vehicle. What remains
+  of IR-2 is compile time and registers, which this vehicle does not measure.
+- **"Force mediump in shadow VS for 2x ALU" is refused on code grounds (IR-9)**: the
+  double rate exists only in doubled-threadsize waves (`ir3.c:165-167`) and
+  `ir3_should_double_threadsize()` returns false for every geometry stage on a6xx+
+  (`:217-246`, "the bit doesn't exist"), so an f16 VS buys register footprint and
+  density, not throughput; and the only legal source of 16-bit precision is the
+  app's own `RelaxedPrecision`/`OpTypeFloat 16` (`vtn_variables.c:1381-1382`). The
+  tree's only knob is the negative one, `IR3_SHADER_DEBUG=nofp16`.
+- **Fact worth keeping for future perfcounters**: this tree has no `ir3_16.c`,
+  `ir3_cpucaps.c`, `ir3_compile.c` or `optionally_16bit` at all, and for A740
+  `compiler->gen == 7` - "gen2" is the `a7xx_gen2` property set, so every `gen >= 6`
+  branch is live and every `gen < 6` branch (including `pack_inlocs`) is dead.
+- **Instrument already in place**: `VkPipelineCreationFeedback` times SPIR-V->NIR,
+  `tu_lower_nir` and `tu_shader_create` separately (`tu_shader.cc:3946`, `:3993`,
+  `:4079`); `tu_link_shaders()` at `:4000` is the only untimed step, so a pipeline-
+  compile CPU measurement needs one timer, not a harness. `IR3_SHADER_DEBUG=nocache`
+  forces the miss path; `TU_DEBUG=nobin` removes the runtime binning pass but not the
+  BVERT compile, which is what separates GPU cost from compile cost.
+
+## Many-tile vehicle built, first measurements, no new patch (2026-12-02)
+
+Sections 1-11 of the audit could name work but not amount, because every bench in
+`tests/` ran at 512x512: on A740 that is 1x4 or 1x1 tiles with `binning_useful == 0`,
+so per-tile and per-renderpass cost is invisible in them by construction.
+`tests/a740-rp-bench.c` replaces that: 1600x900, five renderpasses per cycle
+(depth-only with no fragment stage in the create, the same pass with an empty fragment
+stage, a 4-MRT G-buffer with depth, a lighting pass with four dynamic-offset binds, a
+tonemap pass), recorded through `VK_KHR_dynamic_rendering`, with sampled reads between
+the passes. Runner `scripts/run-rp-bench-ab.sh` (ABBA, median of run medians, and a
+same-driver spread gate that refuses to call anything inside it a difference),
+curation `scripts/curate-rp-bench-log.py`, committed numbers
+`results/rp-bench-vehicle.log`, discussion section 12 of the audit.
+
+What is now measured, in the order of how much it changes the plan:
+
+- **0052 is a measured null, not an unmeasured candidate.** 4 ABBA rounds, 24 cycles:
+  gpu_ns 743.3 us against 743.7 us (+0.0%, baseline repetition spread 1.2 us), no
+  metric outside its same-driver spread - and the same probe with `TU_DEBUG=nolrz`
+  costs +12.0%, `nobin` +9.2%, so LRZ and binning are live in the workload being
+  measured. Removing the predicate and the flip for tiles 2..N does not move GPU time
+  above 0.2%. 0052 keeps value only as command size, and that is still unverified as
+  bytes (cffdump went with `/tmp`).
+- **PS-11: the GMEM/SYSMEM decision is worth more than all record-time work together.**
+  `TU_AUTOTUNE_ALGO=prefer_sysmem` gives 688-689 us in 4 of 4 runs against 743-745 us
+  for the default: **-7.5%** of GPU time at under 0.2% repetition spread. Every pass
+  here resolves to memory anyway, because the next pass samples what the previous wrote.
+  This is decision quality, not instruction count - the whole of section 10 is tens of
+  nanoseconds against 55 us here. Blocked before a rule: the opposite shape (a pass
+  chain with no sampled reads, where GMEM should win) has never been measured, so a
+  rule now would be a guess fitted to one end of the curve.
+- **PS-12: CLOSED the same day - the second mode is the GPU clock, not the driver.** The
+  bimodality is real, and the mechanism is the host's devfreq governor: the GPU is
+  `/sys/class/devfreq/3d00000.gpu`, `simple_ondemand`, 50 us polling, states
+  220-680 MHz. Measured with `scripts/clock-attribution.py` (samples `cur_freq` every
+  5 ms and diffs `trans_stat` around each run): 15 of 16 runs at 680 MHz agree to
+  2.1%, the one run whose dominant state was 475 MHz is 1.41x their median against a
+  frequency ratio of 1.43. The earlier reasoning ("slow runs sit next to fast ones, so
+  it is not a clock state") was wrong: ~21 ms of GPU work per process neither starts
+  nor ends at a steady state and inherits its clock. Details and the mapping of every
+  observed level to a frequency state: `docs/a740-code-audit-2026-12-01.md` 12.6.
+- **The pass boundary is 56-58% of record CPU** (see the rule below for the
+  denominator): `begin_ns` 16.3 us + `end_ns` 24.3 us per cycle of `record_ns`
+  69.7 us, the share stable in three 200-cycle repetitions while the absolute values
+  wander by a factor 1.7. ~8.1 us of driver record work per boundary, and the tail is
+  the interesting part: one `vkCmdBeginRendering` reached 195 us against a 3.3 us
+  per-call median. PS-1, PS-6 and PS-7 are that one budget three ways, not three
+  savings. On a GPU-bound shape (~745 us of GPU per cycle) it is free.
+- **PS-3 partly negative**: RSS growth 0 kB per cycle over 200 cycles, so unbounded
+  growth is ruled out. That is not a falsification - the per-tile readback is allocated
+  from a cache and freed, so flat RSS was never the expected symptom; its cost sits
+  inside `end_ns`.
+
+**Measurement rule learned the hard way, applies to every future CPU-side number**: a
+share of CPU work must be taken against a record-only denominator. `begin_ns + end_ns`
+divided by total cycle CPU gave 3.6%, because that total contains
+`vkQueueSubmit + vkQueueWaitIdle`; divided by `record_ns` (`vkBeginCommandBuffer ..
+vkEndCommandBuffer`) the same data gives 58%. The probe now reports `record_ns` and
+`sync_ns` separately for exactly this reason.
+
+**Measurement rule learned the hard way, 2026-12-02, applies to every future GPU-side
+number**: a gpu_ns figure is meaningless without the GPU clock state it was taken at.
+The host holds the A740 between 220 MHz and 680 MHz with an ondemand governor and a
+50 us polling interval, and a short process inherits its clock; a run at 475 MHz is
+1.41x the same commands at 680 MHz. `scripts/gpu-clock-wrap.py` records
+`gpu_clock dominant_mhz= top_mhz= seen_mhz= ms=` for a command, `run-rp-bench-ab.sh`
+wraps every probe run with it, and `curate-rp-bench-log.py` quotes clock-clean subsets
+and names the basis. Consequences: (a) a one-off slow run in an arm is a clock event,
+not a regression, and must be labelled rather than averaged; (b) percent-level GPU-time
+claims need either the top state in every run or a repeated-measures design; (c) the
+same-driver-spread rule from 2026-12-01 is what kept the existing conclusions standing
+and stays in force.
+
+**2026-12-02, the same three numbers re-measured on probe_rev 2** (depth state
+corrected; `docs/a740-code-audit-2026-12-01.md` 12.10; 6 ABBA rounds, same `.so` on
+both arms, all runs at the top clock state): the GMEM/SYSMEM decision is worth
+**+32.2%** (default 862,708 ns against `prefer_sysmem` 652,630 ns, floor 6,042 ns);
+forced GMEM is **11.1% faster than the tuner's mix** (775,677 ns), so the mix is worse
+than either pure mode and the fix is not a rebalancing of one pass's terms; LRZ is
+worth **+10.3%**. The estimator's own log (`out/autotune-log`, 12.9) shows the whole
+decision belongs to one term - `mean_samples * drawcall_bandwidth_per_sample_sum /
+drawcall_count`, charged to SYSMEM in full and to GMEM at one tenth - with the
+per-pixel terms equal on the passes that flip.
+
+**2026-12-02, closed as a performance lever: the granularity of `tu_lrz_invalidate()`.**
+The probe now has LRZ-hostile passes (depth write with `ALWAYS`, `tu_lrz.cc:1419`;
+compare-op direction change, `:1462`), both confirmed to fire once per cycle from
+`TU_DEBUG=perf`. The cost of dropping the grid for the renderpass and the next one is
+-3.3 us against arm spreads summing to 27.8 us (case 2) and 482.8 us (case 1), i.e.
+not measurable, where LRZ as such is worth 89 us. So `temporary_disable_lrz` and the
+GPU-direction-tracking TODO at `:1399` stay as they are: no perf case.
+
+**Next vehicle change, unblocks the per-pass number**: to attribute a render mode
+decision to one renderpass instead of to a whole environment switch, give the passes
+distinguishable draw counts and use `TU_AUTOTUNE_FLAGS=big_gmem`, which selects
+renderpasses by `drawcall_count >= 10` (`tu_autotune.cc:1882`) and leaves the others
+alone. With, say, 12/8/12/4/1 draws the same binary and the same command stream differ
+only in the mode of the passes with 12 draws, and the delta is that subset's cost. The
+current data already shows why this matters: `0bc9d5cb64bf7368` is held in SYSMEM by a
+`sysmem_bandwidth_per_pixel` of 0 and is worth 86 us when put in GMEM.
+
+## 0056 Tile-replay charge on by default; modifier set edited rather than replaced (A740, 2026-12-03) - shipped, gated in both directions
+
+`patches/0056-turnip-tile-replay-charge-default.patch`, applies on top of 0053 (which
+needs 0050+0051). Build `out/tile-replay-default`, .so sha256 `9e3f4e44f6ba25f1...`,
+host ICD `out/tile-replay-default/freedreno_icd.hostout.json`. Worktree
+`/tmp/opencode/mesa27-modefix`, branch `tile-replay-default`, commit `2f62ccb3e33` off
+`d2329b73679` (the 0053 tip as measured, so the only difference from `out/mode-replay-k2m`
+is this patch).
+
+What changed in the driver, and why it is more than a bit flip:
+
+* `get_default_mod_flags()` returns `GMEM_TILE_REPLAY`, so the charge is on unless the
+  environment says otherwise.
+* `TU_AUTOTUNE_FLAGS` used to *replace* the modifier set. With a default-on modifier that
+  is wrong twice over: naming one flag would silently lose the default, and a table of
+  names to clear cannot be handed to `parse_debug_string()`, because that function matches
+  `all` against every entry of whatever table it gets and would turn `all` into `none`.
+  `parse_mod_flags()` therefore walks the list itself: `name` sets, `no_name` clears,
+  `all` takes everything supported, `none` nothing, and an unrecognized name is reported by
+  name (the old code reported the resulting empty mask, which is how `fast_lock` looked
+  like a successful no-op).
+
+Gates, all on the device, `TU_DEBUG=startup` for the parsing and ABBA for the rest
+(`results/rp-many-hash.log` sec. 7, raw logs `/tmp/opencode/rp-bench/flip-p*`, floors from
+the same-arm spread, every run at the top pstate):
+
+* parsing, eight cases: unset and `tile_replay` both `GMEM_TILE_REPLAY`; `no_tile_replay`
+  `0x0`; `tune_small` both flags (the additivity the old parser could not express); `all`
+  the three supported on this GPU; `none` `0x0`; unknown name warns and keeps the default;
+  `tune_small,no_tile_replay` TUNE_SMALL alone.
+* the flip equals the flag: new default vs `out/mode-replay-k2m` with
+  `TU_AUTOTUNE_FLAGS=tile_replay`, -468 ns (-0.01%) on a 15 782 ns floor.
+* off equals the old driver: new with `no_tile_replay` vs old default, +860 ns (+0.01%) on
+  a 7 839 ns floor.
+* as a default the measurement reproduces: shape 5 6 060 650 -> 5 739 895 ns (-5.29%) on a
+  22 578 ns floor; five-pass chain 865 026 -> 654 869 ns (-24.29%) on a 4 740 ns floor.
+* no regression where the estimator was already right: blended 1920x1080/16, +157 ns
+  (+0.01%) on a 1 302 ns floor.
+* aggregate census (`TU_DBG_RM_HIST=1`, not anchored at the line start - it goes through
+  `mesa_logi`): shape 5 with the flip 2 336 passes / 1 335 sysmem / 1 001 gmem / 143
+  binned, of which 584 are "Too few draws to tune"; with `no_tile_replay` 2 240 / 596 /
+  1 644 / 822, 560 never tuned. The flip's own footprint is 751 SYSMEM bandwidth decisions
+  against 36, five identities of sixteen, and binned passes fall 822 -> 143 because only
+  the six passes left in GMEM bin.
+
+dmesg 15 GPU faults before and after; one workload at a time; no FPS anywhere in this
+section - gpu_ns and cpu_ns medians of a synthetic vehicle.
+
+## Open: the samples counter arrives two frames late, and until it does every pass is decided as if draws were free (2026-12-03, priced)
+
+`mean_samples` is the only per-draw term the bandwidth model has, it comes from a
+GPU-written counter read back after the batch (`tu_autotune.cc:1401`), and
+`get_optimal_mode` guards on `mean_samples > 0.0`. So for as many frames as the counter
+takes to arrive, `total_draw_call_bandwidth` is 0 and the comparison is attachment traffic
+alone - with no SYSMEM term for a loaded attachment (12.13) that means SYSMEM for every
+pass, whichever way the pass would otherwise fall. Aligning the decision stream with the
+per-frame `gpu_ns` of one 1920x1080/8 pass (both written to one stream, so the frame
+numbering is shared): SYSMEM in frames 0-2 at 232 916 / 222 916 / 316 406 ns, GMEM from
+frame 3, steady 302 500 ns - and on that cell SYSMEM is the measured optimum (222 812
+against GMEM's 302 187), so the blind frames are in the right mode and cost nothing there.
+They are expensive only where GMEM is right. Measured on shape 5 against the arm with
+no exploration (`prefer_gmem`): frames 0 and 1 at 6.86/6.92 ms against a steady 6.06 ms, a
+one-off of about +1.67 ms, +27% on each of the first two frames; a single 1920x1080 pass
+shows the same three frames, so it is an estimator property, not a many-hash artifact.
+
+Two ways out, neither priced: seed `total_draw_call_bandwidth` at creation from what the
+driver already knows before the first frame (`pass->sysmem_bandwidth_per_pixel`, the draw
+count, the framebuffer extent), or treat `mean_samples == 0` as unknown rather than zero and
+leave the pass in its current mode for those frames. The vehicle and the scripts are the
+same as above: the ABBA of `X=1` vs a candidate arm plus the per-frame medians of
+`r*-*.log`, with `scripts/rp-many-hash-decisions.py` showing whether the first frames still
+converge to the same modes, and the per-cell optimums of `results/rp-mode-map.log` giving
+the target those frames should be scored against. Risk: a wrong seed is a wrong decision on
+exactly the frames where a wrong decision is cheap to keep, because the tuner's average moves
+slowly - and the shape of any fix is constrained by the measurement above: a seed that put
+depth-tested passes into GMEM before the counter arrives would buy the blended passes at the
+depth ones' expense, so the gate is both halves of shape 5, not the frame mean.
+
+## 0057 GMEM is credited only the destination reads it keeps off memory (A740, 2026-12-03) - candidate, measured, on by default via 0058
+
+`patches/0057-turnip-gmem-rmw-coalesce-cost.patch`, applies on top of 0056 (so on 0053,
+0050, 0051). Builds `out/rmw-coalesce`, .so sha256 `c7cbbfbcb7b955a8...`, host ICD
+`out/rmw-coalesce/freedreno_icd.hostout.json`, and `out/rmw-coalesce-diag`, the same tree
+with `TU_AUTOTUNE_DEBUG_LOG_BANDWIDTH 1` (restoring the define and rebuilding returned the
+first sha byte-for-byte, so the shipped binary carries no logging). Worktree
+`/tmp/opencode/mesa27-modefix`, branch `tile-replay-default`, commit `3956b058a9a` on top
+of `2f62ccb3e33`.
+
+The rule, in `bandwidth_algo::get_optimal_mode` (`tu_autotune.cc`):
+
+```
+coalesced      = 2 * (mean_samples - pixels) * rmw_bandwidth_per_sample   (capped at D)
+gmem_bandwidth = gmem_pp * pixels * 11/10 + D - coalesced
+```
+
+replacing "charge GMEM one tenth of `D`", behind `mod_flag::GMEM_RMW_COALESCE` /
+`TU_AUTOTUNE_FLAGS=rmw_coalesce`. Plumbing, all of it existing quantities reported
+separately rather than new estimates:
+
+* `tu_bandwidth::color_rmw_bandwidth_per_sample` (`tu_pipeline.h`), set in
+  `tu_calc_bandwidth` (`tu_pipeline.cc`) where the code already adds `write_bpp` a second
+  time because the ROP reads the destination.
+* `tu_render_pass_state::drawcall_rmw_bandwidth_per_sample_sum` (`tu_cmd_buffer.h`), summed
+  in `tu6_draw_common` beside the existing drawcall sum and merged in
+  `tu_render_pass_state_merge`.
+* the bandwidth debug line prints `coalesced_rmw_bandwidth=`, which is what
+  `scripts/rp-mode-rmw-rule.py` and `scripts/rp-many-hash-decisions.py` read.
+
+Why this and not another coefficient: `results/rp-mode-feature.log` forces both modes over
+six pipelines that differ in one state each (probe rev 4, `RP_PIPE=0..5`) and finds GMEM
+ahead only where samples both survive and read the destination - blending alone loses by
+19-65% (pipe 2, the depth test rejects the readers), eight surviving samples per pixel alone
+lose by 10-21% (pipe 5, nothing is read), both together win by 23-28% (pipe 4). So the
+discount was keyed on the wrong feature rather than short of a term, and `D` is already in
+the model. Full reading in audit 12.23.
+
+Gates and measurements, one `.so` in both arms, `no_rmw_coalesce` against `rmw_coalesce`,
+the driver deciding, gpu_ns per cycle, every table clock-gated
+(`scripts/rp-mode-flag-ab-report.py`, raw `results/raw/rp-bench/rmw-{ab,controls}`,
+tables in `results/rp-mode-rmw-rule.log`):
+
+* forward colour+depth pass 640x512/8 draws 57 499 -> 34 947 ns, **-39.2%** on a 52 ns
+  floor, landing on its forced-SYSMEM time; the same pass blended **-39.3%**; the
+  depth-write-off shape **-17.2%** at 1280x720 and **-18.2%** at 1920x1080; a blended
+  1920x1080/2-draw cell that 0056 still mispicks **-10.6%**.
+* eight controls unmoved - five cells where GMEM measures faster (the credit has to leave
+  them there, and does), one where the estimator was already right, two inside their own
+  spread. Largest movement 364 ns.
+* the 16-identity frame of 0056: **-29 323 ns (-0.51%)** on a 5 105 ns floor, exactly one
+  identity flips (`640x512/d=16/depth`, the 1-tile cell no per-tile charge reaches), none
+  of the six blended identities leaves GMEM, one transition per moved cell.
+* offline over the 57 cells whose own run-to-run spread decides the sign
+  (`scripts/rp-mode-rmw-rule.py`): the shipped `/10` discount wrong in **31**, regret
+  1 748 us = 7.34% of the fastest achievable time; `/10` plus the tile-replay charge in 15
+  and 2.33%; this rule in **0**. Graded on the 43 cells that held the top clock: 24, 8, 0.
+  The largest tile-replay charge that keeps every cell on the measured side is 0 under the
+  discount and **2.62 MiB** under this credit, so 0053's 2 MiB now sits inside a window.
+
+What is not covered: games, FPS, pass kinds outside the probe's shapes, other generations.
+`mean_samples` is a frame stale and 0 in the first frames, and it counts samples that passed
+rather than the distinct pixels they hit, so the credit is a lower bound - the rule can miss
+a GMEM win, it cannot invent one.
+
+## 0058 The RMW credit on by default (A740, 2026-12-03) - shipped, gated on two builds
+
+`patches/0058-turnip-gmem-rmw-coalesce-default.patch`, applies on top of 0057. Build
+`out/rmw-coalesce-default`, .so sha256 `030a066ef6e286bc...`, host ICD
+`out/rmw-coalesce-default/freedreno_icd.hostout.json`. Worktree as above, commit
+`9b9dea405b2`.
+
+`get_default_mod_flags()` returns `GMEM_TILE_REPLAY | GMEM_RMW_COALESCE`;
+`TU_AUTOTUNE_FLAGS=no_rmw_coalesce` restores the previous default, and because 0056 made
+the variable an edit of the set, naming any other modifier keeps both defaults.
+
+The gate is deliberately not the flag: baseline `out/tile-replay-default` (0056) against
+candidate `out/rmw-coalesce-default` (0057+0058), two builds, identical environment, i.e.
+what a user of the stack gets (`results/raw/rp-bench/rmw-default`, sec. 5 of
+`results/rp-mode-rmw-rule.log`):
+
+| cell | old default | new default | delta | floor |
+|---|---|---|---|---|
+| forward colour+depth 640x512/8 | 57 499 | 34 791 | **-39.5%** | 468 |
+| depth test on, write off, 1280x720/8 | 508 541 | 432 447 | **-15.0%** | 16 302 |
+| 16-identity frame | 5 737 031 | 5 708 333 | **-0.50%** | 9 115 |
+| blended 640x512/8 (pipe 4) | 108 749 | 108 802 | +0.0% | 156 |
+| depth 2560x1440/32 | 747 031 | 747 968 | +0.1% | 2 292 |
+| blended 1280x720/8 | 249 114 | 249 114 | 0.0% | 208 |
+| blended 1920x1080/8 | 578 593 | 578 697 | +0.0% | 313 |
+
+The frame reproduces the flag's own -29 323 ns to 2%; the two predicted cells land on their
+forced-SYSMEM times; nothing moves in the four cells where the estimator was already right.
+One cell (`p2-640x512`, blended depth pass) measured -39.2% there on a 21.6 us floor - one
+noisy round in one arm - so it is not claimed from this table; the same cell is -39.3% on a
+104 ns floor in the same-build A/B above.
+
+Two more gates, both cheap and both about the switch rather than the speed:
+
+* the return is measured: new build with `TU_AUTOTUNE_FLAGS=no_rmw_coalesce` against
+  `out/tile-replay-default` gives -52 ns (floor 52), 0, +2 552 (floor 18 177) and +885 ns
+  (+0.0% on the frame), 0 of 4 cells beyond their own spread - the flag is a route back, not
+  a third state (`results/raw/rp-bench/rmwoff-*`, sec. 5 of `results/rp-mode-rmw-rule.log`).
+* the names: ten spellings of the variable on both builds (`scripts/rp-autotune-flags-gate.sh`,
+  captured in `results/rp-autotune-flags.log`, generator `scripts/rp-autotune-flags-log.sh`).
+  Unset and `tile_replay` keep both defaults; `no_rmw_coalesce` takes only the credit;
+  `tune_small` adds to the pair (the additivity 0056 added still holds with two defaults);
+  `tune_small,no_rmw_coalesce` composes; `none` is the empty set; `all` is the four names
+  this GPU supports; an unknown name warns and keeps the default; and on the pre-0057 build
+  `rmw_coalesce`/`no_rmw_coalesce` are unknown names, so new-driver configuration is inert on
+  the old driver rather than accidentally enabling something else.
+
+Residual risk, stated rather than measured away: the evidence is the probe's pass shapes,
+the estimator is shared by every render pass the device sees, and the credit depends on a
+counter that is one frame behind. The direction of its error is bounded - it can only
+withhold a credit, never grant an unearned one - and the way back is one environment
+variable.
+
+## Per-frame work census: nothing left to delete in the non-MSAA tiled path, and what that leaves open (2026-12-03)
+
+The lever audit 12.27 named after the waits ("do less work per frame: resolves, stores") is now
+censed and it is empty for this path (`results/rp-gmem-resolve-census.log`, audit 12.28): a
+steady-state GMEM submit issues **133 resolve-engine operations inside the tiled frame (plus 3
+in the sysmem direct-render tail of the same submit) and none of them is a resolve** - 62
+per-tile `STORE_AND_CLEAR`, 67 `CLEAR` with `RB_CLEAR_TARGET = CLEAR_MODE_GMEM`, 2 loads, 2
+whole-surface stores, 0 `BLIT_EVENT_RESOLVE`.  They cannot be removed by the driver: the store
+setup is keyed off `att->store`, which `tu_pass.cc:954` takes from the client's store op, so a
+`DONT_CARE` attachment already emits no per-tile store, and the clears are already the LRZ/GMEM
+fast form.  Three categories are therefore closed on measurement rather than on argument:
+full-pipeline waits (12.27), resolve traffic (here), and the tuner's counter-pair overhead
+(below).
+
+**Skipping the tuner's counter pair has no sound static bound - closed so it is not reopened.**
+The decision is `sysmem = sysmem_pp*px + T` versus `gmem = gmem_pp*px*11/10 + T - coalesced
+(+ tile charge)`, where `total_draw_call_bandwidth` (the value the two `CP_EVENT_WRITE7` are
+there to measure) enters **both** sides and `coalesced = 2*(mean_samples - pixels) *
+rmw_bandwidth_per_sample` can be as large as the whole shared term `T`.  So no class of passes
+provably answers SYSMEM without the counters: the sign is decided by the measurement the
+counters make.  The residual cost stays as priced - ~170 ns per decided pass, +0.8% on a command
+buffer of 32 tiny clear passes that answer SYSMEM either way, -0.5% recovered by
+`no_small_rp_decide` - and only a new mechanism (a counter pair cheaper than the draw traffic it
+prices, or a decision cached across command buffers) changes it, not a static pre-test.
+
+What is still open, in the order the evidence ranks it:
+
+1. **Per-draw state traffic.**  The tiled frame re-binds `CP_SET_DRAW_STATE` **157 times** (120
+   `GROUP_ID 10`, 20 `GROUP_ID 0`, 17 `GROUP_ID 15`), i.e. the per-draw cost that the stores sit
+   between.  Candidate 0023 already narrowed one such case (post-secondary dirty reset), so the
+   mechanism is known to pay.
+   **Closed both ways - no patch (2026-12-04, `results/rp-drawstate-hoist.log`,
+   `TU_DEBUG=price_draw_state` / `hoist_draw_state` / `hoist_draw_state_first` on one library,
+   attribution by `scripts/rp-drawstate-census-report.py` on the same frame).**
+   *Per draw*: 139 `const` loads (group 10, 4.85 of the frame's 34.7 KiB) spread over **27
+   distinct state objects with 0 same-address repeats without an intervening clobber** - the
+   content changes per draw (push constants), so no dirty-tracking change can drop it, and this
+   frame contains no 0023-style case.  *Per tile*: of the frame's 2 366 draw-state dwords, 1 456
+   are 16 reloads of 91 dwords, one per tile, and moving them is both illegal and worthless -
+   hoisting the reload out of the tile loop (or keeping it only in the first tile's render
+   region) changes the content of the attachments the pass chain writes under `prefer_gmem`, so
+   a loaded group does not survive `RM6_BIN_RENDER_END` -> `CP_THREAD_CONTROL` ->
+   `RM6_BIN_RENDER_START` and upstream's per-tile reload is required, while adding one reload per
+   tile (+1 456 dwords, +24.5 KiB of state fetch) measures -0.0% gpu against a same-arm spread of
+   677 ns on a 711 us frame.  The remaining 86% of the fetched bytes is 19-entry-per-pipeline
+   state (fs 5.93 KiB, vs_binning 5.27, vs 3.04, vpc 2.23, dyn:viewport 2.00, dyn:rast 2.00,
+   program_config 1.86), i.e. the reload's contents.  Reopening needs a mechanism that keeps a
+   group loaded across the bin boundary - not a moved packet, and not a smaller one.
+2. **The command-buffer flush path for many-CB clients** - *priced, no patch* (2026-12-04,
+   `results/rp-many-cb-prologue.log`, audit 12.33, `tests/a740-many-cb-bench.c`).  On 64 buffers
+   per submit the whole `tu_init_hw()` prologue is 5 254 ns of GPU per empty buffer (7 028
+   baseline), and per piece: AMBLE setups 1 999 (2 036 with a pass), four invalidates 772,
+   register restore 563, WFI1 517, WFI2 357, `SP_UPDATE_CNTL` inside the floor; the rest is the
+   patchpoints and the stream boundary.  Hoisting the two device-constant `BIN_PREAMBLE` ambles
+   recovers the whole AMBLE block (-1 920 / -1 965 ns per buffer, the same as the unsafe
+   all-four arm), but the registers are per GPU *context*, a context is per queue
+   (`msm_submitqueue_new()`, `emulate_second_queue` can give two), and a command buffer is
+   context-agnostic at record time - so the legal unit is the per-queue first submit
+   (`autotune->on_submit()`), not `tu_init_hw()`.  And no gate can see the registers: dropping
+   the bin preamble entirely leaves the attachment hashes identical in SYSMEM *and* forced
+   GMEM, so the preemption stress is blind to it too.  Reopening needs either the KMD statement
+   that the CP register bank (AMBLE included) is in the preemption save image, or a workload
+   whose pixels depend on the bin preamble.  The same run left a bigger, un-attributed number:
+   one submit per buffer costs +4 621 ns of GPU per buffer (634 583 -> 930 312, +46.6%), and
+   whether that is driver-emitted re-invalidation or the kernel context switch needs the submit
+   trace (`FD_DBG_SUBMIT=1 TU_DEBUG=submit`), which is still blocked.
+3. **The two-frame-late samples counter** (open section above): every pass is decided as if draws
+   were free until the counter arrives; the fix direction is a bound on the draw term, not a
+   longer history.
+4. **Broken gates before new candidates**: 0052's functional gate (`a740-lrz-tile-probe` fails on
+   the unpatched baseline, so it validates nothing - the probe that stranded 0052, now replaceable
+   by `scripts/tile-resolve-gate.sh`, which passes baseline first); the 0044 probe baseline
+   failure; 0043 still has no GPU number.
+

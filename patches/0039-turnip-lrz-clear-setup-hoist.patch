@@ -1,0 +1,43 @@
+Hoist invariant LRZ slow-clear setup out of the buffer loop.
+
+tu6_clear_lrz() clears the two A7XX LRZ buffers with identical 2D setup and
+clear-value state; only the destination buffer and coordinates change.  Emit
+that state once before the loop and the teardown once after it.
+
+Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
+
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+index 7de5d087671..9e345fe4b67 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -2563,11 +2563,14 @@ tu6_clear_lrz(struct tu_cmd_buffer *cmd,
+    tu_cs_emit_wfi(cs);
+ 
+    const unsigned lrz_buffers = CHIP >= A7XX ? 2 : 1;
++
++   /* Only the destination buffer changes between the LRZ buffers. */
++   ops->setup(cmd, cs, PIPE_FORMAT_Z16_UNORM, PIPE_FORMAT_Z16_UNORM,
++              VK_IMAGE_ASPECT_DEPTH_BIT, 0, true, false,
++              VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_1_BIT);
++   ops->clear_value(cmd, cs, PIPE_FORMAT_Z16_UNORM, value);
++
+    for (unsigned i = 0; i < lrz_buffers; i++) {
+-      ops->setup(cmd, cs, PIPE_FORMAT_Z16_UNORM, PIPE_FORMAT_Z16_UNORM,
+-                 VK_IMAGE_ASPECT_DEPTH_BIT, 0, true, false,
+-                 VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_1_BIT);
+-      ops->clear_value(cmd, cs, PIPE_FORMAT_Z16_UNORM, value);
+       ops->dst_buffer(cs, PIPE_FORMAT_Z16_UNORM,
+                       image->iova + image->lrz_layout.lrz_offset +
+                       i * image->lrz_layout.lrz_buffer_size,
+@@ -2576,9 +2579,10 @@ tu6_clear_lrz(struct tu_cmd_buffer *cmd,
+       ops->coords(cmd, cs, (VkOffset2D) {}, blt_no_coord,
+                   (VkExtent2D) { image->lrz_layout.lrz_pitch, lrz_height });
+       ops->run(cmd, cs);
+-      ops->teardown(cmd, cs);
+    }
+ 
++   ops->teardown(cmd, cs);
++
+    /* Clearing writes via CCU color in the PS stage, and LRZ is read via
+     * UCHE in the earlier GRAS stage.
+     */

@@ -1,0 +1,82 @@
+The p63 stack priced against its own base commit
+================================================================================
+
+2026-12-04. Every per-patch performance number in README and
+docs/a740-code-audit-2026-12-01.md was measured before the rebase onto upstream
+`main`, so the shipped line had no measurement on the commit it is actually built
+from. This is that measurement: one workload, two render modes, the 34-patch stack
+against the same Mesa with no patches.
+
+Arms
+----
+  baseline  libvulkan_freedreno.so sha256 c058828e801af189919a2b50a599645dfa32ef46e049d2324faf745074243bdb
+            Mesa 27.0.0-devel @ adb5358d556acb53ac6891675b0dbc65a24d0fb7 with NO patches,
+            built from a clean worktree (git status empty) by scripts/build-turnip-mesa27.sh
+            with the same meson configuration as a release build. out/stock27/
+  candidate libvulkan_freedreno.so sha256 4bbd4fb62879617efd27a97584ce45686d34dad43797c3eaa6ddb9b1f981660f
+            the 27.0.0-devel-p63 release library: the same base plus the 34 files of
+            patches/RELEASE-STACK.txt, line release-27.0.0-p63 @ fa0d73fd76e,
+            tree fd1f7d9b1b67. out/p63/
+
+  bench     tests/a740-rp-bench.c binary sha256 ab9ce3d9956cf69b2603a5728e49f0131c7488e6a2381c3d2d2d7297920662a6
+            RP_SHAPE=0 (the five-pass deferred chain: shadow, shadow+FS, G-buffer, lighting,
+            tonemap), RP_W=1920 RP_H=1080, RP_CYCLES=40. This is the same library on both
+            arms' processes for the mode steering, and the two libraries differ only by the
+            patch files - there is no Mesa version difference in this comparison.
+  runner    scripts/run-ab-bench.sh, 6 ABBA rounds per cell, every run wrapped with
+            scripts/gpu-clock-wrap.py.
+
+Results (gpu_ns medians of the clock-clean rounds)
+--------------------------------------------------
+
+  cell                            baseline (stock 27)     candidate (p63)          delta      floor  |delta|/floor
+  chain, TU_DEBUG=gmem            1 054 999              915 338             -139 661 (-13.24%)  8 125   17.19
+  chain, default tuner              999 583              903 489              -96 094 ( -9.61%)  3 750   25.63
+
+Per-round medians, top-pstate runs kept:
+
+  gmem     stock27  1054895 1054999 1055156 1054322 1056458   (one round dropped, see below)
+  gmem     p63       922552  915677  914999  914427           (two rounds dropped)
+  default  stock27   999999  999166  998749  999947  999583   (one cold round dropped)
+  default  p63       903020  903489  906354  903645  902604   (one cold round dropped)
+
+Raw: results/raw/bench/stack-vs-stock27-{gmem,default}-1080/.
+
+The second GPU-time mode is in these raw directories and the clock rule does not
+catch it: one stock27 round read 1 494 374 ns and one p63 round read 1 277 291 ns
+with `dominant_mhz = top_mhz = 680`. An earlier revision of the runner took the
+wider arm's spread as the floor, which made the GMEM cell read "inside the floor,
+not a result" on a 0.32 ratio - i.e. the rule scored a 13% difference as noise
+because one run of a five-run cluster was in another mode. The runner now keeps
+the cluster at each arm's fastest top-pstate run (CLUSTER_TOL, default 15%) and
+names the runs it dropped, so the floor is the spread of comparable runs. That is
+the same argument docs/a740-code-audit-2026-12-01.md 12.6 already makes about the
+clock, applied to the second mode; it cannot invent a win, because an arm whose
+runs are all slow still keeps its own fast bound.
+
+Reference: the same bench and runner against the packaged system driver
+(/usr/lib64/libvulkan_freedreno.so, sha256 57af6f7906b117d8ddf3..., Mesa 26.2.6 -
+a different Mesa as well as a different patch set) gives -13.17% on the forced
+GMEM cell and -9.75% on the default cell
+(results/raw/bench/line-p63-vs-stock-{gmem,default}-1080/). The agreement with
+the clean comparison above says the gain is the patch stack and not the newer
+upstream.
+
+What this does and does not attribute
+-------------------------------------
+It prices the line, not the patches. The two cells do narrow it: `TU_DEBUG=gmem`
+takes the GMEM/SYSMEM decision away from the autotuner, so the mode-family patches
+(0053, 0056-0060) cannot be the source of the -13.24%, and what is left in that
+number is the store/clear/state hoists plus 0061 (the dropped per-tile
+`CP_WAIT_FOR_IDLE` before `RM6_BIN_RENDER_END`), which audit 12.26 measured at
+8-18% of a GMEM frame on the pre-rebase base. 13.24% sits in that window at 14
+tiles, so 0061's claim survives the rebase at the frame level; the per-tile
+mechanism was already re-verified on the new base by the 0062 packet work
+(`results/rd-0062-counts.log`) rather than by a new 0061 A/B.
+The -9.61% default cell is the number a user of this build gets on a tiled
+deferred frame.
+
+Not measured here: per-patch deltas on this base (each patch's own row keeps its
+original measurement and its original base), a game, and Vulkan CTS for this
+comparison (the release gate on exactly the candidate library is
+`results/test-p63-ship.log`, 94 EXACT / 0 MISMATCH).

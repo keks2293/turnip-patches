@@ -1,0 +1,76 @@
+A740 architecture packet diff: cmdbuf signal explained (2026-11-30)
+===================================================================
+
+Scope: driver-only, no game/Wine run, no FPS claim. This log explains why the
+synthetic `cmdbuf` workload benefits from forced GMEM while the geometrically
+similar `secondary` workload does not.
+
+Artifacts
+---------
+Clean timing driver (also used for RD capture):
+  out/gmem-alloc-base/libvulkan_freedreno.so
+  sha256 e09b0015c710c835fb540156e390edb599a9f7eae4e0ad3d8a3891b210630164
+Benchmark:
+  out/bench/a740-candidates-bench
+  sha256 232146038bcdf9bf5319b66f7fa0a170c8a6dfebb26e04e7d60567ec011ccc51
+cffdump:
+  /tmp/opencode/mesa27-a740-opt/build-a740/src/freedreno/decode/cffdump
+
+RD capture used:
+  FD_RD_DUMP=enable
+  FD_RD_DUMP_PATH=/tmp/opencode/rd-arch-<case>
+  FD_RD_DUMP_TESTNAME=<case>
+Decode used:
+  RNN_PATH=/tmp/opencode/mesa27-a740-opt/src/freedreno/registers \
+    cffdump --no-color --no-pager <first 32 *.rd files>
+The first 32 raw .rd streams per case are copied to results/rd/architecture/.
+Counts are occurrences over 32 decoded submissions. `cmdbuf` has 32 tiny render
+passes per submission (1024 RP total); `secondary` has one RP per submission
+(32 RP total). Timestamps add 2 WFI per submission in both cases.
+
+Packet census (per render pass, derived from the 32-submission totals)
+---------------------------------------------------------------------
+| packet/event                 | cmdbuf default | cmdbuf gmem | secondary default | secondary gmem |
+|------------------------------|---------------:|------------:|------------------:|---------------:|
+| CCU_INVALIDATE_COLOR         |              3 |           2 |                 2 |              2 |
+| CCU_INVALIDATE_DEPTH         |              3 |           2 |                 2 |              2 |
+| CACHE_INVALIDATE7            |              3 |           3 |                 2 |              2 |
+| CCU_CLEAN_COLOR              |              2 |           2 |                 2 |              2 |
+| CCU_CLEAN_DEPTH              |              2 |           2 |                 2 |              2 |
+| CCU_RESOLVE                  |              3 |           5 |                 1 |              3 |
+| CCU_RESOLVE_CLEAN            |              1 |           2 |                 0 |              1 |
+| SUBPASS_FENCE                |              1 |           1 |                 1 |              1 |
+| CP_WAIT_FOR_IDLE (core)      |              5 |           6 |                 5 |              6 |
+| CP_SET_DRAW_STATE            |              3 |           3 |                 8 |              8 |
+| CP_EVENT_WRITE7              |             24 |          25 |                17 |             20 |
+| CP_INDIRECT_BUFFER           |              1 |           2 |                 3 |              4 |
+| RB_RESOLVE_* register writes |             17 |          25 |                 9 |             17 |
+
+Workload difference that matters
+--------------------------------
+`cmdbuf` records 32 independent clear render passes, each followed by
+`vkCmdPipelineBarrier(COLOR_ATTACHMENT_OUTPUT -> ALL_COMMANDS,
+ COLOR_ATTACHMENT_WRITE -> MEMORY_READ)`. In sysmem mode each tiny pass pays an
+extra CCU clean/invalidate pair around the renderpass end (3 invalidate pairs
+per RP instead of 2). `secondary` has one render pass and no such barrier, so
+its sysmem stream has only the 2 invalidate pairs and gains nothing from the
+GMEM path's different barrier handling.
+
+Forced GMEM changes per RP:
+- `cmdbuf`: -1 CCU_INVALIDATE_COLOR, -1 CCU_INVALIDATE_DEPTH,
+  +2 CCU_RESOLVE, +1 CCU_RESOLVE_CLEAN, +1 WFI, +1 CP_EVENT_WRITE7,
+  +1 CP_INDIRECT_BUFFER, +8 RB_RESOLVE_* writes. Net GPU p5 -6.02%.
+- `secondary`: no invalidate saving, +2 CCU_RESOLVE, +1 CCU_RESOLVE_CLEAN,
+  +1 WFI, +3 CP_EVENT_WRITE7, +1 CP_INDIRECT_BUFFER, +8 RB_RESOLVE_* writes.
+  Net GPU p5 +56.33%.
+
+Interpretation
+--------------
+The `cmdbuf` win is not explained by attachment geometry: both workloads are
+one RGBA8 attachment with `tile_count=1x1`, `gmem_bw=4`, `sysmem_bw=4`. It is
+explained by the extra barrier-induced CCU invalidate pair that sysmem pays on
+every repeated clear pass. The GMEM path trades that pair for more resolve
+packets; the trade is only profitable when the invalidate pair is present.
+
+No driver semantics were changed by this census. Do not generalize it into a
+global render-mode rule: it is a repeated tiny-clear-with-barrier pattern.

@@ -1,0 +1,316 @@
+Price the pieces of the per-command-buffer prologue.
+
+tu_init_hw() runs once per primary command buffer at vkBeginCommandBuffer() time, and a
+client that records many command buffers per frame pays it once per buffer. This splits
+it into arms that remove one piece at a time, so a command-buffer measurement can say
+which part of the ~7.0 us GPU per buffer is the prologue and which part is the buffer:
+
+  noprol_inv         skip the four CCU/LRZ/UCHE invalidates
+  noprol_wfi1        skip the first CP_WAIT_FOR_IDLE (the invalidate barrier)
+  noprol_wfi2        skip the second CP_WAIT_FOR_IDLE (after SP_UPDATE_CNTL)
+  noprol_sp          skip SP_UPDATE_CNTL
+  noprol_regs        skip tu6_init_static_regs + tu_init_hw_rp + rb_ccu_cntl + vpc_attr_buf
+                     + tu_disable_draw_states
+  noprol_ambles      skip the four CP_SET_AMBLE setups, the predicate mask and the closing
+                     thread patchpoint
+  noprol_amble_once  program all four ambles once per device (upper bound, not shippable:
+                     the PREAMBLE/POSTAMBLE payloads follow the autotune's per-buffer
+                     track_preempt_latency)
+  noprol_bin_once    program only the two BIN_PREAMBLE ambles once per device, keep
+                     PREAMBLE/POSTAMBLE per buffer - the shape that matches what the
+                     payloads are (device constants written by tu_init_bin_preamble())
+  noprol_all         return before the register restore: upper bound only, valid for a
+                     buffer with nothing in it
+
+Diagnostic only: never part of a release tree. Used by
+results/rp-many-cb-prologue.log on top of release-27.0.0-p63.
+---
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 01cd7978df5..792ba7166c4 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -2590,28 +2590,49 @@ tu_init_hw(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+    } else {
+       tu7_thread_control(cs, CP_SET_THREAD_BOTH);
+ 
+-      tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_INVALIDATE_COLOR);
+-      tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_INVALIDATE_DEPTH);
+-      tu_emit_event_write<CHIP>(cmd, cs, FD_LRZ_INVALIDATE);
+-      tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_INVALIDATE);
+-      tu_cs_emit_wfi(cs);
++      /* Diagnostic only (never in a release tree): price the pieces of the
++       * per-command-buffer prologue. tu_init_hw() runs once per primary command
++       * buffer at vkBeginCommandBuffer time, so a client that records many
++       * command buffers per frame pays it many times per frame - see
++       * results/rp-many-cb-prologue.log for what each of these arms is worth.
++       */
++      if (!TU_DEBUG(NOPROL_INV)) {
++         tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_INVALIDATE_COLOR);
++         tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_INVALIDATE_DEPTH);
++         tu_emit_event_write<CHIP>(cmd, cs, FD_LRZ_INVALIDATE);
++         tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_INVALIDATE);
++      }
++      if (!TU_DEBUG(NOPROL_WFI1))
++         tu_cs_emit_wfi(cs);
+    }
+ 
+-   tu_cs_emit_regs(cs, SP_UPDATE_CNTL(CHIP,
+-         .vs_state = true,
+-         .hs_state = true,
+-         .ds_state = true,
+-         .gs_state = true,
+-         .fs_state = true,
+-         .cs_state = true,
+-         .cs_uav = true,
+-         .gfx_uav = true,
+-         .cs_shared_const = true,
+-         .gfx_shared_const = true,
+-         .cs_bindless = CHIP == A6XX ? 0x1f : 0xff,
+-         .gfx_bindless = CHIP == A6XX ? 0x1f : 0xff,));
++   if (TU_DEBUG(NOPROL_ALL)) {
++      /* Upper bound only: the register restore, the CCU setup and the ambles are
++       * all gone, so the recorded body would run on whatever the previous
++       * command buffer left. Valid for a command buffer with nothing in it.
++       */
++      tu_cs_sanity_check(cs);
++      return;
++   }
+ 
+-   tu_cs_emit_wfi(cs);
++   if (!TU_DEBUG(NOPROL_SP)) {
++      tu_cs_emit_regs(cs, SP_UPDATE_CNTL(CHIP,
++            .vs_state = true,
++            .hs_state = true,
++            .ds_state = true,
++            .gs_state = true,
++            .fs_state = true,
++            .cs_state = true,
++            .cs_uav = true,
++            .gfx_uav = true,
++            .cs_shared_const = true,
++            .gfx_shared_const = true,
++            .cs_bindless = CHIP == A6XX ? 0x1f : 0xff,
++            .gfx_bindless = CHIP == A6XX ? 0x1f : 0xff,));
++   }
++
++   if (!TU_DEBUG(NOPROL_WFI2))
++      tu_cs_emit_wfi(cs);
+ 
+    if (dev->dbg_cmdbuf_stomp_cs) {
+       tu_cs_emit_call(cs, dev->dbg_cmdbuf_stomp_cs);
+@@ -2631,14 +2652,17 @@ tu_init_hw(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+ 
+    cmd->state.cache.pending_flush_bits &= ~done_flushes;
+ 
+-   tu6_init_static_regs<CHIP>(cmd->device, cs);
+-   tu_init_hw_rp<CHIP>(cs);
++   if (!TU_DEBUG(NOPROL_REGS)) {
++      tu6_init_static_regs<CHIP>(cmd->device, cs);
++      tu_init_hw_rp<CHIP>(cs);
+ 
+-   emit_rb_ccu_cntl<CHIP>(cs, cmd->device, false);
+-   emit_vpc_attr_buf<CHIP>(cs, cmd->device, false);
++      emit_rb_ccu_cntl<CHIP>(cs, cmd->device, false);
++      emit_vpc_attr_buf<CHIP>(cs, cmd->device, false);
++   }
+    cmd->state.ccu_state = TU_CMD_CCU_SYSMEM;
+ 
+-   tu_disable_draw_states(cmd, cs);
++   if (!TU_DEBUG(NOPROL_REGS))
++      tu_disable_draw_states(cmd, cs);
+ 
+    if (FD_QUIRK(phys_dev->info, QCTDD09112208_cmdbuf_start_cs)) {
+       tu_cs_reserve(cs, 3 + 4);
+@@ -2674,56 +2698,102 @@ tu_init_hw(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+ 
+    bool track_preempt_latency = dev->autotune->emit_preempt_latency_tracking_setup(cmd, cs);
+ 
+-   tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
+-   tu_cs_emit_qw(cs, cmd->device->bin_preamble_entry.bo->iova +
+-                     cmd->device->bin_preamble_entry.offset);
+-   tu_cs_emit(cs, CP_SET_AMBLE_2_DWORDS(cmd->device->bin_preamble_entry.size /
+-                                        sizeof(uint32_t)) |
+-                  CP_SET_AMBLE_2_TYPE(BIN_PREAMBLE_AMBLE_TYPE));
++   /* Three diagnostic arms (patches/diag/0034-prologue-arms.patch), all declared
++    * before the goto so the jump does not cross an initialization:
++    *
++    *   noprol_ambles      skip the four CP_SET_AMBLE setups, the predicate mask
++    *                      and the closing thread patchpoint - what the block
++    *                      costs. The vis-stream patchpoint above is kept, so
++    *                      resolve_vis_stream_patchpoints() still has something to
++    *                      patch.
++    *   noprol_amble_once  program all four once per device - the upper bound of
++    *                      what "the payloads are device constants" is worth. Not
++    *                      shippable as-is: the PREAMBLE/POSTAMBLE payloads depend
++    *                      on track_preempt_latency below, which the autotune
++    *                      decides per command buffer, so freezing them changes
++    *                      what the preemption-latency tracking measures.
++    *   noprol_bin_once    program only the two BIN_PREAMBLE ambles once per
++    *                      device, keep PREAMBLE/POSTAMBLE per command buffer.
++    *                      That is the shippable shape: both payloads come from
++    *                      device->bin_preamble{_bv,}_entry, written once by
++    *                      tu_init_bin_preamble() and documented as "always the
++    *                      same for GMEM render passes".
++    *
++    * The predicate mask and the thread patchpoint stay per-command-buffer in
++    * every arm, because those carry per-buffer state.
++    */
++   const bool skip_ambles_now = TU_DEBUG(NOPROL_AMBLES);
++   const bool once_all = TU_DEBUG(NOPROL_AMBLE_ONCE);
++   const bool once_bin = once_all || TU_DEBUG(NOPROL_BIN_ONCE);
++   const bool program_bin = !once_bin || !cmd->device->diag_bin_amble_programmed;
++   const bool program_sa = !once_all || !cmd->device->diag_sa_amble_programmed;
+ 
+-   if (CHIP >= A7XX) {
+-      tu7_thread_control(cs, CP_SET_THREAD_BV);
++   if (skip_ambles_now)
++      goto skip_ambles;
+ 
++   if (program_bin) {
+       tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
+-      tu_cs_emit_qw(cs, cmd->device->bin_preamble_bv_entry.bo->iova +
+-                        cmd->device->bin_preamble_bv_entry.offset);
+-      tu_cs_emit(cs, CP_SET_AMBLE_2_DWORDS(cmd->device->bin_preamble_bv_entry.size /
++      tu_cs_emit_qw(cs, cmd->device->bin_preamble_entry.bo->iova +
++                        cmd->device->bin_preamble_entry.offset);
++      tu_cs_emit(cs, CP_SET_AMBLE_2_DWORDS(cmd->device->bin_preamble_entry.size /
+                                            sizeof(uint32_t)) |
+                      CP_SET_AMBLE_2_TYPE(BIN_PREAMBLE_AMBLE_TYPE));
++   }
+ 
+-      tu7_thread_control(cs, CP_SET_THREAD_BOTH);
++   if (CHIP >= A7XX) {
++      if (program_bin) {
++         tu7_thread_control(cs, CP_SET_THREAD_BV);
++
++         tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
++         tu_cs_emit_qw(cs, cmd->device->bin_preamble_bv_entry.bo->iova +
++                           cmd->device->bin_preamble_bv_entry.offset);
++         tu_cs_emit(cs, CP_SET_AMBLE_2_DWORDS(cmd->device->bin_preamble_bv_entry.size /
++                                              sizeof(uint32_t)) |
++                        CP_SET_AMBLE_2_TYPE(BIN_PREAMBLE_AMBLE_TYPE));
++
++         tu7_thread_control(cs, CP_SET_THREAD_BOTH);
++      }
+ 
+       tu7_set_pred_mask(cs, (1u << TU_PREDICATE_VTX_STATS_RUNNING) |
+                             (1u << TU_PREDICATE_VTX_STATS_NOT_RUNNING),
+                             (1u << TU_PREDICATE_VTX_STATS_NOT_RUNNING));
+    }
+ 
+-   if (dev->switch_back_amble_entry.size > 0 && track_preempt_latency) {
+-      tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
+-      tu_cs_emit_qw(cs, dev->switch_back_amble_entry.bo->iova + dev->switch_back_amble_entry.offset);
+-      tu_cs_emit(cs, CP_SET_AMBLE_2_DWORDS(dev->switch_back_amble_entry.size / sizeof(uint32_t)) |
+-                        CP_SET_AMBLE_2_TYPE(PREAMBLE_AMBLE_TYPE));
+-   } else {
+-      tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
+-      tu_cs_emit_qw(cs, 0);
+-      tu_cs_emit(cs, CP_SET_AMBLE_2_TYPE(PREAMBLE_AMBLE_TYPE));
+-   }
+-   
+-   if (dev->switch_away_amble_entry.size > 0 && track_preempt_latency) {
+-      tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
+-      tu_cs_emit_qw(cs, dev->switch_away_amble_entry.bo->iova + dev->switch_away_amble_entry.offset);
+-      tu_cs_emit(cs, CP_SET_AMBLE_2_DWORDS(dev->switch_away_amble_entry.size / sizeof(uint32_t)) |
+-                        CP_SET_AMBLE_2_TYPE(POSTAMBLE_AMBLE_TYPE));
+-   } else {
+-      tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
+-      tu_cs_emit_qw(cs, 0);
+-      tu_cs_emit(cs, CP_SET_AMBLE_2_TYPE(POSTAMBLE_AMBLE_TYPE));
++   if (program_sa) {
++      if (dev->switch_back_amble_entry.size > 0 && track_preempt_latency) {
++         tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
++         tu_cs_emit_qw(cs, dev->switch_back_amble_entry.bo->iova + dev->switch_back_amble_entry.offset);
++         tu_cs_emit(cs, CP_SET_AMBLE_2_DWORDS(dev->switch_back_amble_entry.size / sizeof(uint32_t)) |
++                           CP_SET_AMBLE_2_TYPE(PREAMBLE_AMBLE_TYPE));
++      } else {
++         tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
++         tu_cs_emit_qw(cs, 0);
++         tu_cs_emit(cs, CP_SET_AMBLE_2_TYPE(PREAMBLE_AMBLE_TYPE));
++      }
++
++      if (dev->switch_away_amble_entry.size > 0 && track_preempt_latency) {
++         tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
++         tu_cs_emit_qw(cs, dev->switch_away_amble_entry.bo->iova + dev->switch_away_amble_entry.offset);
++         tu_cs_emit(cs, CP_SET_AMBLE_2_DWORDS(dev->switch_away_amble_entry.size / sizeof(uint32_t)) |
++                           CP_SET_AMBLE_2_TYPE(POSTAMBLE_AMBLE_TYPE));
++      } else {
++         tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
++         tu_cs_emit_qw(cs, 0);
++         tu_cs_emit(cs, CP_SET_AMBLE_2_TYPE(POSTAMBLE_AMBLE_TYPE));
++      }
++
++      if (once_all)
++         cmd->device->diag_sa_amble_programmed = true;
+    }
+ 
++   if (program_bin && once_bin)
++      cmd->device->diag_bin_amble_programmed = true;
++
+    if (CHIP >= A7XX) {
+       tu7_set_thread_br_patchpoint(cmd, cs, false);
+    }
+ 
++skip_ambles:
+    tu_cs_sanity_check(cs);
+ }
+ 
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+index 4df89f14920..b73b02bb5cf 100644
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -443,6 +443,13 @@ struct tu_device
+ 
+    struct tu_cs_entry switch_away_amble_entry, switch_back_amble_entry;
+ 
++   /* Diagnostic only (patches/diag/0034-prologue-arms.patch): whether this
++    * device has already programmed the bin-preamble AMBLEs, respectively the
++    * preemption-latency PREAMBLE/POSTAMBLE AMBLEs, in a command-buffer prologue.
++    * Never part of a release tree. */
++   bool diag_bin_amble_programmed;
++   bool diag_sa_amble_programmed;
++
+    struct tu_bo *vis_stream_bo;
+    mtx_t vis_stream_mtx;
+ 
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 12b7981e9e8..ec6d6a63a1d 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -57,6 +57,15 @@ static const struct debug_control tu_debug_options[] = {
+    { "forcecb", TU_DEBUG_FORCE_CONCURRENT_BINNING },
+    { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
++   { "noprol_inv", TU_DEBUG_NOPROL_INV },
++   { "noprol_wfi1", TU_DEBUG_NOPROL_WFI1 },
++   { "noprol_wfi2", TU_DEBUG_NOPROL_WFI2 },
++   { "noprol_sp", TU_DEBUG_NOPROL_SP },
++   { "noprol_all", TU_DEBUG_NOPROL_ALL },
++   { "noprol_regs", TU_DEBUG_NOPROL_REGS },
++   { "noprol_ambles", TU_DEBUG_NOPROL_AMBLES },
++   { "noprol_amble_once", TU_DEBUG_NOPROL_AMBLE_ONCE },
++   { "noprol_bin_once", TU_DEBUG_NOPROL_BIN_ONCE },
+    { "wait_tile_end", TU_DEBUG_WAIT_TILE_END },
+    { NULL, 0 }
+ };
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index acf4c28828d..c599547eb47 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -76,6 +76,15 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
+    TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
+    TU_DEBUG_WAIT_TILE_END            = BITFIELD64_BIT(39),
++   TU_DEBUG_NOPROL_INV               = BITFIELD64_BIT(40),
++   TU_DEBUG_NOPROL_WFI1              = BITFIELD64_BIT(41),
++   TU_DEBUG_NOPROL_WFI2              = BITFIELD64_BIT(42),
++   TU_DEBUG_NOPROL_SP                = BITFIELD64_BIT(43),
++   TU_DEBUG_NOPROL_ALL               = BITFIELD64_BIT(44),
++   TU_DEBUG_NOPROL_REGS              = BITFIELD64_BIT(45),
++   TU_DEBUG_NOPROL_AMBLES            = BITFIELD64_BIT(46),
++   TU_DEBUG_NOPROL_AMBLE_ONCE        = BITFIELD64_BIT(47),
++   TU_DEBUG_NOPROL_BIN_ONCE          = BITFIELD64_BIT(48),
+ };
+ 
+ struct tu_env {

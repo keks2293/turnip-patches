@@ -1,0 +1,140 @@
+A740 submit -12 diagnostic (driver-only, 2026-11-30)
+=====================================================
+
+Scope
+-----
+Driver-only submit robustness diagnosis.  No game/Wine/FPS run was performed
+for this evidence.  All timings below are synthetic and the only claim is
+about whether a controlled submit succeeds or fails.
+
+Historical failure
+------------------
+Source: /var/home/armada/opencode/dgc/results/raw/teardown-patched-20261128-195018.log
+
+  line 693: MESA: error: flush_submit_list:135: submit failed: -12 (Cannot allocate memory)
+  lines 694-1941: bos[0] ... bos[1247]
+    flags=3: 391 BOs
+    flags=7: 857 BOs
+  lines 1942-1943:
+    cmd[0]: type=1, submit_idx=24, submit_offset=884736, size=1208
+    cmd[1]: type=1, submit_idx=24, submit_offset=524288, size=4588
+  one occurrence in that log.
+
+Important correction
+--------------------
+The message prefix "flush_submit_list:135" matches
+src/freedreno/drm/msm/msm_ringbuffer_sp.c:135, i.e. the freedreno DRM submit
+path, not the turnip Vulkan submit in src/freedreno/vulkan/tu_knl_drm_msm.cc.
+The diagnostic patch therefore instruments both paths.  The turnip path is
+useful as a general guard, but the historical log is evidence about the
+freedreno DRM path.
+
+Kernel-side allocation hypothesis
+---------------------------------
+Linux 6.6/7.2 drivers/gpu/drm/msm/msm_gem_submit.c:
+
+  sz = struct_size(submit, bos, nr_bos) + nr_cmds * sizeof(submit->cmd[0]);
+  submit = kzalloc(sz, GFP_KERNEL | __GFP_NOWARN);   /* 7.2 */
+
+With nr_bos=1248 this is a large kernel allocation whose size scales with the
+BO count.  A -12 under memory pressure is consistent with this allocation (or
+another GFP_KERNEL allocation in the same ioctl) failing.  This is a
+hypothesis, not a measured root cause: no failing allocation was observed in
+the controlled repro below.
+
+Diagnostic patch and artifacts
+------------------------------
+Patch: patches/diag/0031-submit-failure-diag.patch
+Patch sha256: 5cd804a02995236c16a34f207f067d63c7fc9fdc05ff1efe6645d6f90bb929e1
+Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009)
+
+Turnip Vulkan:
+  TU_DEBUG=submit logs every submit shape; failures are logged automatically.
+  TU_DBG_NO_VM_BIND=1 forces the legacy global-BO-list path for reproduction.
+  Log fields: ret, errno string, queue, submit count, bos, cmds, cmd bytes,
+  waits, signals, implicit BOs, dump BOs, dump submit BOs, vm_bind,
+  MemAvailable.
+  Driver: out/submit-diag/libvulkan_freedreno.so
+  sha256: 4e8f9dbdc9be3e41681e7558dd96eec5c590e869bf79481bd286754c838f6c5e
+  ICD: out/submit-diag/freedreno_icd.hostout.json
+
+Freedreno DRM:
+  FD_DBG_SUBMIT logs every submit shape; failures are logged automatically.
+  Log fields: ret, errno, pipe, nr_bos, nr_cmds, cmd bytes, BO array
+  stack/heap, BO array bytes, MemAvailable.
+  Binary: out/submit-diag/fdperf
+  sha256: c7c7a0d3841d29eac4389111aa8f218e4c3ad9c009cf234de84ef1a2a6d062fc
+
+Controlled Vulkan-path BO pressure
+----------------------------------
+Test: tests/a740-submit-pressure.c
+Runner: scripts/run-submit-pressure.sh
+Binary sha256: 715a665185eafbab745e804e75417898caca7c977fb5c0a6d7ccc601403dd33d
+Each run allocates N live device-local VkDeviceMemory objects (one BO each),
+records one tiny fill-buffer command buffer, and calls vkQueueSubmit.
+TU_DBG_NO_VM_BIND=1 forces the legacy path.  Raw logs: results/raw/submit-pressure*/
+
+  live BOs  ballast    extra anon hog   submit shape                     result
+  --------  ---------  ----------------  -------------------------------  ------
+       256    64 KiB          0 MiB    bos=261/320, cmds=1              PASS
+       512    64 KiB          0 MiB    bos=517/576, cmds=1              PASS
+      1024    64 KiB          0 MiB    bos=1029/1088, cmds=1            PASS
+      1248    64 KiB          0 MiB    bos=1253/1280, cmds=1            PASS
+      2048    64 KiB          0 MiB    bos=2053/2112, cmds=1            PASS
+      1248     1 MiB          0 MiB    bos=1253/1280, MemAvail=1397731328 PASS
+      1248     2 MiB          0 MiB    bos=1253/1280, MemAvail=267841536  PASS
+      1248     3 MiB          0 MiB    bos=1253/1280, MemAvail=57606144   PASS
+      1248    64 KiB       2800 MiB    MemAvail=181649408               PASS
+      1248    64 KiB       3300 MiB    MemAvail=0                       PASS
+      4096    64 KiB       3000 MiB    bos=4101/4160, MemAvail=0        PASS
+      8192    64 KiB       3000 MiB    bos=8197/8256, MemAvail=10874880  PASS
+
+Every submit above logged ret=0.  BO count alone, even 8192 BOs with
+MemAvailable near zero, did not produce -12 on this kernel/driver.
+
+Descriptor/query BO shape check
+-------------------------------
+Feature bits: 1=descriptor buffer (sets MSM_SUBMIT_BO_DUMP), 2=occlusion query.
+Small smoke with 8 ballast BOs and features=3:
+
+  submit-diag: ret=0 ... bos=15/64 cmds=1 cmd_bytes=1036
+               dump_submit_bos=5 vm_bind=0
+
+This confirms the instrumentation can see the flags=7/DUMP shape from the
+historical log, but it does not change the submit outcome.
+
+cgroup memory-limit probes
+--------------------------
+systemd-run --user --scope -p MemoryMax=1G -p MemorySwapMax=0,
+1248 BOs x 4 KiB, anonymous hog varied:
+
+  hog=900 MiB:  PASS, vkQueueSubmit ret=0
+  hog=1010 MiB: PASS, vkQueueSubmit ret=0
+  hog=1012 MiB: PASS, vkQueueSubmit ret=0
+  hog>=950 MiB with 64 KiB ballast or >=1014 MiB with 4 KiB ballast:
+    process was OOM-killed before submit; no driver -12 was observed.
+
+The cgroup limit converts the pressure into a userspace OOM kill before the
+kernel submit allocation can return -ENOMEM, so it is not a valid -12 repro.
+
+Unsuccessful/unsafe probe (not used as evidence)
+------------------------------------------------
+A direct DRM_MSM_GEM_SUBMIT test was attempted without a populated kernel
+msm_context.  It oopsed in msm_ioctl_gem_submit() on kernel 7.2.6; the source
+and binary were removed.  No result from that probe is used here.  Any future
+raw-ioctl repro must first create the kernel context correctly or, preferably,
+use the instrumented freedreno DRM path through a real Mesa client.
+
+Conclusion
+----------
+- The error prefix identifies the freedreno DRM path as the path to instrument.
+- The submit shape (1248 BOs, two cmds) was reproduced on the Vulkan legacy
+  path without reproducing the failure; pressure near MemAvailable=0 and BO
+  counts up to 8192 also passed.
+- No semantic robustness fix is justified from these results.  Adding retries,
+  splitting submits, or changing BO ownership would be speculative and could
+  hide real memory exhaustion.
+- Next diagnostic gate: capture FD_DBG_SUBMIT=1 plus TU_DEBUG=submit in a
+  future failing run supplied by the user.  The patch logs the exact nr_bos,
+  nr_cmds, cmd bytes, BO-array allocation mode, errno and MemAvailable needed
+  to separate kernel allocation failure from a driver-side BO-list problem.

@@ -1,0 +1,114 @@
+Sparse-residency layout-gate probe (0049) on A740, 2026-12-01
+==============================================================
+
+Program: tests/a740-sparse-layout-gate-probe.c (compiled in podman,
+localhost/mesa-build-fedora44-wsi-glslang-vulkan:latest,
+gcc -O2 -Wall ... -lvulkan)
+
+  VK_DRIVER_FILES=out/gmem-alloc-base/freedreno_icd.hostout.json  a740-sparse-layout-gate-probe
+  VK_DRIVER_FILES=out/sparse-tile-fix/freedreno_icd.hostout.json  a740-sparse-layout-gate-probe
+
+Base    .so sha256: e09b0015c710c835fb540156e390edb599a9f7eae4e0ad3d8a3891b210630164
+Candidate .so sha256: 4e831fbdf02a25a82202a34375a6842c51cd60138ded56e01dfd980ae0beb8c4
+Candidate = base + patches/0049-turnip-sparse-layout-gate.patch (sha256 1b57e5679badf79e5fddf7b9810c9b126ec7f600b725117f3533079ddf3c8167)
+
+"plain query" proves the format and extent are supported without the sparse
+flags, so a refusal in the sparse column is not a vacuous pass.
+vkGetDeviceImageMemoryRequirements is not used: the system loader 1.4.341
+returns a trampoline for it that segfaults with every ICD tried, llvmpipe
+included (docs/a740-code-audit-2026-12-01.md, section 3).
+
+Layout word, from a base run with TU_DEBUG=layout (fdl_dump_layout, level 0):
+PIPE_FORMAT_R8G8B8A8_UNORM: 8x8x1@4x1:	 0: stride= 256, size=  2048,     0, aligned_height=  8, offset=0x0,0x0, layersz 65536,    0 linear 
+PIPE_FORMAT_R8G8B8A8_UNORM: 15x15x1@4x1:	 0: stride= 256, size=  4096,     0, aligned_height= 16, offset=0x0,0x0, layersz 65536,    0 linear 
+PIPE_FORMAT_R8G8B8A8_UNORM: 8x64x1@4x1:	 0: stride= 256, size= 16384,     0, aligned_height= 64, offset=0x0,0x0, layersz 65536,    0 linear 
+PIPE_FORMAT_B8G8R8A8_UNORM: 8x8x1@4x1:	 0: stride= 256, size=  2048,     0, aligned_height=  8, offset=0x0,0x0, layersz 65536,    0 linear 
+PIPE_FORMAT_R8_UNORM: 8x8x1@1x1:	 0: stride=  64, size=   512,     0, aligned_height=  8, offset=0x0,0x0, layersz 65536,    0 linear 
+PIPE_FORMAT_DXT1_RGBA: 32x32x1@8x1:	 0: stride= 512, size=  4096,     0, aligned_height=  8, offset=0x0,0x0, layersz 65536,    0 linear 
+PIPE_FORMAT_R8G8B8A8_UNORM: 16x16x1@4x1:	 0: stride= 256, size=  4096,     0, aligned_height= 16, offset=0x0,0x0, layersz 65536,    0 tiled 
+PIPE_FORMAT_R8G8B8A8_UNORM: 128x128x1@4x1:	 0: stride= 512, size= 65536,     0, aligned_height=128, offset=0x0,0x0, layersz 65536,    0 tiled 
+PIPE_FORMAT_Z32_FLOAT: 8x8x1@4x1:	 0: stride= 256, size=  4096,     0, aligned_height= 16, offset=0x0,0x0, layersz 65536,    0 tiled 
+PIPE_FORMAT_S8_UINT: 8x8x1@1x1:	 0: stride= 128, size=  4096,     0, aligned_height= 32, offset=0x0,0x0, layersz 65536,    0 tiled 
+PIPE_FORMAT_DXT1_RGBA: 64x64x1@8x1:	 0: stride= 512, size=  8192,     0, aligned_height= 16, offset=0x0,0x0, layersz 65536,    0 tiled 
+PIPE_FORMAT_R8G8B8A8_UNORM: 128x128x1@4x1:	 0: stride= 512, size= 65536,     0, aligned_height=128, offset=0x0,0x0, layersz 65536,    0 tiled 
+
+==================== BASE (patch 0004 gate as shipped)
+device: Turnip Adreno (TM) 740 (chip_id 0x43050a01)
+features: sparseBinding=1 sparseResidencyImage2D=1 sparseResidencyAliased=1
+
+case                   plain query        sparse query       create                  imgreq verdict
+RGBA8_8x8              SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                  65536 EXPECT-MISMATCH
+                         why: width0 8 < 16 texels -> fdl picks TILE6_LINEAR
+RGBA8_15x15            SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                  65536 EXPECT-MISMATCH
+                         why: width0 15 < 16
+RGBA8_8x64             SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                  65536 EXPECT-MISMATCH
+                         why: width0 8 < 16, height alone is large enough
+BGRA8_8x8              SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                  65536 EXPECT-MISMATCH
+                         why: same class, second 32-bit format
+R8_8x8                 SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                  65536 EXPECT-MISMATCH
+                         why: cpp=1: threshold is 16 texels here too
+BC1_32x32              SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                  65536 EXPECT-MISMATCH
+                         why: blockwidth 4 -> threshold 64 texels, width0 32 < 64
+RGBA8_16x16            SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                  65536 EXPECT-OK
+                         why: width0 16 == threshold -> stays tiled
+RGBA8_128x128          SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                  65536 EXPECT-OK
+                         why: control, plain tiled
+D32S8_8x8              SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                 196608 EXPECT-OK
+                         why: depth/stencil never falls back: linear D/S is not supported by HW
+BC1_64x64              SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                  65536 EXPECT-OK
+                         why: width0 64 == threshold -> stays tiled
+RGBA8_linear_tiling    SUCCESS            FMT_NOT_SUPPORTED  FEAT_NOT_PRESENT             0 EXPECT-OK
+                         why: the application asked for linear tiling (refused before the fix too)
+
+=== functional: 128x128 RGBA8 sparse bind/fill/readback ===
+create 128x128 sparse: SUCCESS
+granularity 128x128x1  mipTailFirstLod=1 mipTailSize=0x0
+vkQueueBindSparse(128x128): SUCCESS
+readback: EXACT (0/16384 texels wrong, first 0)
+
+PROBE-FAIL: 6 expectation mismatch(es)
+
+==================== CANDIDATE (0049)
+device: Turnip Adreno (TM) 740 (chip_id 0x43050a01)
+features: sparseBinding=1 sparseResidencyImage2D=1 sparseResidencyAliased=1
+
+case                   plain query        sparse query       create                  imgreq verdict
+RGBA8_8x8              SUCCESS            FMT_NOT_SUPPORTED  FEAT_NOT_PRESENT             0 EXPECT-OK
+                         why: width0 8 < 16 texels -> fdl picks TILE6_LINEAR
+RGBA8_15x15            SUCCESS            FMT_NOT_SUPPORTED  FEAT_NOT_PRESENT             0 EXPECT-OK
+                         why: width0 15 < 16
+RGBA8_8x64             SUCCESS            FMT_NOT_SUPPORTED  FEAT_NOT_PRESENT             0 EXPECT-OK
+                         why: width0 8 < 16, height alone is large enough
+BGRA8_8x8              SUCCESS            FMT_NOT_SUPPORTED  FEAT_NOT_PRESENT             0 EXPECT-OK
+                         why: same class, second 32-bit format
+R8_8x8                 SUCCESS            FMT_NOT_SUPPORTED  FEAT_NOT_PRESENT             0 EXPECT-OK
+                         why: cpp=1: threshold is 16 texels here too
+BC1_32x32              SUCCESS            FMT_NOT_SUPPORTED  FEAT_NOT_PRESENT             0 EXPECT-OK
+                         why: blockwidth 4 -> threshold 64 texels, width0 32 < 64
+RGBA8_16x16            SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                  65536 EXPECT-OK
+                         why: width0 16 == threshold -> stays tiled
+RGBA8_128x128          SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                  65536 EXPECT-OK
+                         why: control, plain tiled
+D32S8_8x8              SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                 196608 EXPECT-OK
+                         why: depth/stencil never falls back: linear D/S is not supported by HW
+BC1_64x64              SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                  65536 EXPECT-OK
+                         why: width0 64 == threshold -> stays tiled
+RGBA8_linear_tiling    SUCCESS            FMT_NOT_SUPPORTED  FEAT_NOT_PRESENT             0 EXPECT-OK
+                         why: the application asked for linear tiling (refused before the fix too)
+
+=== functional: 128x128 RGBA8 sparse bind/fill/readback ===
+create 128x128 sparse: SUCCESS
+granularity 128x128x1  mipTailFirstLod=1 mipTailSize=0x0
+vkQueueBindSparse(128x128): SUCCESS
+readback: EXACT (0/16384 texels wrong, first 0)
+
+PROBE-PASS: 0 expectation mismatch(es)
+
+==================== verdict
+Base creates six below-threshold sparse images over a layout it prints as
+"linear" (the sparse VMA is set up for them); the candidate refuses all six
+with VK_ERROR_FEATURE_NOT_PRESENT. Every case that stays TILE6_3 is unchanged,
+including depth/stencil, which never falls back, and the functional
+bind/fill/readback stays EXACT on both drivers.
+
+Probe exit status: base 1 (PROBE-FAIL, 6 mismatches), candidate 0 (PROBE-PASS).

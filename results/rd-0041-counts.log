@@ -1,0 +1,37 @@
+RD packet counts for 0041 blit region setup hoist
+================================================
+
+Method: FD_RD_DUMP=enable with one .rd stream per submit, decoded with the
+freedreno cffdump binary built from the Mesa 27 a740-opt worktree.  Counts are
+actual register writes, events or opcodes; cffdump register-state annotations
+are excluded.  These are command-stream evidence only and are not FPS claims.
+
+Probe: tests/a740-blit-regions-probe.c
+Run: 16 same-format, same-aspect, nearest-filtered row blits in one
+vkCmdBlitImage2(); the blit submit is submit 2.  The fill and readback submits
+are unchanged.
+base driver sha256: e09b0015c710c835fb540156e390edb599a9f7eae4e0ad3d8a3891b210630164
+cand driver sha256: 84715f30ef8c3b3bff2779e2e93c521c61d99eff3657f5b088c424ff34fc9299
+
+Blit submit (submit 2)
+----------------------
+Counter                      base       cand
+RB_A2D_PIXEL_CNTL              16          1
+RB_A2D_BLT_CNTL                16          1
+GRAS_A2D_BLT_CNTL              16          1
+TPL1_A2D_BLT_CNTL              16          1
+SP_A2D_OUTPUT_INFO             16          1
+GRAS_A2D_DEST_TL               16         16
+GRAS_A2D_SRC_XMIN              16         16
+CP_BLIT                        16         16
+CCU_CLEAN_COLOR                 2          2
+CCU_INVALIDATE_COLOR            1          1
+CACHE_INVALIDATE7               2          2
+CP_WAIT_FOR_IDLE                3          3
+
+The five shared setup registers drop from one write per region to one write
+for the command.  Coordinates, CP_BLIT and the cache/WFI counters remain per
+region or unchanged.
+
+Correctness: both drivers report regions=16, bad_bytes=0 and RESULT: PASS.
+Raw .rd streams are regenerated from results/raw/ and are not committed.

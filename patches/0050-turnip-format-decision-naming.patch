@@ -1,0 +1,176 @@
+Name the layout question that ubwc_all_formats_compatible was answering twice.
+
+ubwc_all_formats_compatible states one hardware fact: the part's UBWC metadata
+does not depend on the format, which is what fd6_ubwc_formats_compatible()
+asks.  Two other places read the same bit as "one tiled layout describes every
+format of a mutable list" - the MUTABLEEN descriptor flag - and a third used it
+to gate sparse residency.  The sparse use is gone with 0035.  Here the second
+question gets its own name, tu6_tiled_layout_is_format_independent(), with the
+reason the two answers coincide on a7xx recorded in the function, and the place
+where the flag is consumed asserts that MUTABLEEN is never paired with a linear
+layout.
+
+While in the header: the comment of tu6_mutable_format_list_forces_linear is put
+back over the function it documents.  It claimed the format query has to agree
+with the create; it can only agree where the decision needs no extent and no
+sample count, and VkPhysicalDeviceImageFormatInfo2 carries neither, so the
+sentence now says which decision is shared instead of promising more than the
+API can express.  On the squashed ship line this commit also deleted three
+duplicated declarations (tu6_format_list_has_swaps,
+tu6_format_list_reinterprets_r8g8_r16 and tu6_format_list_swaps_are_uniform were
+each declared twice there); those duplicates were an artifact of that squash and
+the patch-by-patch lineage this file carries never creates them, so no such
+deletion appears in the diff below.
+
+Behaviour-neutral on gen2: the property is false there, both call sites keep
+their branch, is_mutable stays false, and the new assert cannot fire on this
+device.  Probes a740-copy-mutable-probe, a740-image-copy-regions-probe,
+a740-blit-regions-probe, a740-lrz-clear-probe, a740-query-reset-probe and
+a740-sparse-layout-gate-probe are byte-identical to the same tree without this
+patch and targeted CTS is unchanged.
+
+Depends on: 0051, which carries the tu_image.cc and tu_formats.cc context that 0035 and 0049
+used to provide (both were removed on 2026-12-01).
+Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
+
+Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
+Context note (04.12.2026): with 0009 back in the stack the NV12
+branch no longer carries `force_linear_tile = true;`, so that line was
+dropped from the tu_image.cc hunk's context; the rename itself is
+unchanged, and the 33 files applied in sorted order onto adb5358d556
+give a tree byte-identical to the one the priced 0009 candidate .so
+was built from (results/nv12-0009-ab.log).
+Re-exported 04.12.2026 for p64: the hunk context in tu_image.cc follows the corrected
+NV12 comment of 0009. Body unchanged - the rebuilt line differs from p63 only in those
+two texts (see 0009's header).
+
+diff --git a/src/freedreno/vulkan/tu_formats.cc b/src/freedreno/vulkan/tu_formats.cc
+index 6ce921d72d8..88339f08677 100644
+--- a/src/freedreno/vulkan/tu_formats.cc
++++ b/src/freedreno/vulkan/tu_formats.cc
+@@ -363,6 +363,24 @@ tu_mutable_format_list_or_class(VkFormat format,
+    return compat_info;
+ }
+ 
++bool
++tu6_tiled_layout_is_format_independent(const struct fd_dev_info *info)
++{
++   /* The property is about UBWC: it says the compressed storage of a part does
++    * not depend on the format (fd6_ubwc_formats_compatible()).  The tiled
++    * layout is format-independent on exactly the same parts, and there is no
++    * part where the two differ, so this is the same bit read for the other
++    * question.  It is asked here rather than at the call sites because the
++    * two questions are not the same one: a part which compresses per format
++    * could in principle still address tiles without looking at the format, and
++    * the day one exists this is the line which changes.  For the record: on
++    * gen2 a tiled image reinterpreted as a format with another channel order
++    * was measured to read the words transposed, which is why gen2 takes the
++    * linear fallback and never sets MUTABLEEN.
++    */
++   return info->props.ubwc_all_formats_compatible;
++}
++
+ bool
+ tu6_mutable_format_list_forces_linear(const struct fd_dev_info *info,
+                                       VkFormat format,
+@@ -391,10 +409,11 @@ tu6_mutable_format_list_forces_linear(const struct fd_dev_info *info,
+    if (format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM)
+       return true;
+ 
+-   /* Parts which claim every format is reinterpretable keep the tiled layout
+-    * and flag the descriptor instead, they never take the linear fallback.
++   /* Parts which claim one layout for every format of the list keep the tiled
++    * layout and flag the descriptor instead, they never take the linear
++    * fallback.
+     */
+-   if (info->props.ubwc_all_formats_compatible)
++   if (tu6_tiled_layout_is_format_independent(info))
+       return false;
+ 
+    if (tu6_format_list_reinterprets_r8g8_r16(vk_format_to_pipe_format(format),
+diff --git a/src/freedreno/vulkan/tu_formats.h b/src/freedreno/vulkan/tu_formats.h
+index 6a0bea2ac71..fa8c4d43f00 100644
+--- a/src/freedreno/vulkan/tu_formats.h
++++ b/src/freedreno/vulkan/tu_formats.h
+@@ -49,11 +49,21 @@ bool tu6_format_list_reinterprets_r8g8_r16(
+ bool tu6_format_list_swaps_are_uniform(
+    const VkImageFormatListCreateInfo *fmt_list);
+ 
++/* Whether this part describes every format of a mutable list with one tiled
++ * layout, i.e. whether the layout does not depend on the format.  This is the
++ * MUTABLEEN descriptor flag, and it pairs with the swap value the format table
++ * picks for a mutable image (fd6_pipe2swap()).  Only parts whose UBWC metadata
++ * is format-independent claim it; on the others a tiled image viewed as a
++ * format with another channel order reads the stored words transposed, so such
++ * an image is demoted by tu6_mutable_format_list_forces_linear() instead.
++ */
++bool tu6_tiled_layout_is_format_independent(const struct fd_dev_info *info);
++
+ /* True if a mutable image created with this format list has to be demoted to
+- * the linear fallback, i.e. the list reinterprets the image in a way the
+- * tiled layout cannot describe.  Sparse residency requires the tiled layout,
+- * so tu_image_init() refuses such a create; the format query has to agree,
+- * or it promises support for a create which cannot succeed.
++ * the linear fallback, i.e. the list reinterprets the image in a way the tiled
++ * layout cannot describe.  tu_image_init() and the format query both ask this
++ * and neither needs the extent or the sample count, which the query does not
++ * receive, so the two cannot disagree about a mutable create.
+  */
+ bool tu6_mutable_format_list_forces_linear(const struct fd_dev_info *info,
+                                            VkFormat format,
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+index 0a615818f09..9e0b580d8e2 100644
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -581,7 +581,8 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+        */
+       if (!tu6_mutable_format_list_ubwc_compatible(device->physical_device->info,
+                                                    ubwc_list)) {
+-         bool mutable_ubwc_fc = device->physical_device->info->props.ubwc_all_formats_compatible;
++         const bool independent_tiling = tu6_tiled_layout_is_format_independent(
++            device->physical_device->info);
+ 
+          /* NV12's Y plane uses a compression scheme which does not support
+           * reinterpretation, so this image must lose UBWC.  Only UBWC: the
+@@ -599,7 +600,7 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+                   fmt_list ? "present" : "missing");
+             }
+             ubwc_enabled = false;
+-         } else if (!mutable_ubwc_fc) {
++         } else if (!independent_tiling) {
+             if (ubwc_enabled) {
+                if (fmt_list && fmt_list->viewFormatCount == 2) {
+                   perf_debug(
+@@ -632,6 +633,13 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+                force_linear_tile = true;
+             }
+          } else {
++            /* This part describes the whole list with one tiled layout, so the
++             * image keeps its tiles and the descriptor is told that the layout
++             * does not depend on the format.  The two go together: the flag is
++             * set exactly where tu6_tiled_layout_is_format_independent() said
++             * yes, which on a7xx means gen3, and it stays false everywhere else
++             * (the assert next to params.is_mutable is what holds that).
++             */
+             is_mutable = true;
+             if (!format_list_ubwc_possible(device, ubwc_list, pCreateInfo))
+                ubwc_enabled = false;
+@@ -761,6 +769,17 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+       layout->tile_mode = tile_mode;
+       layout->ubwc = ubwc_enabled;
+ 
++      /* MUTABLEEN and the tiled layout belong together: the flag tells the
++       * hardware that the layout does not depend on the format, and it is set
++       * only where tu6_tiled_layout_is_format_independent() answered yes.
++       * Asserting it here is what keeps that pairing honest if the flag ever
++       * gains a second writer.  On the parts which do not claim it, gen2 among
++       * them, is_mutable stays false and this cannot fire.  What fdl does with
++       * a gen3 image it demotes to the linear fallback below is a gen3
++       * question, and this device cannot answer it.
++       */
++      assert(!is_mutable || tile_mode == TILE6_3);
++
+       struct fdl_image_params params = {
+          .format = format,
+          .nr_samples = image->vk.samples,

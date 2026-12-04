@@ -1,0 +1,115 @@
+A740 architecture audit (driver-only, 2026-11-30)
+================================================
+
+Goal
+----
+Decide whether Turnip's hardware-sensitive render-mode/tiling decisions are
+optimal for A740/gen2, using deterministic workloads instead of games or FPS.
+
+Builds and artifacts
+--------------------
+All builds used podman, /tmp build dir and ccache, -j2, and no game/Wine
+process. Final .so and ICD were copied to persistent out/ immediately after the
+build; each ICD library_path points at that persistent .so.
+
+- Base source: /tmp/opencode/mesa27-a740-opt, commit
+  dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
+- Clean timing driver: out/gmem-alloc-base/libvulkan_freedreno.so
+  sha256 e09b0015c710c835fb540156e390edb599a9f7eae4e0ad3d8a3891b210630164
+- Diagnostic source: /tmp/opencode/mesa27-arch-audit, local base commit
+  c53fe0647018c41baa68fa64670a489185f5a58f (base + 0028), plus 0029 working
+  tree diff.
+- Diagnostic driver: out/arch-audit/libvulkan_freedreno.so
+  sha256 bb0233b435cb30b9d691c9fdb5805700df19187f2b07d3ff6123f32122bdeaeb
+- 0028 gmem alloc census: patches/diag/0028-gmem-alloc-census.patch
+  sha256 4af7ade4e47482b9520b5fee4133e63d2964e6b2eb716a01b0d77e0e843cfc54
+- 0029 architecture audit: patches/diag/0029-architecture-audit.patch
+  sha256 b25a21fa505aa7d041c5c93f778dffe0e6d716c5da6d5f50830d8817cec1d690
+- Runner: scripts/run-architecture-audit.sh
+  sha256 b07e8c45953ec11fbacb67cdbf0abb3065bc45354b161ad268a8b5b961206566
+- Benchmark: out/bench/a740-candidates-bench
+  sha256 232146038bcdf9bf5319b66f7fa0a170c8a6dfebb26e04e7d60567ec011ccc51
+
+Method
+------
+Step 1 used TU_DEBUG=arch_audit,gmem_alloc_census with the diagnostic driver on
+clear, secondary and cmdbuf. Step 2 used the clean base driver with one ICD via
+VK_DRIVER_FILES/VK_ICD_FILENAMES and 4 alternating rounds (order reversed on
+even rounds). Each benchmark run performs 20 warmup and 200 timed iterations;
+CPU is CLOCK_MONOTONIC_RAW around submit+wait; GPU is timestamp queries converted
+with timestampPeriod. Reported values below are medians of per-round medians,
+with p5 as a robust cross-check. Diagnostic-log timings are not used as evidence.
+
+Decision census
+---------------
+All three workloads selected sysmem with reason "Too few draws to tune" and
+binned=0.
+
+- clear: fb=512x512x2, 4 attachments (three RGBA8 cpp=4 and one D32S8 cpp=4
+  with separate stencil cpp=1), possible=1, tile_count=1x4, tile0=576x128,
+  pipe_count=1x4, binning_possible=1, binning_useful=1,
+  gmem_pixels=184320/178176, gmem_bw=16, sysmem_bw=0.
+- secondary and cmdbuf: fb=512x512x1, one RGBA8 cpp=4 attachment,
+  possible=1, tile_count=1x1, tile0=576x512, pipe_count=1x1,
+  binning_possible=1, binning_useful=0, gmem_pixels=786432/774144,
+  gmem_bw=4, sysmem_bw=4. cmdbuf logged 7072 identical render decisions.
+
+Hardware line observed in every render pass:
+tile_align=96x32, gmem_size=3145728, color_ccu_offset=3096576,
+depth_ccu_offset=2899968.
+
+Forced-mode timing (clean driver, synthetic ns, not FPS)
+--------------------------------------------------------
+Aggregated medians of per-round values; percentages are versus default.
+
+| workload | mode | gpu median ns | gpu p5 ns | gpu median % | gpu p5 % | cpu median ns | cpu p5 ns | gpu wins |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| clear | default | 61041 | 60624 | 0.00% | 0.00% | 116093 | 111119 | - |
+| clear | sysmem | 61041 | 60624 | 0.00% | 0.00% | 121094 | 114635 | 0/4 |
+| clear | gmem | 129479 | 127682 | +112.12% | +110.61% | 194036 | 181067 | 0/4 |
+| clear | gmem,fdm | 170911 | 169010 | +179.99% | +178.78% | 236719 | 226041 | 0/4 |
+| clear | nobin | 61067 | 60598 | +0.04% | -0.04% | 138385 | 120156 | 1/4 |
+| clear | forcebin | 61041 | 60624 | 0.00% | 0.00% | 122916 | 119245 | 0/4 |
+| clear | unaligned_store | 61067 | 60624 | +0.04% | 0.00% | 124375 | 116718 | 0/4 |
+| secondary | default | 14661 | 14426 | 0.00% | 0.00% | 80599 | 69323 | - |
+| secondary | sysmem | 14505 | 14322 | -1.06% | -0.72% | 76979 | 72422 | 3/4 |
+| secondary | gmem | 22604 | 22552 | +54.18% | +56.33% | 84010 | 81198 | 0/4 |
+| secondary | gmem,fdm | 28098 | 27968 | +91.65% | +93.87% | 87812 | 81432 | 1/4 |
+| secondary | nobin | 37786 | 14427 | +157.86% | +0.01% | 117969 | 76328 | 1/4 |
+| secondary | forcebin | 14661 | 14453 | 0.00% | +0.19% | 82343 | 71588 | 3/4 |
+| secondary | unaligned_store | 15182 | 14296 | +3.55% | -0.90% | 79609 | 73255 | 3/4 |
+| cmdbuf | default | 711978 | 709531 | 0.00% | 0.00% | 1255937 | 892239 | - |
+| cmdbuf | sysmem | 712343 | 709817 | +0.05% | +0.04% | 1035859 | 878880 | 2/4 |
+| cmdbuf | gmem | 670833 | 666848 | -5.78% | -6.02% | 1425390 | 887656 | 4/4 |
+| cmdbuf | gmem,fdm | 685937 | 683281 | -3.66% | -3.70% | 1282239 | 922344 | 4/4 |
+| cmdbuf | nobin | 711900 | 709713 | -0.01% | +0.03% | 1026978 | 869922 | 2/4 |
+| cmdbuf | forcebin | 712499 | 710338 | +0.07% | +0.11% | 1156354 | 876250 | 1/4 |
+| cmdbuf | unaligned_store | 712109 | 709713 | +0.02% | +0.03% | 1050078 | 883593 | 2/4 |
+
+Notes on robustness:
+- The `secondary` round 4 has a broad clock/state outlier (default GPU median
+  43489 ns and several modes similarly elevated), so p5 is the reliable
+  cross-check there. It still shows forced GMEM/FDM clearly worse.
+- `cmdbuf` CPU median is noisy because command buffers are re-recorded each
+  iteration; CPU p5 is the stable cross-check and shows no meaningful GMEM
+  CPU win or loss.
+
+Findings
+--------
+1. The autotuner's "Too few draws to tune" -> SYSMEM decision is correct for
+   `clear` and `secondary`: forced GMEM is +110.61% and +56.33% GPU p5,
+   respectively, and forced FDM is worse again. No change is justified there.
+2. Forced FDM has no upside in any measured workload; it is clearly worse on
+   `clear` and `secondary` and only -3.70% GPU p5 on `cmdbuf`, where plain GMEM
+   is better. Do not force FDM on these paths.
+3. Binning toggles are not a bottleneck here. `nobin`/`forcebin` are within
+   noise except for contaminated outliers; tile_count is 1x4 or 1x1.
+4. The only positive signal is `cmdbuf`: forced GMEM is -6.02% GPU p5 and wins
+   4/4 rounds, while default is sysmem because every tiny render pass has too
+   few draws to tune. This is a synthetic, single-attachment clear/renderpass
+   repeated 32 times per iteration; it does not justify a global autotuner
+   change without a narrow experiment and CTS. No game-level conclusion is made.
+5. `unaligned_store` has no effect in the default sysmem workloads, as expected.
+
+Raw logs: results/raw/architecture-audit/ (3 decision logs + 84 timing logs).
+No game/Wine run and no FPS claim were made.

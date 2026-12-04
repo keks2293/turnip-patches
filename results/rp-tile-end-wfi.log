@@ -1,0 +1,129 @@
+================================================================================
+The per-tile wait before RM6_BIN_RENDER_END: attributed and priced.
+2026-12-02, A740, a740-rp-bench (five-pass deferred chain), TU_AUTOTUNE_ALGO=prefer_gmem.
+================================================================================
+
+Audit 12.17 item 1: 16 of a GMEM chain frame's 27 CP_WAIT_FOR_IDLE sit between
+CCU_END_RESOLVE_GROUP and SET_MARKER RM6_BIN_RENDER_END, against 12 waits in total for
+the same frame in SYSMEM (scripts/rp-cs-census.sh, results/rp-lrz-flip-packet-census.log
+section 3). They had never been attributed: the 0027 census left them site=unknown. This
+log says which line emits them and what it costs.
+
+--------------------------------------------------------------------------------
+1. Attribution: one line, one wait per tile per pass
+--------------------------------------------------------------------------------
+The 0027 diagnostic tagged 13 of the driver's 35 tu_cs_emit_wfi() call sites by hand, so
+whatever nobody thought of reported "unknown" - which is where the waits in question
+were. 0028 (patches/diag/0028-wfi-site-census.patch) takes the label from the macro's
+expansion point instead (__func__/__FILE__/__LINE__), so no site can be forgotten, and
+brackets the log with cb_end records so it cuts into one block per submitted command
+buffer. Build out/wfi-census-0028, .so sha256
+2b5f0f877d7e93ee4a991b8b0f334e2b90d9589ded088178f429843ff38c33d5.
+
+Steady-state frame, five-pass chain, GMEM, 1600x900, 27 WFI (line numbers as printed by
+the census build; subtract 4 for the unpatched tree, where the emit is at 3911):
+
+  count  site                                          function
+    16   tu_cmd_buffer.cc:3915                         tu6_render_tile
+     4   tu_cmd_buffer.cc:468                          tu6_emit_flushes
+     2   tu_cmd_buffer.cc:1957                         tu6_emit_sysmem_resolves
+     2   tu_cmd_buffer.cc:2835, 2901                   tu6_emit_binning_pass
+     2   tu_cmd_buffer.cc:2545, 2562                   tu_init_hw (once per context)
+     1   tu_query_pool.cc:608                          emit_counter_barrier
+
+  The 16 are one `tu_cs_emit_wfi(cs)` immediately before
+  `tu_set_render_mode<CHIP>(cs, {RM6_BIN_RENDER_END})`, i.e. one per tile of every pass.
+
+The same census run in SYSMEM mode gives the 12 waits the RD census counted, and they are
+a different set - 5 tu6_emit_sysmem_resolves, 4 tu6_emit_flushes, 2 tu_init_hw, 1
+timestamp, and no tile or binning waits at all. So GMEM's 27 against SYSMEM's 12 is not
+"the same waits plus some": the tiled path adds 16 tile-end waits and 2 binning-pass
+waits and gives back 3 resolve waits. One line of the driver is the difference.
+
+Tile waits against framebuffer size, measured with the same build, which is what ties the
+count to the driver's own tile count rather than to an interpretation of the dump:
+
+  framebuffer   WFI/frame   tile-end waits   other waits
+  640x512              16                5              11
+  1600x900             27               16              11
+  2560x1440            54               39              15
+
+--------------------------------------------------------------------------------
+2. Price: 4 us per tile, 8.4% of a 16-tile frame, 18% at 2560x1440
+--------------------------------------------------------------------------------
+Probe: patches/diag/0029-tile-end-wfi-cost-probe.patch, out/tile-end-nowait, .so sha256
+9bb5cc99f4f4538b0b56da62b7d4a7d901023184e24f2390cf405b756d613d48. It guards that single
+emit with TU_DEBUG=nowait_tile_end, so the two arms are the SAME build and differ only in
+the environment: nothing else in the driver can explain the difference.
+
+gpu_ns median, top clock state, ABBA, same-arm spread as the floor:
+
+  workload                      rounds   baseline -> candidate           delta            floor
+  chain 1600x900 GMEM              5     777 968 -> 712 916   -65 052 ns (-8.36%)    4 505
+  chain 640x512 GMEM               3     207 968 -> 190 624   -17 344 ns (-8.34%)      365
+  chain 2560x1440 GMEM             3   1 728 515 -> 1 417 526 -310 990 ns (-17.99%)   6 692
+  chain 1600x900 SYSMEM (control)  5     653 854 -> 654 166      +312 ns (+0.05%)     1 146
+  single pass 1600x900 shape 2     5     225 885 -> 225 052      -833 ns (-0.37%)       261
+  single pass 1600x900 shape 3     5     389 374 -> 387 239    -2 135 ns (-0.55%)       261
+
+The control is the part that makes this a measurement rather than an observation: the
+chain in SYSMEM has no tiles and therefore no tile-end waits, and the flag moves it by
++0.05% on a 1.1 us floor. The two single-pass shapes are the same driver with one or a
+few tiles, and they move by one or a few times ~0.5-0.8 us.
+
+Per tile-end wait, from the row above and the measured wait counts:
+
+  640x512    5 waits    -3 469 ns per wait
+  1600x900  16 waits    -4 066 ns per wait
+  2560x1440 39 waits    -7 974 ns per wait
+
+The per-wait cost is roughly flat from 640x512 to 1600x900 and doubles at 2560x1440,
+which is the shape where the resolves the wait is standing in front of are largest: a
+full pipeline idle costs about a fixed bubble plus whatever the pending work has left to
+drain. So the prize is not a constant per tile; it grows with the framebuffer.
+
+cpu_ns moves with it (-179 us, -13.4%, on the chain), which says nothing on its own: the
+vehicle's cpu_ns is dominated by sync_ns - the CPU waiting on the GPU - so a GPU-side win
+appears there. No CPU claim is made.
+
+--------------------------------------------------------------------------------
+3. What the probe does NOT say
+--------------------------------------------------------------------------------
+Removing a full-pipeline wait before a marker that closes a tile is not known to be
+legal, and this measurement does not argue that it is. Two things the wait could be for:
+
+* the CP state machine: RM6_BIN_RENDER_END is what makes a skipped IB2 legal (the same
+  function re-enables CP_SKIP_IB2_ENABLE_GLOBAL just above it), so the marker may need to
+  be seen by an idle pipe to be interpreted against the right batch;
+* memory: this is where a pass's resolves finish, and in the chain the next pass samples
+  the attachment, so without the wait a later pass could read partially-resolved GMEM.
+
+The vehicle does not read back pixels, so nothing here tests either. What is established
+is the size of the prize and the exact site; the legal form is the open work, and it needs
+a correctness gate on a many-tile multi-pass workload first (the same gap that blocks
+0052: tests/a740-lrz-tile-probe.c is not validated - it fails on the unpatched driver).
+
+Candidate 0055 in the backlog, with three variants to try in order of narrowing:
+keep the wait only for the last tile of a pass; keep it only for a pass whose stores feed
+a later pass; or replace the full idle with the resolve-completion wait the driver already
+knows how to emit (FD_RESOLVE / CCU events) and see how much of the 8.4% survives.
+
+--------------------------------------------------------------------------------
+4. Reproduce
+--------------------------------------------------------------------------------
+Attribution (packet-level, driver log):
+  VK_DRIVER_FILES=$PWD/out/wfi-census-0028/freedreno_icd.hostout.json TU_DEBUG=wfi_census \
+  TU_AUTOTUNE_ALGO=prefer_gmem RP_SHAPE=0 RP_CYCLES=6 <probe binary> 2> log
+  split on "event=cb_end" lines; steady-state frames carry 16 / 27 / 39 site 3915 waits
+  at 640x512 / 1600x900 / 2560x1440.
+
+Price (same .so both arms):
+  ICD=$PWD/out/tile-end-nowait/freedreno_icd.hostout.json
+  BASE_ICD=$ICD CAND_ICD=$ICD \
+  BASE_ENV='TU_AUTOTUNE_ALGO=prefer_gmem' \
+  CAND_ENV='TU_AUTOTUNE_ALGO=prefer_gmem TU_DEBUG=nowait_tile_end' \
+  ROUNDS=5 RP_SHAPE=0 RP_CYCLES=4000 OUTDIR=/tmp/opencode/rp-bench/tileend-s0g \
+  scripts/run-rp-bench-ab.sh
+Branches in worktree /tmp/opencode/mesa27-modefix, both off d2329b73679:
+tile-end-wfi-probe tip e814c156cff (patches/diag/0029) and wfi-census-0028 tip
+cc77b51a5d5 (patches/diag/0028).

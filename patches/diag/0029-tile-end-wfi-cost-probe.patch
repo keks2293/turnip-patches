@@ -1,0 +1,48 @@
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index cd7b3b0af3e..b8547029a86 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -3908,7 +3908,18 @@ tu6_render_tile(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+    tu_cs_emit_call(cs, &cmd->tile_store_cs);
+ 
+    tu_clone_trace_range<CHIP>(cmd, cs, &cmd->trace, cmd->trace_renderpass_start, u_trace_end_iterator(&cmd->rp_trace));
+-   tu_cs_emit_wfi(cs);
++
++   /* TU_DEBUG=nowait_tile_end: cost probe, not a candidate. This CP_WAIT_FOR_IDLE is
++    * one of the 16 per frame in a five-pass GMEM chain (0028 site census) and the only
++    * thing standing between the tile's draws/resolves and the marker that closes the
++    * tile. Dropping it is NOT known to be legal - whether the CP state machine needs
++    * the pipe idle before RM6_BIN_RENDER_END, and whether the unresolved surfaces are
++    * guaranteed complete before a later pass samples them, are exactly the questions a
++    * measurement here cannot answer. It exists to price the wait: if the frame does not
++    * get faster without it, there is nothing to go looking for a legal form of.
++    */
++   if (!TU_DEBUG(NOWAIT_TILE_END))
++      tu_cs_emit_wfi(cs);
+ 
+    tu_set_render_mode<CHIP>(cs, {RM6_BIN_RENDER_END});
+ 
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 647ca600dae..f5bde94d0cf 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -57,6 +57,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "forcecb", TU_DEBUG_FORCE_CONCURRENT_BINNING },
+    { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
++   { "nowait_tile_end", TU_DEBUG_NOWAIT_TILE_END },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index 5e8c930f801..e8cdb0d6e49 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -75,6 +75,7 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_FORCE_CONCURRENT_BINNING = BITFIELD64_BIT(36),
+    TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
+    TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
++   TU_DEBUG_NOWAIT_TILE_END        = BITFIELD64_BIT(39),
+ };
+ 
+ struct tu_env {

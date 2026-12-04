@@ -1,0 +1,25 @@
+Let profiled autotune algorithms tune small renderpasses without requiring
+TU_AUTOTUNE_FLAGS=tune_small. Default bandwidth behaviour is unchanged.
+Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
+
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index 830b1302c84..52bf7ef0a98 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -1860,7 +1860,15 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+     *
+     * Note: If we detect a small RP to be latency sensitive, we enable the autotuner for it anyway.
+     */
+-   bool ignore_small_rp = !config.test(mod_flag::TUNE_SMALL) && rp_state->drawcall_count < 5 &&
++   /* Profiled algorithms learn a per-renderpass decision from measured timings,
++    * so small renderpasses do not need the explicit tune_small opt-in. The
++    * bandwidth heuristic stays conservative because it cannot distinguish a
++    * repeated tiny renderpass from a one-off small pass.
++    */
++   bool profile_small_rp = config.is_enabled(algorithm::PROFILED) ||
++                           config.is_enabled(algorithm::PROFILED_IMM);
++   bool ignore_small_rp = !config.test(mod_flag::TUNE_SMALL) && !profile_small_rp &&
++                          rp_state->drawcall_count < 5 &&
+                           (!latency_info || !latency_info->seen_latency_spike);
+
+    if (!enabled)

@@ -1,0 +1,80 @@
+Patch 0030: profiled algorithms imply small-RP tuning (A740, 2026-11-30)
+========================================================================
+
+Scope: driver-only, no DGC, no game/Wine run, no FPS claim. Default behaviour
+is unchanged; this only affects users who explicitly select
+TU_AUTOTUNE_ALGO=profiled or profiled_imm.
+
+Artifacts
+---------
+Base source: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009)
+Base driver: out/gmem-alloc-base/libvulkan_freedreno.so
+  sha256 e09b0015c710c835fb540156e390edb599a9f7eae4e0ad3d8a3891b210630164
+Candidate source: /tmp/opencode/mesa27-small-rp-profiled (base + 0030)
+Candidate driver: out/small-rp-profiled/libvulkan_freedreno.so
+  sha256 9266d6cad34f463c0d08c0a3be31c26cb552f3841f206304a6422c09f1640667
+Patch: patches/0030-turnip-profiled-small-rp.patch
+  sha256 0b550c926baee5daf468e4b563f56dd9fda8e0344d6df7be5d97aeb9bc1deb90
+Runner: scripts/run-0030-small-rp-ab.sh
+Benchmark: out/bench/a740-candidates-bench
+  sha256 232146038bcdf9bf5319b66f7fa0a170c8a6dfebb26e04e7d60567ec011ccc51
+Change: profile_small_rp = PROFILED || PROFILED_IMM; ignore_small_rp now also
+requires !profile_small_rp. Bandwidth/default path is untouched.
+
+Method
+------
+Four alternating rounds, order reversed on even rounds. One ICD per run via
+VK_DRIVER_FILES/VK_ICD_FILENAMES, 20 warmup + 200 timed iterations, CPU
+CLOCK_MONOTONIC_RAW around submit+wait, GPU timestamps converted with
+timestampPeriod. Variants:
+
+  base_profiled  base driver, TU_AUTOTUNE_ALGO=profiled
+  cand_profiled  candidate driver, TU_AUTOTUNE_ALGO=profiled
+  base_default   base driver, no autotune env
+  cand_default   candidate driver, no autotune env
+
+Raw logs: results/raw/bench/0030-small-rp/.
+
+Results (aggregated medians of per-round values, synthetic ns)
+--------------------------------------------------------------
+| workload | variant | GPU median | GPU p5 | min GPU p5 | CPU p5 | p5 wins |
+|---|---|---:|---:|---:|---:|---:|
+| cmdbuf | base_profiled | 712500 | 710390 | 708958 | 874922 | 0/4 |
+| cmdbuf | cand_profiled | 681354 | 677343 | 677291 | 966406 | 4/4 |
+| cmdbuf | base_default | 712317 | 709687 | 709374 | 873750 | 3/4 |
+| cmdbuf | cand_default | 712630 | 710260 | 709583 | 877266 | 2/4 |
+| secondary | base_profiled | 14583 | 14322 | 14218 | 74323 | 0/4 |
+| secondary | cand_profiled | 15000 | 14765 | 14635 | 72734 | 0/4 |
+| secondary | base_default | 14531 | 14322 | 14218 | 66589 | 2/4 |
+| secondary | cand_default | 14531 | 14296 | 14218 | 72266 | 3/4 |
+| clear | base_profiled | 60859 | 60572 | 60572 | 116770 | 0/4 |
+| clear | cand_profiled | 61041 | 60989 | 60989 | 117240 | 0/4 |
+| clear | base_default | 60937 | 60598 | 60572 | 116198 | 1/4 |
+| clear | cand_default | 60650 | 60572 | 60572 | 118360 | 1/4 |
+
+Candidate versus base under TU_AUTOTUNE_ALGO=profiled:
+- cmdbuf: GPU median -4.37%, GPU p5 -4.65%, 4/4 wins.
+- cmdbuf CPU p5 +10.46%: profiling many tiny render passes costs CPU time.
+- secondary: GPU p5 +3.09%; no win, as expected from the packet diff.
+- clear: GPU p5 +0.69%; no win.
+- default-env controls are within noise and show no default behaviour change.
+
+Mode histogram (TU_DBG_RM_HIST=1, one untimed run per case):
+- base profiled: cmdbuf 64 sysmem / 0 gmem; secondary 1/0; clear 1/0.
+- cand profiled: cmdbuf 37 sysmem / 27 gmem; secondary 1/0; clear 1/0.
+So the candidate lets the profiler mix decisions for repeated tiny clear passes
+while leaving single small passes at sysmem.
+
+Validation
+----------
+Targeted CTS with TU_AUTOTUNE_ALGO=profiled: 553 Pass / 0 Fail / 400
+NotSupported over the same 953-case list as the baseline
+(`results/cts-0030-profiled.log`), matching `results/cts-a740-opt-no0009.log`.
+Full CTS remains a separate gate.
+
+Conclusion
+----------
+This is a real but narrow opt-in tradeoff: -4.65% GPU p5 on repeated tiny clear
+passes with +10.46% CPU p5, no effect by default, and no regression on the
+negative controls. It must not be described as a general performance win or an
+FPS improvement.

@@ -1,0 +1,48 @@
+================================================================================
+The shipped stack on its own new base: -28.95% gpu_ns, -27.77% cpu_ns.
+2026-12-04, A740, tests/a740-rp-bench shape 0 (1600x900, 8 draws per pass, 5
+passes per cycle, 400 cycles), ABBA, 3 rounds, raw logs
+results/raw/rp-bench/p61-vs-base-shape0/.
+================================================================================
+
+p61 was cut onto a newer Mesa base than the previous measurements of the stack
+were taken on, so the whole stack was measured against that base rather than
+reusing an older delta.  One GPU workload at a time.  The series ran with the
+agent open - `results/raw/rp-bench/p61-vs-base-shape0/` carries no
+`with-agent-off` artifacts - which is why the baseline's cpu spread is 195 364 ns
+while its gpu spread stays at 3 177 ns, and why the gpu medians carry the claim.
+
+  baseline  out/base-adb5358      sha256 215470e3892f94a7b8f0d18427755a763ad0d44a733cfb378a0b12ef56b985c5
+            (Mesa adb5358d556 "gfxstream: drop imported sync fds of all fences in vkResetFences()", unpatched)
+  candidate out/release-p61       sha256 a4bf28990f8dd7643f288b2c718b8b35e0fda0090b749f8fd9bf663a8e76d835
+            (the shipped stack: 32 files, 0004-0008, 0010-0026, 0048, 0050, 0051, 0053, 0056-0061,
+             the same library as the 27.0.0-devel-p61 release)
+
+Clock state, from the gpu_clock line of every log: all six runs sit at the top
+pstate - dominant_mhz=680, top_mhz=680, below_top_pct 0.00-22.70, and the two
+rounds used for the medians' centre are at 0.00.  Memory: rss_kb 27 104 for the
+baseline and the same for the candidate, no growth per cycle in either arm.
+
+  metric       baseline   spread      candidate  spread     delta      delta %
+  gpu_ns         921 197   3 177        654 479     417   -266 718     -28.95%
+  cpu_ns       1 133 073  195 364      818 386   8 854   -314 687     -27.77%
+
+  per-round gpu_ns medians   baseline 918 489 / 921 666 / 921 197
+                             candidate 654 479 / 654 739 / 654 322
+  per-round cpu_ns medians   baseline 1 076 355 / 1 271 719 / 1 133 073
+                             candidate 826 042 / 817 188 / 818 386
+
+Reading.  Each arm's own run-to-run spread is 3 177 ns (gpu, 0.34%) for the
+baseline and 417 ns (0.06%) for the candidate, so a gap of 266 718 ns between
+the two is 84 baseline spreads: this is a difference, not noise, and it holds
+in every round (the candidate's slowest round, 654 739, is 263 750 ns below the
+baseline's fastest, 918 489).
+
+What the number is and is not.  It is the delta of the whole stack against its
+own base on a many-tile, many-renderpass vehicle: 16 tiles, three GMEM passes,
+per-pass autotune decisions, secondary command buffers and store paths, so it
+covers the mechanisms of the stack, not one of them.  It is not a per-patch
+attribution, and it is not an FPS statement - a game frame is not this frame.
+Per-patch numbers on this base would need one build per patch (or per group),
+which has not been done; the patch notes keep their original measurements and
+the base they were taken on.

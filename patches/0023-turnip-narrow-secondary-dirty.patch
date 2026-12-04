@@ -1,0 +1,82 @@
+0023: narrow the dirty-state reset after vkCmdExecuteCommands().
+
+Status: candidate patch. Source change is in the a740-opt worktree
+(/tmp/opencode/mesa27-a740-opt, branch a740-opt, base commit 9e0858afd0b,
+commit 9b2b1975879). A clean candidate driver was built in podman
+(build/ccache under /tmp, -j2) and persisted in out/secondary-dirty-0023/.
+Not part of the released 27.0.0-devel-p14 stack (0001-0014).
+
+Relations: standalone follow-up to 0019-0022; no textual dependency on them.
+
+Why. tu_CmdExecuteCommands() used `cmd->state.dirty = ~0u`, which discards
+dirty bits the primary had already accumulated. A secondary can change any
+bound state and can disable all draw-state groups, but its own `state.dirty`
+is cleared at each draw/dispatch, so it cannot be used as a source of truth.
+The safe shape is to keep the primary's pending bits and OR in a fixed
+mandatory mask:
+
+  - DRAW_STATE: re-enables all primary draw-state groups after a secondary;
+  - COMPUTE_DESC_SETS: compute descriptors are emitted directly, outside the
+    cached draw-state IBs;
+  - PROGRAM, TES, TCS: regenerate FS params, patch-control-points and
+    CP_SET_SUBDRAW_SIZE, which DRAW_STATE alone does not cover;
+  - LRZ: rebuild the LRZ/depth-plane draw state from the merged render-pass
+    state;
+  - FS: flush dynamic input attachments and regenerate prim_mode_sysmem.
+
+Other bits (vertex buffers, descriptor sets, shader constants, VS params,
+dynamic state, etc.) are regeneration inputs for the primary's cached IBs and
+DRAW_STATE re-emits those IBs verbatim, so they do not need to be forced.
+
+Validation so far:
+
+  - Clean podman build, -j2, build/ccache under /tmp.
+  - New tests/a740-secondary-dirty-probe.c covers graphics and compute
+    secondaries. Graphics: primary pipeline A / left VB / red push constant,
+    secondary pipeline B / right VB / blue push constant, then a primary draw
+    with no rebind. Compute: primary descriptor set A, secondary set B, then a
+    primary dispatch with no rebind. All pixel and word checks pass with 0
+    mismatches on both the candidate and the 0022 baseline, plain and with
+    TU_DEBUG=gmem.
+  - Clear-attachments probe with TU_DEBUG=gmem,unaligned_store passes;
+    copy-mutable probe 0 FAIL/0 SKIP; sparse probe identical to 0018c apart
+    from the ICD path, including the same pre-existing fdl_cpp_shift abort.
+  - Targeted CTS: 953-case subset passed with 0 failures; the secondary benchmark shows no stable win.
+    Suspend/resume secondaries and tessellation-specific state are still not
+    covered by the probe.
+
+Validation plan:
+
+  1. CTS command-buffer, draw, dispatch and dynamic-state groups, especially
+     secondary command buffers and suspend/resume.
+  2. Extend the probe with a tessellated pipeline and a suspend/resume case.
+  3. Game A/B only when explicitly requested.
+
+Rollback:
+
+    git apply -R patches/0023-turnip-narrow-secondary-dirty.patch
+
+Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -6785,7 +6785,18 @@ tu_CmdExecuteCommands(VkCommandBuffer commandBuffer,
+ 
+       cmd->state.index_size = secondary->state.index_size; /* for restart index update */
+    }
+-   cmd->state.dirty = ~0u; /* TODO: set dirty only what needs to be */
++   /* A secondary can change any bound state and can disable all draw-state
++    * groups.  The primary's shadow state is unchanged, so force a full
++    * draw-state reload, but keep whatever the primary already had pending.
++    * The secondary's dirty mask is cleared at each draw/dispatch and therefore
++    * does not describe the state emitted into its command stream.
++    */
++   cmd->state.dirty |= TU_CMD_DIRTY_DRAW_STATE |
++                       TU_CMD_DIRTY_COMPUTE_DESC_SETS |
++                       TU_CMD_DIRTY_PROGRAM |
++                       TU_CMD_DIRTY_TES | TU_CMD_DIRTY_TCS |
++                       TU_CMD_DIRTY_LRZ |
++                       TU_CMD_DIRTY_FS;
+ 
+    if (!cmd->state.lrz.gpu_dir_tracking && cmd->state.pass) {
+       /* After a secondary command buffer is executed, LRZ is not valid

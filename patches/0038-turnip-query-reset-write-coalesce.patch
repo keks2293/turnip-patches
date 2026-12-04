@@ -1,0 +1,55 @@
+Coalesce contiguous query reset writes.
+
+Timestamp and acceleration-structure query slots consist of one 64-bit
+available flag followed by one 64-bit result.  vkCmdResetQueryPool() now
+zeroes both fields with one 6-dword CP_MEM_WRITE per query instead of separate
+4-dword writes.  Query types with non-contiguous result fields keep the
+existing reset loop.
+
+Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
+
+diff --git a/src/freedreno/vulkan/tu_query_pool.cc b/src/freedreno/vulkan/tu_query_pool.cc
+index 7cd5688b72e..8a9c0d2be07 100644
+--- a/src/freedreno/vulkan/tu_query_pool.cc
++++ b/src/freedreno/vulkan/tu_query_pool.cc
+@@ -1030,12 +1030,40 @@ reset_query_pool(struct tu_query_pool *pool, uint32_t firstQuery, uint32_t query
+    }
+ }
+ 
++static bool
++has_contiguous_reset_slot(VkQueryType query_type)
++{
++   switch (query_type) {
++   case VK_QUERY_TYPE_TIMESTAMP:
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR:
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE_KHR:
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_BOTTOM_LEVEL_POINTERS_KHR:
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SIZE_KHR:
++      return true;
++   default:
++      return false;
++   }
++}
++
+ template <chip CHIP>
+ static void
+ emit_reset_query_pool(struct tu_cmd_buffer *cmdbuf, struct tu_query_pool *pool, uint32_t firstQuery, uint32_t queryCount)
+ {
+    struct tu_cs *cs = &cmdbuf->cs;
+ 
++   /* These slots are just an available flag followed by one 64-bit result.
++    * Zero both fields with one CP_MEM_WRITE instead of two.
++    */
++   if (has_contiguous_reset_slot(pool->vk.query_type)) {
++      for (uint32_t i = 0; i < queryCount; ++i) {
++         tu_cs_emit_pkt7(cs, CP_MEM_WRITE, 6);
++         tu_cs_emit_qw(cs, query_available_iova(pool, firstQuery + i));
++         tu_cs_emit_qw(cs, 0x0);
++         tu_cs_emit_qw(cs, 0x0);
++      }
++      return;
++   }
++
+    reset_query_pool<CHIP>(pool, firstQuery, queryCount, [cs](uint64_t result_iova) {
+       tu_cs_emit_pkt7(cs, CP_MEM_WRITE, 4);
+       tu_cs_emit_qw(cs, result_iova);

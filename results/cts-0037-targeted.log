@@ -1,0 +1,9 @@
+Targeted CTS for 0037 buffer<->image region setup hoist.
+cases_sha256: de3c38dc23cb4e6b170da3f69c3e0ff01c320df37884edd6ed79219ce0bc45f6
+base .so: e09b0015c710c835fb540156e390edb599a9f7eae4e0ad3d8a3891b210630164
+0037 .so: 9f322edba07a32b070aef70b246c2d79ccbeb53d33d477d99db207cc6a03e6b3
+== /var/home/armada/opencode/turnip-patches/results/raw/cts-0037/cts-0037.qpa
+total 953
+  Pass                   553
+  NotSupported           400
+non-pass: none

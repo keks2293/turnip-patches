@@ -1,0 +1,181 @@
+Tile-replay charge on the GMEM side of the render-mode decision (0053)
+====================================================================================================
+
+What is charged.  In GMEM mode the driver renders the renderpass once per tile, so every
+draw call is emitted again for every tile after the first: cffdump of a 1600x900/8-draw
+pass shows 48 CP_DRAW_INDX_OFFSET at 5 tiles.  get_optimal_mode
+(src/freedreno/vulkan/tu_autotune.cc) charges GMEM for a binning pass but for nothing
+else, so it has no term for that traffic.  The candidate adds
+
+    gmem_bandwidth += (vsc_tile_count - 1) * drawcall_count * TILE_REPLAY_BANDWIDTH
+
+behind TU_AUTOTUNE_FLAGS=tile_replay, off by default.  vsc_tile_count is the driver's own
+tile count for the framebuffer, not ceil(area / bin): measured, 640x512 with colour+depth
+renders in 1 tile.
+
+Provenance.
+  candidate .so  k = 2 MiB  out/mode-replay-k2m      1465b8850ab1d552b36a86766ab614f813d0d5ad76fb70c5fb43eb879e7bcead
+  diagnostic     k = 2 MiB  out/mode-replay-diag-k2m 43edbbb304d2c19412ce4f57b014dc4e4dc7973c49b6dfbda8f35718358815fc
+  k = 1 MiB pair out/mode-replay-k1m, out/mode-replay-diag-k1m
+  baseline       out/sparse-tiled-guard (dc235840b19 + 0051 + 0050)
+  mesa tree      branch mode-replay-0053, commits eafd8683c76 (term) 80b7c4ca60c (k)
+  clock state    every run below is at the top pstate (dominant_mhz == top_mhz == 680);
+                 runs that were not are dropped by the summariser, n/all shows how many
+
+Reproduce one pair:
+  M=$PWD/out/mode-replay-k2m/freedreno_icd.hostout.json
+  BASE_ICD=$M CAND_ICD=$M ROUNDS=5 RP_CYCLES=24 \
+    ENVNAME=mode-replay-k2m/s0-default-vs-replay \
+    BASE_ENV='RP_SHAPE=0' CAND_ENV='RP_SHAPE=0 TU_AUTOTUNE_FLAGS=tile_replay' \
+    scripts/run-rp-bench-ab.sh
+
+1. Reference: what the five-pass chain wants when the mode is forced
+----------------------------------------------------------------------------------------------------
+results/raw/rp-bench/chain-preference/s0-gmem-vs-sysmem
+   RP_SHAPE=0 TU_AUTOTUNE_ALGO=prefer_gmem              5/5 clean 680MHz  gpu    775885  spread     729  cpu    932760
+   RP_SHAPE=0 TU_AUTOTUNE_ALGO=prefer_sysmem            5/5 clean 680MHz  gpu    653541  spread    1302  cpu    780573
+   delta *   -122344 ns ( -15.8%)   noise floor 1302   94x the floor
+   cpu       -152187 ns ( -16.3%)
+
+results/raw/rp-bench/chain-preference/s1-gmem-vs-sysmem
+   RP_SHAPE=1 TU_AUTOTUNE_ALGO=prefer_gmem              5/5 clean 680MHz  gpu    773645  spread    1614  cpu    931094
+   RP_SHAPE=1 TU_AUTOTUNE_ALGO=prefer_sysmem            5/5 clean 680MHz  gpu    649583  spread    4948  cpu    800000
+   delta *   -124062 ns ( -16.0%)   noise floor 4948   25x the floor
+   cpu       -131094 ns ( -14.1%)
+Neither the shipped estimator's 862 us nor the forced GMEM 776 us is what this chain
+can do: 653 us in SYSMEM.  The estimator's GMEM bias is worth 15.8% of the chain.
+2. Build control: candidate build with the flag off against the baseline build
+----------------------------------------------------------------------------------------------------
+results/raw/rp-bench/mode-replay/s0-control-baseartifact-vs-candflagoff
+   RP_SHAPE=0 [baseline]                                5/5 clean 680MHz  gpu    866249  spread    6458  cpu   1307604
+   RP_SHAPE=0 [candidate]                               5/5 clean 680MHz  gpu    863385  spread    5209  cpu   1191406
+   delta       -2864 ns (  -0.3%)   noise floor 6458   0x the floor
+   cpu       -116198 ns (  -8.9%)
+
+results/raw/rp-bench/mode-replay/s2-control-baseartifact-vs-candflagoff
+   RP_SHAPE=2 [baseline]                                4/5 clean 680MHz  gpu    226119  spread     260  cpu    352891
+   RP_SHAPE=2 [candidate]                               5/5 clean 680MHz  gpu    225885  spread     833  cpu    319532
+   delta        -234 ns (  -0.1%)   noise floor 833   0x the floor
+   cpu        -33359 ns (  -9.5%)
+No unmeasured effect from the code itself: both deltas are below their own
+run-to-run spread.
+3. The coefficient decides which decisions the term reaches
+----------------------------------------------------------------------------------------------------
+--- k = 1 048 576 (below the chain's flip point)
+results/raw/rp-bench/mode-replay/s0-default-vs-replay
+   RP_SHAPE=0                                           6/6 clean 680MHz  gpu    862109  spread    8229  cpu   1017734
+   RP_SHAPE=0 TU_AUTOTUNE_FLAGS=tile_replay             5/6 clean 680MHz  gpu    860520  spread    2396  cpu   1026094
+   delta       -1589 ns (  -0.2%)   noise floor 8229   0x the floor
+   cpu         +8360 ns (  +0.8%)
+
+results/raw/rp-bench/mode-replay/s2-default-vs-replay
+   RP_SHAPE=2                                           6/6 clean 680MHz  gpu    225312  spread    1510  cpu    324713
+   RP_SHAPE=2 TU_AUTOTUNE_FLAGS=tile_replay             6/6 clean 680MHz  gpu    158333  spread     990  cpu    254271
+   delta *    -66979 ns ( -29.7%)   noise floor 1510   44x the floor
+   cpu        -70442 ns ( -21.7%)
+
+results/raw/rp-bench/mode-replay/s3-default-vs-replay
+   RP_SHAPE=3                                           6/6 clean 680MHz  gpu    389374  spread     417  cpu    485911
+   RP_SHAPE=3 TU_AUTOTUNE_FLAGS=tile_replay             6/6 clean 680MHz  gpu    389478  spread     365  cpu    483177
+   delta        +104 ns (  +0.0%)   noise floor 417   0x the floor
+   cpu         -2734 ns (  -0.6%)
+--- k = 2 097 152
+results/raw/rp-bench/mode-replay-k2m/s0-default-vs-replay
+   RP_SHAPE=0                                           5/5 clean 680MHz  gpu    868593  spread   10052  cpu   1482500
+   RP_SHAPE=0 TU_AUTOTUNE_FLAGS=tile_replay             5/5 clean 680MHz  gpu    654062  spread    5677  cpu    800990
+   delta *   -214531 ns ( -24.7%)   noise floor 10052   21x the floor
+   cpu       -681510 ns ( -46.0%)
+
+results/raw/rp-bench/mode-replay-k2m/s1-default-vs-replay
+   RP_SHAPE=1                                           5/5 clean 680MHz  gpu    860572  spread    8698  cpu   1013646
+   RP_SHAPE=1 TU_AUTOTUNE_FLAGS=tile_replay             4/5 clean 680MHz  gpu    649999  spread    1354  cpu    767266
+   delta *   -210572 ns ( -24.5%)   noise floor 8698   24x the floor
+   cpu       -246380 ns ( -24.3%)
+The chain moves from -0.2% to -24.7% between the two coefficients and lands on the
+forced-SYSMEM time (653 541 ns in section 1, 654 062 ns here): the term recovers all of
+the estimator's GMEM loss on the chain, CPU side included.  The per-pass reason, from the
+diagnostic build of each coefficient:
+====================================================================================================
+results/raw/rp-bench/tile-counts
+
+shape 0 (single view)
+pass                                            draws  tiles  gap sysmem-       charge    model    k_flip  now
+1 depth-only shadow (CLEAR+STORE, no colour)        8      2     9.79e+06     8.39e+06     GMEM  1.22e+06  GMEM
+2 shadow with empty fragment stage (LOAD+STORE      8      2    -1.27e+07     8.39e+06   SYSMEM         -  SYSMEM
+3 G-buffer (4 colour + depth)                       8     12     2.82e+07     9.23e+07     GMEM  3.21e+05  SYSMEM
+
+shape 1 (multiview)
+pass                                            draws  tiles  gap sysmem-       charge    model    k_flip  now
+1 depth-only shadow (CLEAR+STORE, no colour)        8      2     9.79e+06     8.39e+06     GMEM  1.22e+06  GMEM
+2 shadow with empty fragment stage (LOAD+STORE      8      2    -1.27e+07     8.39e+06   SYSMEM         -  SYSMEM
+3 G-buffer (4 colour + depth)                       8     12     2.82e+07     9.23e+07     GMEM  3.21e+05  SYSMEM
+====================================================================================================
+results/raw/rp-bench/tile-counts-k2m
+
+shape 0 (single view)
+pass                                            draws  tiles  gap sysmem-       charge    model    k_flip  now
+1 depth-only shadow (CLEAR+STORE, no colour)        8      2     9.79e+06     1.68e+07     GMEM  1.22e+06  SYSMEM
+2 shadow with empty fragment stage (LOAD+STORE      8      2    -1.27e+07     1.68e+07   SYSMEM         -  SYSMEM
+3 G-buffer (4 colour + depth)                       8     12     2.82e+07     1.85e+08     GMEM  3.21e+05  SYSMEM
+
+shape 1 (multiview)
+pass                                            draws  tiles  gap sysmem-       charge    model    k_flip  now
+1 depth-only shadow (CLEAR+STORE, no colour)        8      2     9.79e+06     1.68e+07     GMEM  1.22e+06  SYSMEM
+2 shadow with empty fragment stage (LOAD+STORE      8      2    -1.27e+07     1.68e+07   SYSMEM         -  SYSMEM
+3 G-buffer (4 colour + depth)                       8     12     2.82e+07     1.85e+08     GMEM  3.21e+05  SYSMEM
+
+====================================================================================================
+Decisions that differ between these trees - that is where the measured
+whole-chain delta comes from.
+  shape 0  1 depth-only shadow (CLEAR+STORE, no colour) GMEM -> SYSMEM   (tile-counts -> tile-counts-k2m)
+  shape 1  1 depth-only shadow (CLEAR+STORE, no colour) GMEM -> SYSMEM   (tile-counts -> tile-counts-k2m)
+One decision changes between the two builds - the depth-only shadow pass, 8 draws
+in 2 tiles - and that single decision is worth 214 us of the cycle.  The G-buffer pass
+(8 draws, 12 tiles) flips already at k = 3.2e5 and is neutral, which is why k = 1 048 576
+moved nothing.
+4. The crossover grid, k = 2 097 152
+----------------------------------------------------------------------------------------------------
+shape 2: default vs default+tile_replay, same .so (clock-clean medians); forced = the map of scripts/rp-mode-map.sh
+area        tiles                            draws=4                           draws=8                          draws=16                          draws=32
+   320x256     1  18437->18541 +0.6%*  vs best +34% 19374->19374 +0.0%   vs best +37% 24452->24218 -1.0%   vs best +49% 34999->35312 +0.9%*  vs best +45%
+   640x512     1  46900->46874 -0.1%   vs best +40% 57473->57499 +0.0%   vs best +66% 78645->78697 +0.1%*  vs best +94%120937->120937 +0.0%   vs best +117%
+  1280x720     3 133854->85624 -36.0%*  vs best +0%144583->95677 -33.8%*  vs best +0%165572->117031 -29.3%*  vs best +0%207708->159427 -23.2%*  vs best +0%
+  1600x900     5 204166->138749 -32.0%*  vs best +0%225207->158228 -29.7%*  vs best +0%285624->197447 -30.9%*  vs best +0%427656->276041 -35.5%*  vs best +0%
+ 1920x1080     6 275833->197031 -28.6%*  vs best +0%302604->222864 -26.4%*  vs best +0%356406->274504 -23.0%*  vs best +0%465312->377812 -18.8%*  vs best +0%
+ 2560x1440    10 478854->366614 -23.4%*  vs best -0%523958->420833 -19.7%*  vs best +0%615208->529062 -14.0%*  vs best -0%795833->748229 -6.0%*  vs best +0%
+
+shape 3: default vs default+tile_replay, same .so (clock-clean medians); forced = the map of scripts/rp-mode-map.sh
+area        tiles                            draws=4                           draws=8                          draws=16                          draws=32
+   320x256     1   20104->20104 +0.0%   vs best +1%  30729->30677 -0.2%*  vs best +1%  51822->51770 -0.1%*  vs best +0%  94088->94062 -0.0%   vs best +0%
+   640x512     1   57864->57838 -0.0%   vs best +0%100052->100052 +0.0%   vs best +0%184427->184427 +0.0%   vs best +0%353203->353176 -0.0%   vs best +0%
+  1280x720     2 134817->134791 -0.0%   vs best +0%249218->249322 +0.0%   vs best +0%478281->478177 -0.0%*  vs best +0%936145->936458 +0.0%   vs best +0%
+  1600x900     2 209374->209427 +0.0%   vs best +0%389479->389479 +0.0%   vs best +0%749270->749635 +0.0%   vs best -0%1477447->1470052 -0.5%   vs best -0%
+ 1920x1080     3 322343->322343 +0.0%   vs best +0%578593->578437 -0.0%   vs best +0%1091979->1091302 -0.1%   vs best +0%2117968->2118593 +0.0%   vs best -1%
+ 2560x1440     6 569270->569270 +0.0%   vs best +0%1038645->1028906 -0.9%   vs best +0%1962708->1962708 +0.0%   vs best +0%3802864->3803385 +0.0%   vs best +0%
+
+'*' means the delta exceeds the widest same-arm spread in that cell.  'vs best'
+is the candidate arm against the better of the two forced modes of the map, so
+0% means the estimator now gets the cell as right as forcing the mode does.
+Shape 2 is the depth-tested forward pass, where the map says SYSMEM is faster: the
+term moves every cell with more than one tile onto the better forced mode ('vs best' 0%),
+-6% to -36%.  Shape 3 is the blended pass with a loaded colour attachment, where GMEM is
+faster: no cell moves, so the term does not buy shape 2 with shape 3.  The eight 1-tile
+shape-2 cells stay wrong (+34% to +117%): (tiles - 1) is 0 there, and the per-pass term
+that would reach them fits the map with a 9% margin at best
+(scripts/rp-mode-map-fit.py), which is not a coefficient worth shipping.
+5. Where the coefficient could sit
+----------------------------------------------------------------------------------------------------
+Three independent workloads put bounds on k, all of them measured:
+
+  lower  1.22e6  the depth-only shadow pass of the chain (gap 9.79e6 over (2-1) x 8 draws);
+                 below it the chain keeps its 24.7% loss, measured at k = 1 048 576
+  lower  1.15e6  shape-2 cell s2-1280x720-d4-ts, from the fit over 47 constrained cells
+  upper  3.69e6  shape-3 cell s3-2560x1440-d4-ts, where GMEM is 25% faster and the charge
+                 must not outweigh the loaded-attachment traffic the model already knows
+
+so 1.22e6 < k < 3.69e6, 3.0x wide, and 2 097 152 sits 1.72x above the lower and 1.76x
+below the upper.  The window is the caveat as much as the justification: it is measured on
+one a740, with one probe, on two single-pass shapes plus one five-pass chain.  What is
+supported by the command stream rather than by fitting is the shape of the term - one
+fixed charge per draw per extra tile, because GMEM re-emits draws once per tile.
+

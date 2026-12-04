@@ -1,0 +1,46 @@
+Deterministic benchmark for 0048 MSAA slow GMEM store setup hoist
+=================================================================
+
+date: 2026-11-30
+method: 8 alternating rounds, 20 warmup + 200 timed iterations per run
+metrics: CLOCK_MONOTONIC_RAW submit+wait ns and VK_QUERY_TYPE_TIMESTAMP ns;
+         median/p5/p95 per run and median-of-rounds aggregate
+bench_source: tests/a740-msaa-store-bench.c
+bench_sha256: 00488cb7381451fd3b93003ef5616ea3f764d7885072e187c7e09ad5c23befcb
+base_icd: out/gmem-alloc-base/freedreno_icd.hostout.json
+base_sha256: e09b0015c710c835fb540156e390edb599a9f7eae4e0ad3d8a3891b210630164
+cand_icd: out/msaa-store-setup/freedreno_icd.hostout.json
+cand_sha256: 7b6402ef7932e88d004dd7e6bd9ec4f2a8b022397c9f892407875fe795ce10da
+raw_logs: results/raw/msaa-store-bench/
+
+workload: one command buffer clears a 13x11 unaligned render area with distinct
+colors on four layers of a 4x MSAA R8 array image and stores all layers.
+TU_DEBUG=gmem,unaligned_store forces the 3D/GMEM slow store path.  No resolve
+or readback is inside the timed region.  This is a synthetic command-stream
+benchmark, not an FPS measurement.
+
+Aggregate over 8 rounds
+-----------------------
+gpu median-of-rounds candidate= 12213 base= 20572 delta=-40.63% faster_rounds=5/8
+gpu p5-of-rounds      candidate= 12031 base= 20468 delta=-41.22% faster_rounds=8/8
+gpu p95-of-rounds     candidate= 14166 base= 20781 delta=-31.83% faster_rounds=5/8
+cpu median-of-rounds  candidate= 71354 base= 75494 delta= -5.48% faster_rounds=4/8
+cpu p5-of-rounds      candidate= 64688 base= 71952 delta=-10.10% faster_rounds=7/8
+cpu p95-of-rounds     candidate=117214 base=135495 delta=-13.49% faster_rounds=4/8
+
+Per-round GPU medians (ns)
+--------------------------
+round  1: candidate=12083  base=20572
+round  2: candidate=35416  base=20572
+round  3: candidate=12239  base=20677
+round  4: candidate=12083  base=20624
+round  5: candidate=12083  base=20572
+round  6: candidate=35624  base=20624
+round  7: candidate=12187  base=20572
+round  8: candidate=26406  base=20572
+
+The candidate is bimodal: in the fast state it is ~12 us instead of ~20.5 us,
+while three rounds show a slow ~26-36 us state.  The p5 comparison is stable in
+all 8 rounds; the median winner is 5/8.  This looks like a short-workload
+clock/conditioning effect, not a correctness failure, but it prevents a claim
+of a stable end-to-end median win.  No FPS claim is made.

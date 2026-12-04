@@ -1,0 +1,234 @@
+date: 2026-11-30T05:00:44Z
+method: alternating candidate/baseline rounds, 20 warmup + 200 timed iterations per run
+metrics: CLOCK_MONOTONIC_RAW submit+wait ns and VK_QUERY_TYPE_TIMESTAMP ns; median/p5/p95 per run
+bench_source: tests/a740-candidates-bench.c
+bench_sha256: 232146038bcdf9bf5319b66f7fa0a170c8a6dfebb26e04e7d60567ec011ccc51
+candidate_icd: out/a740-opt-no0009/freedreno_icd.hostout.json
+candidate_sha256: 45e0fd94a85fb08f52360641141bd893101aafe567c0435bd989425b7b4ec20c
+candidate_mesa: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009)
+baseline_icd: out/ship-no0009/freedreno_icd.hostout.json
+baseline_sha256: b7191742a85b298e83ba94c172d53919bc08db70afa5f6f74fc8569e4d7d726f
+raw_logs: results/raw/bench/
+
+workloads:
+  clear     - 3 RGBA8 + D32S8 attachments, 2 layers, 4 cmdClearAttachments rects
+  i2b       - 512x512 RGBA8 image -> buffer, bufferOffset=4, aligned pitch (0022)
+  secondary - primary draw, graphics secondary, primary draw without rebind (0023)
+  cmdbuf    - 32 small primary command buffers re-recorded each iteration (0015)
+  slow/clear uses TU_DEBUG=gmem,unaligned_store; fdm/clear uses TU_DEBUG=gmem,fdm
+
+== default-clear
+== round 1
+  gpu median candidate=  60677 baseline=  61093 delta= -0.68%
+  gpu p5      candidate=  60572 baseline=  60624
+  gpu p95     candidate=  61093 baseline=  61093
+  cpu median candidate= 115885 baseline= 117968 delta= -1.77%
+  cpu p5      candidate= 112344 baseline= 114688
+  cpu p95     candidate= 139167 baseline= 144635
+== round 2
+  gpu median candidate=  61093 baseline= 118281 delta=-48.35%
+  gpu p5      candidate=  60624 baseline=  61041
+  gpu p95     candidate= 118645 baseline= 118645
+  cpu median candidate= 159166 baseline= 183646 delta=-13.33%
+  cpu p5      candidate= 124948 baseline= 139011
+  cpu p95     candidate= 276823 baseline= 259635
+== round 3
+  gpu median candidate= 187395 baseline=  61093 delta=+206.74%
+  gpu p5      candidate=  60677 baseline=  60624
+  gpu p95     candidate= 187499 baseline= 187447
+  cpu median candidate= 274271 baseline= 133698 delta=+105.14%
+  cpu p5      candidate= 124270 baseline= 123541
+  cpu p95     candidate= 341562 baseline= 318229
+== round 4
+  gpu median candidate=  60833 baseline=  61041 delta= -0.34%
+  gpu p5      candidate=  60572 baseline=  60572
+  gpu p95     candidate=  61093 baseline= 139843
+  cpu median candidate= 120365 baseline= 124375 delta= -3.22%
+  cpu p5      candidate= 115729 baseline= 120937
+  cpu p95     candidate= 152813 baseline= 221667
+== aggregate over 4 round(s)
+  gpu median-of-rounds candidate=  60963 baseline=  61093 delta= -0.21% faster_rounds=3/4
+  gpu p5-of-rounds candidate=  60598 baseline=  60624 delta= -0.04% faster_rounds=2/4
+  gpu p95-of-rounds candidate=  89869 baseline= 129244 delta=-30.47% faster_rounds=1/4
+  cpu median-of-rounds candidate= 139765 baseline= 129036 delta= +8.31% faster_rounds=3/4
+  cpu p5-of-rounds candidate= 119999 baseline= 122239 delta= -1.83% faster_rounds=3/4
+  cpu p95-of-rounds candidate= 214818 baseline= 240651 delta=-10.73% faster_rounds=2/4
+
+== slow-clear
+== round 1
+  gpu median candidate= 182552 baseline= 215468 delta=-15.28%
+  gpu p5      candidate= 180572 baseline= 213958
+  gpu p95     candidate= 182968 baseline= 215989
+  cpu median candidate= 242812 baseline= 276302 delta=-12.12%
+  cpu p5      candidate= 236927 baseline= 270365
+  cpu p95     candidate= 288229 baseline= 728542
+== round 2
+  gpu median candidate= 182447 baseline= 215781 delta=-15.45%
+  gpu p5      candidate= 180260 baseline= 214166
+  gpu p95     candidate= 190156 baseline= 216197
+  cpu median candidate= 245156 baseline= 277396 delta=-11.62%
+  cpu p5      candidate= 236563 baseline= 271979
+  cpu p95     candidate= 471615 baseline= 432812
+== aggregate over 2 round(s)
+  gpu median-of-rounds candidate= 182499 baseline= 215624 delta=-15.36% faster_rounds=2/2
+  gpu p5-of-rounds candidate= 180416 baseline= 214062 delta=-15.72% faster_rounds=2/2
+  gpu p95-of-rounds candidate= 186562 baseline= 216093 delta=-13.67% faster_rounds=2/2
+  cpu median-of-rounds candidate= 243984 baseline= 276849 delta=-11.87% faster_rounds=2/2
+  cpu p5-of-rounds candidate= 236745 baseline= 271172 delta=-12.70% faster_rounds=2/2
+  cpu p95-of-rounds candidate= 379922 baseline= 580677 delta=-34.57% faster_rounds=1/2
+
+== fdm-clear
+== round 1
+  gpu median candidate= 170468 baseline= 174114 delta= -2.09%
+  gpu p5      candidate= 168854 baseline= 171927
+  gpu p95     candidate= 171718 baseline= 187395
+  cpu median candidate= 251823 baseline= 233906 delta= +7.66%
+  cpu p5      candidate= 229167 baseline= 225365
+  cpu p95     candidate= 376458 baseline= 307239
+== round 2
+  gpu median candidate= 171197 baseline= 174374 delta= -1.82%
+  gpu p5      candidate= 169270 baseline= 172031
+  gpu p95     candidate= 241770 baseline= 174895
+  cpu median candidate= 260573 baseline= 230781 delta=+12.91%
+  cpu p5      candidate= 231459 baseline= 227136
+  cpu p95     candidate= 415104 baseline= 254271
+== round 3
+  gpu median candidate= 171979 baseline= 173437 delta= -0.84%
+  gpu p5      candidate= 169635 baseline= 171666
+  gpu p95     candidate= 513281 baseline= 174635
+  cpu median candidate= 232760 baseline= 244531 delta= -4.81%
+  cpu p5      candidate= 225052 baseline= 230052
+  cpu p95     candidate= 868125 baseline= 346615
+== round 4
+  gpu median candidate= 171614 baseline= 174322 delta= -1.55%
+  gpu p5      candidate= 169583 baseline= 171770
+  gpu p95     candidate= 179843 baseline= 332187
+  cpu median candidate= 232917 baseline= 240260 delta= -3.06%
+  cpu p5      candidate= 227760 baseline= 233490
+  cpu p95     candidate= 522084 baseline= 426250
+== aggregate over 4 round(s)
+  gpu median-of-rounds candidate= 171405 baseline= 174218 delta= -1.61% faster_rounds=4/4
+  gpu p5-of-rounds candidate= 169426 baseline= 171848 delta= -1.41% faster_rounds=4/4
+  gpu p95-of-rounds candidate= 210806 baseline= 181145 delta=+16.37% faster_rounds=2/4
+  cpu median-of-rounds candidate= 242370 baseline= 237083 delta= +2.23% faster_rounds=2/4
+  cpu p5-of-rounds candidate= 228463 baseline= 228594 delta= -0.06% faster_rounds=2/4
+  cpu p95-of-rounds candidate= 468594 baseline= 326927 delta=+43.33% faster_rounds=0/4
+
+== default-i2b
+== round 1
+  gpu median candidate=  51197 baseline= 258489 delta=-80.19%
+  gpu p5      candidate=  50520 baseline= 258281
+  gpu p95     candidate=  52187 baseline= 258906
+  cpu median candidate= 115208 baseline= 319948 delta=-63.99%
+  cpu p5      candidate= 109896 baseline= 314062
+  cpu p95     candidate= 142396 baseline= 610052
+== round 2
+  gpu median candidate=  51093 baseline= 258385 delta=-80.23%
+  gpu p5      candidate=  50416 baseline= 258124
+  gpu p95     candidate=  52447 baseline= 259010
+  cpu median candidate= 111666 baseline= 327708 delta=-65.93%
+  cpu p5      candidate= 106927 baseline= 314479
+  cpu p95     candidate= 258802 baseline= 691250
+== round 3
+  gpu median candidate=  51562 baseline= 258385 delta=-80.04%
+  gpu p5      candidate=  50833 baseline= 258177
+  gpu p95     candidate= 154531 baseline= 317916
+  cpu median candidate= 142136 baseline= 334531 delta=-57.51%
+  cpu p5      candidate= 133490 baseline= 318490
+  cpu p95     candidate= 282344 baseline= 495052
+== round 4
+  gpu median candidate=  51197 baseline= 258437 delta=-80.19%
+  gpu p5      candidate=  50416 baseline= 258229
+  gpu p95     candidate=  63124 baseline= 258749
+  cpu median candidate= 118750 baseline= 323750 delta=-63.32%
+  cpu p5      candidate= 103906 baseline= 312865
+  cpu p95     candidate= 171511 baseline= 418542
+== aggregate over 4 round(s)
+  gpu median-of-rounds candidate=  51197 baseline= 258411 delta=-80.19% faster_rounds=4/4
+  gpu p5-of-rounds candidate=  50468 baseline= 258203 delta=-80.45% faster_rounds=4/4
+  gpu p95-of-rounds candidate=  57785 baseline= 258958 delta=-77.69% faster_rounds=4/4
+  cpu median-of-rounds candidate= 116979 baseline= 325729 delta=-64.09% faster_rounds=4/4
+  cpu p5-of-rounds candidate= 108411 baseline= 314270 delta=-65.50% faster_rounds=4/4
+  cpu p95-of-rounds candidate= 215156 baseline= 552552 delta=-61.06% faster_rounds=4/4
+
+== default-secondary
+== round 1
+  gpu median candidate=  14479 baseline=  14479 delta= +0.00%
+  gpu p5      candidate=  14322 baseline=  14322
+  gpu p95     candidate=  43541 baseline=  14791
+  cpu median candidate=  75781 baseline=  68802 delta=+10.14%
+  cpu p5      candidate=  71250 baseline=  66718
+  cpu p95     candidate= 133073 baseline=  90469
+== round 2
+  gpu median candidate=  43333 baseline=  43593 delta= -0.60%
+  gpu p5      candidate=  14739 baseline=  42343
+  gpu p95     candidate=  43749 baseline=  44062
+  cpu median candidate= 141042 baseline= 126510 delta=+11.49%
+  cpu p5      candidate= 119480 baseline= 120417
+  cpu p95     candidate= 203854 baseline= 163854
+== round 3
+  gpu median candidate=  14739 baseline=  43177 delta=-65.86%
+  gpu p5      candidate=  14427 baseline=  14427
+  gpu p95     candidate=  21874 baseline=  43749
+  cpu median candidate=  92968 baseline= 126667 delta=-26.60%
+  cpu p5      candidate=  79479 baseline=  72187
+  cpu p95     candidate= 233855 baseline= 145209
+== round 4
+  gpu median candidate=  14583 baseline=  42499 delta=-65.69%
+  gpu p5      candidate=  14374 baseline=  14531
+  gpu p95     candidate=  14999 baseline=  43749
+  cpu median candidate=  73697 baseline= 127292 delta=-42.10%
+  cpu p5      candidate=  68906 baseline=  82084
+  cpu p95     candidate= 171406 baseline= 185782
+== aggregate over 4 round(s)
+  gpu median-of-rounds candidate=  14661 baseline=  42838 delta=-65.78% faster_rounds=3/4
+  gpu p5-of-rounds candidate=  14400 baseline=  14479 delta= -0.55% faster_rounds=2/4
+  gpu p95-of-rounds candidate=  32707 baseline=  43749 delta=-25.24% faster_rounds=3/4
+  cpu median-of-rounds candidate=  84374 baseline= 126588 delta=-33.35% faster_rounds=2/4
+  cpu p5-of-rounds candidate=  75364 baseline=  77135 delta= -2.30% faster_rounds=2/4
+  cpu p95-of-rounds candidate= 187630 baseline= 154531 delta=+21.42% faster_rounds=1/4
+
+== default-cmdbuf
+== round 1
+  gpu median candidate= 712708 baseline= 712291 delta= +0.06%
+  gpu p5      candidate= 710312 baseline= 709270
+  gpu p95     candidate= 715260 baseline= 715104
+  cpu median candidate=1409218 baseline=1191198 delta=+18.30%
+  cpu p5      candidate= 907552 baseline= 873646
+  cpu p95     candidate=2106354 baseline=1930625
+== round 2
+  gpu median candidate= 712499 baseline= 712187 delta= +0.04%
+  gpu p5      candidate= 709791 baseline= 709843
+  gpu p95     candidate= 715208 baseline= 714895
+  cpu median candidate=1240000 baseline=1104791 delta=+12.24%
+  cpu p5      candidate= 903386 baseline= 886355
+  cpu p95     candidate=2107292 baseline=2256615
+== round 3
+  gpu median candidate= 712552 baseline= 711979 delta= +0.08%
+  gpu p5      candidate= 709635 baseline= 709374
+  gpu p95     candidate= 715156 baseline= 714583
+  cpu median candidate=1371875 baseline= 912344 delta=+50.37%
+  cpu p5      candidate= 884635 baseline= 874115
+  cpu p95     candidate=2122812 baseline=1729896
+== round 4
+  gpu median candidate= 712447 baseline= 712343 delta= +0.01%
+  gpu p5      candidate= 709583 baseline= 709427
+  gpu p95     candidate= 715104 baseline= 714999
+  cpu median candidate=1148646 baseline=1217760 delta= -5.68%
+  cpu p5      candidate= 898282 baseline= 869740
+  cpu p95     candidate=2168177 baseline=2010782
+== aggregate over 4 round(s)
+  gpu median-of-rounds candidate= 712525 baseline= 712239 delta= +0.04% faster_rounds=0/4
+  gpu p5-of-rounds candidate= 709713 baseline= 709400 delta= +0.04% faster_rounds=1/4
+  gpu p95-of-rounds candidate= 715182 baseline= 714947 delta= +0.03% faster_rounds=0/4
+  cpu median-of-rounds candidate=1305937 baseline=1147994 delta=+13.76% faster_rounds=1/4
+  cpu p5-of-rounds candidate= 900834 baseline= 873880 delta= +3.08% faster_rounds=0/4
+  cpu p95-of-rounds candidate=2115052 baseline=1970703 delta= +7.32% faster_rounds=1/4
+
+interpretation:
+  i2b: stable 4/4 GPU and CPU win; this is the measured 0022 batching gain.
+  slow-clear: stable 2/2 GPU and CPU win; consistent with 0019-0021/0024 packet hoists.
+  fdm-clear: small stable GPU p5 win (4/4), CPU inconclusive.
+  default-clear: GPU p5 essentially unchanged; medians contaminated by a few slow runs.
+  secondary: p5 unchanged; high medians are intermittent GPU-clock/state outliers, not a stable 0023 win.
+  cmdbuf: no stable GPU or CPU difference; 0015 remains a packet-bookkeeping cleanup without a measured win here.

@@ -1,0 +1,231 @@
+================================================================================
+0054 FAST_LOCK: what a lock in the profiled autotuner is worth, and what it can
+cost.  2026-12-02, A740, a740-rp-bench, 1600x900.
+================================================================================
+
+Goal: with TU_AUTOTUNE_ALGO=profiled the driver keeps running 1 renderpass in 100
+on the mode it has already measured to be slower, forever.  Measure the size of
+that tax, make the lock reachable at renderpass times of ~150 us, and find out
+what the lock is worth.
+
+--------------------------------------------------------------------------------
+1. The tax is invisible in medians, so it needs a different instrument
+--------------------------------------------------------------------------------
+The run is bimodal: the resolved mode sits at the median, the other mode sits in a
+tight cluster above it (shape 2: 158.5 us and 225-235 us, x1.45, matching the
+forced-mode numbers in results/rp-mode-map.log).  1% of cycles in the second
+cluster moves the mean by 1% x 45% = 0.5% and the median by nothing.
+
+scripts/rp-profiled-lock-report.py classifies every cycle against the two clusters
+(center = median of the cycles above 1.15 x run median, losing = within 8% of that
+center, everything else noise) and reports, per run and per arm:
+
+  losing fraction    cycles in the other mode
+  mode gap           mean_losing - median_winning
+  exploration tax    losing_fraction * mode gap
+  block table        losing cycles per fixed block: a step to zero is a lock
+
+Ceiling of any lock = the same workload with exploration switched off, measured
+with a forced-mode algo (TU_AUTOTUNE_ALGO=prefer_sysmem / prefer_gmem), 2 rounds:
+
+  shape 0 (1600x900, 8 draws)  forced sysmem  median 654 504  mean 655 870
+  shape 2 (1600x900, 1 draw)   forced sysmem  median 158 020  mean 158 382
+  shape 3 (1600x900, 1 draw)   forced gmem    median 389 296  mean 391 145
+
+  profiled baseline, same window (last 60 000 cycles of each run, 3 rounds):
+  shape 0  median 658 072  mean 663 007  losing 1.16%  tax 2 334 ns
+  shape 2  median 158 593  mean 159 929  losing 1.09%  tax   782 ns
+  shape 3  median 389 635  mean 392 818  losing 1.05%  tax 1 647 ns
+
+  -> maximum a perfect lock can win:  0.54% median / 1.08% mean (shape 0),
+                                      0.36%        / 0.97%       (shape 2),
+                                      0.03%        / 0.81%       (shape 3)
+  The forced-mode runs also show the floor of the tax itself: a run with no
+  exploration still reports losing 0.06-0.36% and a tax of 96-341 ns, because
+  devfreq and scheduler events land in the same band.  Any claim below ~350 ns of
+  tax is not a claim.
+
+--------------------------------------------------------------------------------
+2. The lock as shipped upstream is unreachable at these renderpass times
+--------------------------------------------------------------------------------
+Lock conditions (tu_autotune.cc:1198-1302): probability resolved at 99/1, both modes
+sampled at least MIN_LOCK_DURATION_COUNT (15) times, max(avg) >= MIN_LOCK_THRESHOLD
+(1 ms), percent difference >= 30, and the recorded winner unchanged for
+LOCK_TIME_WINDOW_NS = 30 s of wall clock.
+
+Shape 2 is 157 us per cycle, so the 1 ms threshold would need ~7 consecutive renderpasses
+of the losing mode.  At a 1/100 exploration rate that cannot happen: over 139 185 sysmem
+samples the tuner recorded 1 442 gmem samples in 258 bursts and the largest burst
+was 5.  That is what MIN_LOCK_DIFF (50 us, absolute, FAST_LOCK) was for, and it
+works: with TU_AUTOTUNE_FLAGS=fast_lock the duration gate stops
+blocking and the lock fired at pick 140 629 (~47 s) of a 150 000-cycle run, after
+which losing cycles fell from 1.0% to 0.13%.
+
+--------------------------------------------------------------------------------
+3. Why the lock took 47 s and often never: the recorded winner is not stable
+--------------------------------------------------------------------------------
+Diag build (TU_AUTOTUNE_DEBUG_LOG_PROFILED compiled in, logging window length,
+flip count, both sample counts and every gate at each update), 200 000 cycles of
+shape 2, GPU polled at 2 ms in parallel:
+
+  updates with a lock check        199 990 over 69.15 s
+  winner recorded as changed        22 times
+  longest stretch without a change  14 s
+  longest window actually reached   14.3 s   -> the 30 s window never elapsed
+  probability occupancy             99.83% at prob=99, dips to 30 in bursts
+
+  t_ms    win  flips  pct_diff  diff_us  avg_gmem/samples  avg_sysmem/samples  freq
+  10458      0     1        1        3        223/354           157/30856       680
+  10466      0     2        6       27        376/356           390/30865       680
+  10468      0     3        6       30        448/358           399/30866       680
+  10471      0     4        3       14        472/359           478/30868       680
+  11840      0     5        0        0        223/387           222/34716       680
+  11841      0     6        0        0        223/387           223/34717       680
+  ... eleven flips inside 15 ms at 680 MHz, every one with diff_us: 0
+  12581      0    15       17       39        221/407           217/36948       680
+
+The inversions are not the modes changing place.  The winning mode is sampled 99 of
+100 renderpasses, so its average is ~100x fresher than the losing one; any transient
+that inflates whichever mode was sampled last (clock ramp, preempted submit, another
+process) inverts a bare `avg_sysmem < avg_gmem` for a few updates.  Every inversion
+restarts the window, so the 30 s window measures the steadiness of the GPU rather
+than the steadiness of the decision.
+
+--------------------------------------------------------------------------------
+4. Adding flip hysteresis makes the lock reachable - and reveals the real hazard
+--------------------------------------------------------------------------------
+FAST_LOCK was changed to keep the recorded winner unless the other mode is better by
+LOCK_PERCENT_DIFF (30%), the same margin the lock itself demands.  ABBA, 3 rounds,
+clock-clean by the rule in use at the time (dominant state == top state):
+
+  shape 2 (200 000 cycles/round, last 60 000 compared)
+    baseline losing 1.04 / 1.09 / 1.09 %, tax 698 / 847 / 705 ns
+    candidate losing 0.55 / 0.61 / 0.63 %, tax  41 / 245 / 255 ns
+    block table shows the losing cycles stepping to zero at 160 000-180 000 cycles
+    median 158 567 -> 158 541 (-52, floor 104)        nothing
+    mean   159 929 -> 159 169 (-760, floor 1 536)     nothing above the floor
+    tax        782 ->     451 (-331, floor 316)       at the edge of the floor
+
+  shape 3 (150 000 cycles/round)
+    median 389 635 -> 389 583 (-52, floor 104)        nothing
+    mean   392 818 -> 391 487 (-1 330, floor 801)
+    tax      1 647 ->     276 (-1 370, floor 379)     above the floor, but the mode
+                                                      gap itself moved -50 us, so
+                                                      the two arms did not lose the
+                                                      same mode
+
+  shape 0 (90 000 cycles/round)
+    baseline  tail medians 658 072 / 658 333 / 657 968
+    candidate tail medians 777 760 / 658 645 / 661 979   <-- round 1
+
+Round 1 of the candidate ran the whole measured window at the GMEM time of that
+shape (776 484 ns in results/rp-mode-map.log): the tuner locked the losing mode and
+never came back.  Clock was clean (dominant 680, 0.47% below top), so this is a
+permanent +18.2% regression caused by the patch, not a measurement artefact.
+
+How the trap closes, from the code (tu_autotune.cc:1207-1302):
+
+* The probability is walked by a bare `avg_gmem < avg_sysmem` at every update, -5 per
+  update in the middle band and -1 near the extremes.  The averages are the same two
+  that section 3 shows being distorted by transients, so a transient on the *fast*
+  mode's average pushes the probability toward the slow mode, and it keeps pushing
+  while the transient lasts.
+* The hysteresis stabilised exactly the quantity the lock window watches (the
+  recorded winner), so the window finally elapsed - which is what made the lock
+  reachable, and what made it dangerous.
+* On locking, `sysmem_prob` is set from those same averages to 0 or 100 and `locked`
+  is set; `update()` then returns at the top forever.  The choice is frozen with zero
+  remaining exploration, so nothing can ever contradict it.
+
+The measured shape of it, shape 0 round 1 in blocks of 9 000 cycles (the classifier's
+"losing" band is the fast mode here, because that run's median is the slow one):
+
+  cycles      0-9k  9-18k 18-27k 27-36k 36-45k 45-54k 54-63k 63-72k 72-81k 81-90k
+  fast mode   768     4     4     573     34    3107    8907    8915    8918    9000
+
+i.e. ~1% of cycles on the fast mode for the first 45 000 cycles, then a step to 100%
+slow mode for the remaining 45 000 cycles, with a tail residual of 17 cycles in
+60 000 (0.03%) - no exploration left, a permanent 18.2% regression.  The two other
+rounds of the same arm stayed at 658 645 and 661 979, so this is not the shape's cost,
+it is which mode the driver happened to be in when the window elapsed.
+
+The upstream gate `max_avg >= 1 ms` is what keeps this from being a live bug in every
+game, and it is a clock-dependent gate: the A740 here spans 220-680 MHz, a factor
+3.09, so a renderpass that takes 330 us at the top clock crosses 1 ms during the ramp
+at process start, which is precisely when the two averages are least comparable.
+
+--------------------------------------------------------------------------------
+5. Verdict
+--------------------------------------------------------------------------------
+Not shippable.  Ordered by weight:
+
+* The reward is bounded at 0.03-0.54% of median gpu_ns and 0.8-1.1% of mean gpu_ns
+  (section 1).  Nothing in this line of work can beat that, locked or not.
+* The cost, when the recorded winner is wrong, is the full mode gap - 18% measured -
+  and it is permanent, where an unlocked tuner pays 1% of it and self-corrects.
+* The recorded winner goes wrong because the two averages being compared are not
+  comparable: one has ~100x more recent samples than the other, so the comparison
+  measures which mode was sampled during a transient.  The hysteresis removed the
+  symptom (flip churn) without removing the cause, and a lock built on top of an
+  unreliable comparison turns a 1% tax into a permanent 18% loss.
+* The upstream lock has the same hazard; it is merely harder to reach there because
+  MIN_LOCK_THRESHOLD (1 ms) keeps the lock away from short renderpasses, and because
+  without hysteresis the 30 s window rarely elapses on this host.
+
+What would make it safe, and is the only reason to keep the flag:
+
+1. Compare like with like.  Before the recorded winner may change, force the other
+   mode for enough consecutive renderpasses that its average is as fresh as the
+   winner's, and decide from those fresh samples.  Exploration then costs what a
+   contested decision costs instead of a permanent 1% tax, and a wrong transient
+   cannot walk the probability to the wrong extreme.
+2. Never make the decision unrecoverable.  A lock should keep a small residual
+   sampling rate (1 in 1 000 rather than 0 in 100) so that a wrong lock is still
+   measurable by the driver itself, and it should be taken only from samples whose
+   spread says the clock regime was steady.
+
+--------------------------------------------------------------------------------
+6. Method notes worth keeping
+--------------------------------------------------------------------------------
+* `dominant_mhz == top_mhz` is not a sufficient clock filter: it is the mode of the
+  distribution, so a run that spent 15% of its time at 475 MHz passes it while its
+  gpu_ns is pulled up by a few percent.  scripts/gpu-clock-wrap.py now also emits
+  below_top_pct, min_mhz and p05_mhz and scripts/rp-profiled-lock-report.py gates on
+  them (--max-below, default 1.0).  The converse is equally true and was the case here:
+  the +18% run of section 4 was clock-clean (dominant 680, 0.47% below top) and the
+  difference was real.  A clean clock line licenses a comparison, it does not explain
+  one - which is why the distribution has to be read as well.
+* A lock must be read as a step in the block table, never as a difference of
+  averages over a whole run: at 200 000 cycles the lock lands two thirds of the way
+  through, so run-length averages dilute it to nothing.
+* The devfreq ramp at the start of a process is a real contaminant of the tax, not a
+  hypothesis: a 6 000-cycle (2 s) run of shape 2 measured tax 1 823 ns against the
+  700-850 ns of the long runs, with the clock line reading `below_top_pct=3.14
+  p05_mhz=475 ms=220:4,475:48,550:4,615:4,680:1848`.  The strict filter rejects such
+  runs, which is the correct answer - a run has to be long enough that its startup is a
+  rounding error.
+* MAX_CYCLES in tests/a740-rp-bench.c was raised from 4 096 to 262 144 for this work: a
+  window shorter than 30 s of wall clock cannot contain a lock at all, and a window that
+  barely contains it makes the lock a minority of the measurement.
+
+Reproduce:
+  BASE_ICD=$PWD/out/mode-replay-k2m/freedreno_icd.hostout.json \
+  CAND_ICD=$PWD/out/fast-lock-f2/freedreno_icd.hostout.json \
+  BASE_ENV='TU_AUTOTUNE_ALGO=profiled' \
+  CAND_ENV='TU_AUTOTUNE_ALGO=profiled TU_AUTOTUNE_FLAGS=fast_lock' \
+  ROUNDS=3 RP_SHAPE=2 RP_CYCLES=200000 OUTDIR=/tmp/opencode/rp-bench/fastlock-s2 \
+  scripts/run-rp-bench-ab.sh
+  scripts/rp-profiled-lock-report.py /tmp/opencode/rp-bench/fastlock-s2 --tail 60000
+
+  The zero-exploration ceiling of section 1, per shape, on the same driver:
+  python3 scripts/gpu-clock-wrap.py env VK_DRIVER_FILES=$PWD/out/mode-replay-k2m/... \
+    TU_AUTOTUNE_ALGO=prefer_sysmem RP_SHAPE=2 RP_CYCLES=150000 /var/home/armada/opencode/build/a740-rp-bench
+  (prefer_gmem for shape 3; both arms of the report directory are the same log there)
+
+Branch: fast-lock-0054 (worktree /tmp/opencode/mesa27-modefix), tip 7b2dd09c173
+"autotune: keep the recorded winner through transients, and record why that is not
+enough" on top of 0186c9c7534 (FAST_LOCK) and d2329b73679 (0053).  The measured
+candidate is out/fast-lock-f2, .so sha256
+6c513378de31e7fdc9f6e80d661052108028ac47daa3410eedda2648f7148fa2; the baseline arm is
+out/mode-replay-k2m with TU_AUTOTUNE_FLAGS unset.  Rebuilding 7b2dd09c173 reproduces
+that sha byte for byte (the change on top of it is a comment).

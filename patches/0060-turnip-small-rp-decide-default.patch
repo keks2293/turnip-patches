@@ -1,0 +1,75 @@
+mode: decide render passes of fewer than five draws by default
+
+TU_AUTOTUNE_FLAGS=small_rp_decide lets the bandwidth estimator answer a pass with
+fewer than five draws instead of returning SYSMEM before any algorithm runs (previous
+commit).  Measured, the refusal costs time and protects nothing, so make the decision
+the default and keep no_small_rp_decide as the way back.
+
+Scored offline over the twelve d=4 cells of the crossover map whose own run-to-run
+spread decides which mode is faster (scripts/rp-mode-rmw-rule.py,
+results/rp-mode-rmw-rule.log): the estimator as it ships answers SYSMEM in every
+depth-tested cell the map measures SYSMEM 31-56% faster and GMEM in every blended cell
+it measures GMEM 5-21% faster, i.e. right in twelve of twelve.  The refusal is not
+sparing those passes a wrong answer, it is only keeping them out of the decision - and
+the answer it gives, SYSMEM, is the one the estimator also gives wherever it cannot see
+a saving, so a pass that neither survives nor reads the destination is not moved by the
+flip at all.
+
+The shipping gate, two builds and no environment difference at all, gpu_ns per cycle,
+no FPS (results/rp-mode-small-rp.log sec. 5):
+
+  * blended pass with a loaded colour attachment, four draws per pass:
+    -17.3% at 1280x720 (162 968 -> 134 739 on an 8 906 ns floor), -16.2% at 640x512,
+    -11.3% at 2560x1440, -9.4% at 1920x1080
+  * a frame holding 16 renderpass identities, four below the cutoff: 5 713 541 ->
+    5 668 854, -44 687 ns (-0.8%) on a 12 396 ns floor
+  * the passes that stay in SYSMEM, which are the ones that can only pay the decision
+    path: +53, +208, +209, +261 ns, +0.2% to +0.9%
+  * controls the cutoff cannot reach (the same passes at eight draws, and the five-pass
+    chain): +0, +52 and +208 ns, every one inside its own spread
+
+Reproducing the flag on its own build (-42 604 ns on the same frame, -20.2% on the
+1280x720 cell) and the tune_small measurement that priced the question before any code
+was written (-40 208 ns, -22.0%) put all three routes within their floors of each other.
+
+What the flip costs is not zero and is not on the CPU: the counter the model reads is
+emitted per render pass, so deciding one adds a pair of CP_EVENT_WRITE7 (an RD dump of
+the repeated-clear workload goes 24 -> 26 per pass, +65 over a 32-pass command buffer;
+scripts/rp-cs-smallrp-census.sh).  Measured there, where all 32 tiny passes answer
+SYSMEM in both states, the flip is +0.5% to +0.8% gpu_ns (results/rp-mode-small-rp.log
+sec. 6, reproduced both as a two-build and as a one-build flag A/B).  That is the
+exchange rate: two counter events per pass the estimator would rather not be asked
+about, against the 9% to 22% a wrong mode costs on a pass it flips.
+
+Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -395,12 +395,26 @@ tu_autotune::get_supported_mod_flags(tu_device *device) const
+  * charge is what keeps a multi-tile pass there once the credit has said the draw
+  * traffic is cheap.  TU_AUTOTUNE_FLAGS=no_rmw_coalesce restores the previous
+  * default.
++ *
++ * SMALL_RP_DECIDE is on here too: refusing a render pass of fewer than five draws is a
++ * rule about the tuner's identity, and the bandwidth estimator keeps no identity, so
++ * the refusal only guarantees the default answer.  Measured, it holds back 5.5% to
++ * 22.0% of gpu_ns on a blended pass with a loaded colour attachment and four draws,
++ * and on the passes whose answer the estimator gives anyway it costs the counter pair the
++ * model reads: +0.2% to +1.5% gpu_ns on a single pass, +0.5% to +0.8% on a command buffer
++ * of 32 tiny passes that all stay in SYSMEM either way (results/rp-mode-small-rp.log).  It is inert where the model has nothing to gain: a
++ * pass that neither survives nor reads is charged its whole draw traffic and answers
++ * SYSMEM, which is the answer the refusal was giving, so the flip cannot move a
++ * G-buffer-style pass that the estimator would have refused anyway.
++ * TU_AUTOTUNE_FLAGS=no_small_rp_decide restores the refusal for the default algorithm;
++ * tune_small still opens small passes to the algorithms that learn.
+  */
+ uint32_t
+ tu_autotune::get_default_mod_flags()
+ {
+    return static_cast<uint32_t>(mod_flag::GMEM_TILE_REPLAY) |
+-          static_cast<uint32_t>(mod_flag::GMEM_RMW_COALESCE);
++          static_cast<uint32_t>(mod_flag::GMEM_RMW_COALESCE) |
++          static_cast<uint32_t>(mod_flag::SMALL_RP_DECIDE);
+ }
+ 
+ /* Parse a modifier list against the modifier table, starting from `defaults`.

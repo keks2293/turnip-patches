@@ -1,0 +1,165 @@
+================================================================================
+Lever closed: the per-tile CP_SET_DRAW_STATE reload is required, and it costs
+nothing measurable.  No patch.
+2026-12-04, A740, tests/a740-rp-bench shape 0 (1600x900, 8 draws per pass, 5
+passes per cycle), TU_AUTOTUNE_ALGO=prefer_gmem, both arms one and the same
+library.
+================================================================================
+
+The lever on the open list was: the tiled path re-loads draw state on every
+tile inside the GMEM render region, so loading it once per render pass instead
+of once per tile should save command-stream dwords and state-object fetches.
+It does save both, and it is not legal, and the saving is not measurable.  All
+three statements are below, each from one run on the same `.so`.
+
+  library  out/drawstate-0062/libvulkan_freedreno.so
+           sha256 8f6ce24b67d76c04...  (worktree mesa27-msaa-store)
+  steers   TU_DEBUG=price_draw_state        one reload more per tile
+           TU_DEBUG=hoist_draw_state        the reload once per pass, before the tile loop
+           TU_DEBUG=hoist_draw_state_first  the reload inside the first tile's render
+                                            region, skipped in every later tile
+  gate     RP_CHECK=1 in tests/a740-rp-bench.c - reads the attachments the last cycle
+           wrote back into a host buffer and hashes each (FNV-1a)
+
+--------------------------------------------------------------------------------
+1. What the steers do to the command stream
+--------------------------------------------------------------------------------
+
+`scripts/rp-drawstate-arm-census.sh`, decoded steady-state frame (one submit,
+IBs expanded, cffdump), raw dumps in `results/raw/rp-bench/cs-census/ds062d/`:
+
+  arm            dwords  SET_DRAW_STATE  share  groups  state KiB  tiles
+  hoist             7853            1183  15.1%     344       14.7     16
+  hoist_first       7853            1183  15.1%     344       14.7     16
+  off              10766            2366  22.0%     734       34.7     16
+  price            12438            3822  30.7%    1214       59.2     16
+
+  delta against the off arm
+    hoist        frame -2913 dwords   draw-state -1183 dwords   state fetched -20.0 KiB
+    hoist_first  frame -2913 dwords   draw-state -1183 dwords   state fetched -20.0 KiB
+    price        frame +1672 dwords   draw-state +1456 dwords   state fetched +24.5 KiB
+
+Draw-state dwords by render region (`RM6_BIN_RENDER_START` = inside the tiles):
+
+  off          RM6_BIN_RENDER_START=2016  RM6_DIRECT_RENDER=220  RM6_BIN_VISIBILITY=130
+  price        RM6_BIN_RENDER_START=3472  (= 2016 + 16 x 91)
+  hoist_first  RM6_BIN_RENDER_START= 833  (= 560 +  3 x 91)
+  hoist        RM6_BIN_RENDER_START= 560  (no reload left inside the tiles)
+
+The reload is the `CP_SET_DRAW_STATE` packet carrying `3 * (TU_DRAW_STATE_COUNT
+- 2)` = 91 payload dwords, the one the `dirty & TU_CMD_DIRTY_DRAW_STATE` branch of
+`tu_emit_draw_state()` emits.  This frame runs 16 tiles over three GMEM passes,
+so `off` holds 16 reloads, `hoist_first` one per pass (3), `hoist` none.  The
+steers are recognised by packet shape, so a frame whose reload does not look
+like that is left alone by all three arms rather than being edited blindly.
+
+--------------------------------------------------------------------------------
+2. The two hoists draw a different picture  (this is why there is no patch)
+--------------------------------------------------------------------------------
+
+`RP_CHECK=1`, 1600x900, three cycles, raw output in
+`results/raw/rp-bench/ds062d-checks/`; the six images are the four gbuf
+attachments, then `light`, then `tonemap`:
+
+  prefer_gmem   none               35a3d37fbdeffb83 69289b1c7aeb7903 be77608c76ae7683
+                                   bb398adb6b9fb383 0d302a846f81fd83 db72e70917320b83
+  prefer_gmem   price_draw_state   identical to none, all six
+  prefer_gmem   hoist_draw_state   0d302a846f81fd83 x5, tonemap unchanged
+  prefer_gmem   hoist_draw_state_first  9daf14a8a3338b83 3f4f5da3c8081a43 8f58e58dbd866703
+                                   f841248d67638383 0d302a846f81fd83 db72e70917320b83
+  prefer_sysmem all four arms      identical to the none row above
+
+With the reload hoisted, four attachments that the pass chain writes take the
+value of `light`'s clear colour: the draws in the later tiles do not see the
+state that was loaded before the tile loop, and the variant that keeps the
+reload in the first tile's own render region differs from the baseline too.
+So a loaded draw-state group does not survive `RM6_BIN_RENDER_END` ->
+`CP_THREAD_CONTROL` -> `RM6_BIN_RENDER_START`: the reload is required per tile,
+which is what upstream does.  The `prefer_sysmem` control matters here - all
+four arms are identical, because the sysmem path replays `draw_cs` once and the
+steers are inert there.  The gate is therefore not comparing an unchanged run
+with itself: it moves exactly where the tile loop is.
+
+--------------------------------------------------------------------------------
+3. What a reload per tile is worth
+--------------------------------------------------------------------------------
+
+Same library, ABBA, 3 rounds, 400 cycles, all six rounds at 680 MHz dominant of
+a 680 MHz top pstate (`below_top_pct` 0.83-10.71).  Raw logs
+`results/raw/rp-bench/ds062-price-per-tile-reload/`:
+
+  metric      baseline    spread   candidate   spread     delta   delta %
+  gpu_ns        711 614       677     711 302      2 656      -312     -0.0%
+  cpu_ns        860 781   111 979     854 114   63 386     -6 667     -0.8%
+  record_ns      52 969       573      55 313     13 645     +2 344     +4.4%
+  sync_ns       800 104   117 136     796 667   75 782     -3 437     -0.4%
+
+baseline = `TU_AUTOTUNE_ALGO=prefer_gmem`, candidate = the same plus
+`TU_DEBUG=price_draw_state`, i.e. the candidate is the frame with 16 reloads
+more (+1 456 draw-state dwords, +24.5 KiB of state fetch, +15.6% of the
+frame's dwords).  No metric is flagged `*`, so no delta here exceeds the
+spread of the same arm: adding one reload per tile is not measurable on a
+711 us frame.  Removing them therefore cannot gain more than that noise floor
+of about 0.4% of gpu time - a run with the agent closed would tighten the
+bound to ~0.1%, and could not turn a -0.0% into a win.
+
+--------------------------------------------------------------------------------
+Verdict
+--------------------------------------------------------------------------------
+
+The traffic is real (2 913 dwords and 20 KiB of state fetch per frame are
+really there), the removal is illegal (the pixel gate fails in GMEM for both
+hoist variants), and the price is below the noise floor even when the traffic
+is doubled.  Close the lever: per-tile `CP_SET_DRAW_STATE` stays as upstream
+emits it.  Reopen only for a mechanism that changes the third measurement, e.g.
+a reload that is cheaper because fewer groups are in it, not one that is moved.
+
+The three steers are experiment scaffolding and will not become a patch.  They
+live uncommitted on branch `drawstate-0062` of the `mesa27-msaa-store` worktree
+(`TU_DEBUG` bits 40-42, `tu_cs_split_entry()`,
+`tu_cs_entry_is_draw_state_reload()`, `cmd->draw_cs_state_entry`) so that the
+census and the gate can be reproduced from `out/drawstate-0062/`.
+
+--------------------------------------------------------------------------------
+4. The other half of the same traffic: what the 34.7 KiB actually is
+--------------------------------------------------------------------------------
+
+The lever above moves reloads.  This says whether the traffic inside them and
+between the draws is redundancy at all, from the same decoded frame
+(`scripts/rp-drawstate-census-report.py results/raw/rp-bench/cs-census/ds062d/off.txt`):
+141 draws, 734 `CP_SET_DRAW_STATE` loads, 16 tile markers, 740 group entries,
+8 887 state dwords = 34.7 KiB fetched per frame.
+
+  group                              entries      KiB      %
+  8 fs                                    19     5.93  17.1%
+  2 vs_binning                            19     5.27  15.2%
+  10 const                               139     4.85  14.0%
+  1 vs                                    19     3.04   8.8%
+  7 vpc                                   19     2.23   6.4%
+  19 dyn:viewport                          19     2.00   5.8%
+  21 dyn:rast                             19     2.00   5.8%
+  0 program_config                        25     1.86   5.3%
+
+Two readings, and they close the item:
+
+* Per draw, the traffic is one `const` load (group 10): 139 entries over 27
+  distinct state objects and **0 same-address repeats without an intervening
+  clobber**.  Different object every time means the content is different - push
+  constants per draw - so no dirty-tracking improvement can drop it.  This is
+  the case 0023 was about (a dirty reset that re-loaded state that had not
+  changed); this frame has none of it.
+* Everything else is per tile or per pass - 19 entries for groups that describe
+  the pipeline (fs, vs, vs_binning, vpc, the dynamic groups).  Those are the
+  contents of the reload section 1 and 2 proved has to stay where it is, so a
+  smaller reload would need a mechanism that keeps a group loaded across the bin
+  boundary, not a smaller packet.
+
+The only same-address clean repeats in the frame are 3 of the 22 `desc_sets_load`
+(group 12, one state object), and that group does not reach the top twelve by
+bytes.  Note the limit of that column: `desc_sets_load` points at a fixed scratch
+object whose contents the driver may rewrite without changing the address, so a
+clean repeat there is a question, not a proof of redundancy - and its price is
+below anything this frame could show.
+
+So both halves of the open list's item 1 are now priced: per-draw state traffic
+is real state changing per draw, per-tile state traffic is required and free.

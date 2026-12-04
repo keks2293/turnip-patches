@@ -1,0 +1,90 @@
+0022: batch unaligned image-to-buffer copies when the pitch is 64-byte aligned.
+
+Status: candidate patch. Source change is in the a740-opt worktree
+(/tmp/opencode/mesa27-a740-opt, branch a740-opt, base commit 5b66e268f2f,
+commit 9e0858afd0b). A clean candidate driver was built in podman
+(build/ccache under /tmp, -j2) and persisted in out/unaligned-i2b-0022/.
+Not part of the released 27.0.0-devel-p14 stack (0001-0014).
+
+Relations: standalone follow-up to 0019-0021 in tu_clear_blit.cc. No
+textual dependency on 0020 or 0021; it applies to the same copy path used
+by the D32S8 clear probe readback.
+
+Why. tu_copy_image_to_buffer() falls back to one CP_BLIT per row whenever
+the destination VA or the pitch is not 64-byte aligned. The per-row loop
+aligns the buffer base down and shifts the destination X by (dst_va & 63).
+When the pitch is already 64-byte aligned, that X offset is identical for
+every row and the pitch register can describe all rows in one blit. 0022
+takes that single-blit path for non-rotated copies with aligned pitch and
+unaligned VA, keeping the per-row fallback for rotated copies and for
+unaligned pitch. The MAX_VIEWPORT_SIZE overflow handling is preserved.
+
+Validation so far:
+
+  - Clean podman build, -j2, build/ccache under /tmp.
+  - New tests/a740-unaligned-i2b-probe.c: aligned, unaligned-VA with
+    64-byte-aligned pitch, and unaligned VA+pitch cases; 0 mismatches on
+    both the candidate and the 0021 baseline. Destinations are disjoint so
+    the check is not affected by write ordering between copies.
+  - Clear-attachments probe with TU_DEBUG=gmem,unaligned_store: all cases
+    PASS with 0 mismatches; copy-mutable probe 0 FAIL/0 SKIP; sparse probe
+    identical to 0018c apart from the ICD path, including the same
+    pre-existing fdl_cpp_shift abort.
+  - RD command-stream dump confirms the per-row blits are gone: CP_BLIT
+    514 -> 259 over the whole probe, consistent with the 256-row
+    unaligned-VA copy collapsing to one multi-row blit. See
+    docs/a740-packet-count-evidence.md.
+  - Targeted CTS: 953-case subset passed with 0 failures; benchmark is -80% GPU / -64% CPU, stable in 4/4 rounds.
+
+Validation plan:
+
+  1. CTS copy/blit/sync groups, especially bufferRowLength != extent.width.
+  2. Game A/B only when explicitly requested.
+
+Rollback:
+
+    git apply -R patches/0022-turnip-unaligned-i2b-row-batch.patch
+
+Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -3270,7 +3270,37 @@ tu_copy_image_to_buffer(struct tu_cmd_buffer *cmd,
+       ops->src(cmd, cs, &src, i, VK_FILTER_NEAREST, dst_format);
+ 
+       uint64_t dst_va = vk_buffer_address(&dst_buffer->vk, info->bufferOffset) + layer_size * i;
+-      if ((dst_va & 63) || (pitch & 63)) {
++      if (copy_rot == ROTATE_0 && !(pitch & 63) && (dst_va & 63)) {
++         /* The 64-byte destination alignment offset is the same for every
++          * row when the pitch is 64-byte aligned, so one blit can cover the
++          * whole region.  Only the fallback below needs a blit per row.
++          */
++         uint32_t x = (dst_va & 63) / block_size;
++         uint32_t excess_width = 0;
++         /* With VA aligning we can go over the maximum copy size and will
++          * have to do an additional copy of the leftover.
++          */
++         if (x + extent.width > MAX_VIEWPORT_SIZE) {
++            excess_width = x + extent.width - MAX_VIEWPORT_SIZE;
++            assert(excess_width < 64 / block_size);
++         }
++         uint32_t clamped_width = extent.width - excess_width;
++
++         ops->dst_buffer(cs, dst_format, dst_va & ~63, pitch, src_format);
++         coords(ops, cmd, cs, (VkOffset3D) { x, 0, 0 }, offset,
++                (VkExtent3D) { clamped_width, extent.height, 1 });
++         ops->run(cmd, cs);
++
++         if (excess_width) {
++            uint64_t dst_va_overflow = dst_va + clamped_width * block_size;
++            assert((dst_va_overflow & 63) == 0);
++            ops->dst_buffer(cs, dst_format, dst_va_overflow, pitch, src_format);
++            coords(ops, cmd, cs, (VkOffset3D) { 0, 0, 0 },
++                   (VkOffset3D) { offset.x + clamped_width, offset.y, offset.z },
++                   (VkExtent3D) { excess_width, extent.height, 1 });
++            ops->run(cmd, cs);
++         }
++      } else if ((dst_va & 63) || (pitch & 63)) {
+          for (uint32_t y = 0; y < extent.height; y++) {
+             uint32_t x = (dst_va & 63) / block_size;
+             uint32_t excess_width = 0;

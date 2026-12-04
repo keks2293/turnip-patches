@@ -1,0 +1,127 @@
+0052 LRZ flip once per tile loop: packet census, and what it is worth on the GPU
+====================================================================================================
+
+What was already claimed.  patches/0052-turnip-lrz-flip-once-per-tile-loop.patch replaces the
+CP-side TU_PREDICATE_FIRST_TILE, which was armed once per renderpass and consumed by every
+tile, with a driver-side flag consumed by the first tile that emits LRZ state.  The audit
+(audit section 8, item L-1) derived the expected command-stream delta from the packet lists:
+with LRZ active, !reuse_previous_state and N tiles,
+
+    CP_COND_REG_EXEC  -(2N - 1)   3 dwords
+    CP_REG_TEST       -(N + 1)    4 dwords
+    CP_EVENT_WRITE7   -(N - 1)    2 dwords
+    total             -(12N - 1)  dwords
+
+and -(N + 1) CP_REG_TEST / -(4N + 4) dwords for a pass that reaches reuse_previous_state
+(depth LOAD_OP_LOAD), where no flip was ever emitted and only the predicate clears go.  The
+gate said the flip event itself must not change count.  That sentence is wrong and the
+census is what shows it: the base emits FD_LRZ_FLIP once per tile, so the flip count is
+supposed to fall from N to 1 (the formula already said so in its own line above).
+
+Provenance.  Both arms are the same baseline with the same two preceding patches, so the
+difference between them is 0052 and nothing else:
+
+  arm b501  out/mode-replay-k2m   1465b8850ab1d552b36a86766ab614f813d0d5ad76fb70c5fb43eb879e7bcead
+            base dc235840b19 + 0051 + 0050 + 0053 with tile_replay OFF (branch mode-replay-0053)
+  arm p52   out/lrz-tile-flip     fe95dd163ea117e75f3ed847a9e0405d7aab451fb6eb55df765daf09317dc012
+            base dc235840b19 + 0051 + 0050 + 0052
+  inert code in one arm only  0053's term, which no forced mode consults; the same pair of
+            builds was measured against itself in rp-mode-tile-replay.log at -0.1% / -0.3% gpu,
+            inside the floor, so what is left is 0052.
+  decoder   src/freedreno/decode/cffdump built from the same tree (ninja -j2 that target)
+  vehicle   tests/a740-rp-bench.c at its own defaults (1600x900, 8 draws), one steady-state
+            frame per cell, TU_AUTOTUNE_ALGO=prefer_gmem so the mode is not part of the test
+
+Reproduce:
+  scripts/rp-cs-census.sh                       # CELL_TAG=b501 / p52, ICD=..., SHAPES="0 2"
+  python3 scripts/rp-cs-census-report.py        # packets, dwords, events, waits per frame
+
+1. The delta is what the arithmetic predicted, on both a single pass and a five-pass chain
+----------------------------------------------------------------------------------------------------
+s2 - one renderpass, colour + depth, vsc_tile_count = 5 (driver's own count, audit 12.13)
+
+  packet                     b501       p52    delta     predicted for N = 5
+  CP_EVENT_WRITE7              64        60       -4     -(N - 1)  = -4
+  CP_COND_REG_EXEC             21        12       -9     -(2N - 1) = -9
+  CP_REG_TEST                   8         2       -6     -(N + 1)  = -6
+  event LRZ_FLIP_BUFFER         6         2       -4     N -> 1 (one flip per tile loop)
+  packets, total              389       370      -19
+  dwords, total              1532      1473     -59     -(12N - 1) = -59
+
+  All four independently.  The two LRZ-flip events that remain in both arms are the pair in
+  tu_lrz_tiling_begin, which 0052 does not touch.  LRZ_Q_CACHE_INVALIDATE stays at 6 in both
+  arms: 0052 removes the flip, not the per-tile LRZ state.
+
+s0 - the five-pass chain, prefer_gmem, at 1600x900.  The per-pass structure is in
+     results/rp-mode-tile-replay.log section "which pass of the chain": of the passes that
+     have a depth attachment, the depth-only shadow renders in 2 tiles with the depth cleared,
+     the G-buffer pass in 12 tiles with the depth cleared, and the shadow with the empty
+     fragment stage loads the depth (LOAD_OP_LOAD), which is exactly reuse_previous_state.
+
+  packet                     b501       p52    delta
+  CP_EVENT_WRITE7             233       221      -12
+  CP_COND_REG_EXEC             54        28      -26
+  CP_REG_TEST                  25         6      -19
+  event LRZ_FLIP_BUFFER        16         4      -12
+  packets, total             1161      1104      -57
+  dwords, total              4593      4415     -178
+
+  Read against the per-pass structure the arithmetic is exact, pass by pass:
+
+      flip passes   shadow 2 tiles + G-buffer 12 tiles, sum(N) = 14, loops = 2
+          events    -(14 - 2)     = -12    matches -12, and 16 -> 4 flips in the frame
+          cond_exec -(2*14 - 2)   = -26    matches -26
+          reg_test  -(14 + 2)     = -16
+          dwords    -(12*14 - 2)  = -166
+      reuse pass    the LOAD_OP_LOAD shadow, N = 2, one loop
+          reg_test  -(2 + 1)      =  -3    total reg_test -16 - 3 = -19  matches
+          dwords    -(4*2 + 4)    = -12    total dwords  -166 - 12 = -178 matches
+
+  Every term of the prediction lands on the pass it belongs to, including the asymmetry
+  between a cleared depth attachment and a loaded one.
+
+  Re-running a cell and decoding it again produced byte-identical text (md5 10a5101fd4c1 for
+  s0-prefer_gmem, 3f4792b2259d for s2-prefer_gmem), so these are not sampling counts.
+
+2. What the removed bytes are worth on the GPU: nothing measurable
+----------------------------------------------------------------------------------------------------
+Same vehicle, ABBA, 3 rounds, every run at the top pstate (rp-ab-summary.py, n/all clean):
+
+  cell                    metric   b501 (base)   p52 (0052)     delta        floor
+  s2 prefer_gmem           gpu_ns       225 729      225 937     +208  +0.1%   833   0.2x
+  s0 prefer_gmem           gpu_ns       776 979      776 354     -625  -0.1% 10 312   0.06x
+
+cpu_ns is not usable here: the baseline arm of the chain ran 907 / 1131 / 1611 us over its
+three rounds (spread 703 us, schedutil on an otherwise busy host), which is two orders of
+magnitude more than the 178 dwords of emission the patch removes.  No CPU claim is made.
+
+So the honest status of 0052 is: it removes exactly the packets the audit predicted, on a
+workload with real tiles, and the GPU does not care.  19 packets / 59 dwords per frame is
+0.06% of a 225 us frame.  It is stream-size hygiene - smaller CS, fewer CP packet fetches,
+one predicate bit retired - and it should be shipped, or not, on that basis and not on a
+performance one.  Raw logs: results/raw/rp-bench/cs-census, results/raw/rp-bench/gmem-lrz-flip-0052-s0,
+results/raw/rp-bench/gmem-lrz-flip-0052-s2.
+
+3. What the census found that is not about 0052
+----------------------------------------------------------------------------------------------------
+A decoded frame is mostly not draws.  One chain frame in GMEM:
+
+  233 CP_EVENT_WRITE7 (of which 136 CCU_RESOLVE, 35 CCU_END_RESOLVE_GROUP)
+  141 CP_DRAW_INDX_OFFSET for 40 logical draws       <- the replay 0053 charges for
+  170 CP_SET_DRAW_STATE, 194 CP_CONTEXT_REG_BUNCH, 64 CP_SET_MARKER, 35 CP_INDIRECT_BUFFER
+   27 CP_WAIT_FOR_IDLE, of which 16 sit between CCU_END_RESOLVE_GROUP and SET_MARKER RM6_BIN_RENDER_END
+
+The same frame in SYSMEM: 57 event writes, 29 draws, 43 set-draw-state, 12 CP_WAIT_FOR_IDLE.
+Sixteen full-pipeline waits per frame at the end of a resolve group is the single largest
+wait category in the tiled path and it is a property of how the CCU resolve is fenced per
+tile, not of the vehicle: it is the one number here worth a follow-up, and it is the site
+the 0027 census never labelled (that build predates this stack - see below).
+
+scripts/rp-flush-census.sh / -report.py run the 0027 wfi_census diagnostic on this vehicle
+(counts taken by difference between a 1-cycle and a 6-cycle run).  On the 0027 build the
+chain asks for 23.2 emitted waits per frame in the default mode and 27.0 in GMEM against
+12.0 in SYSMEM.  Caveat written into the script's header: out/wfi-census is built on the
+stack of 2026-12-01's candidate bench, not on this one, and 16 of its 23 waits per frame
+are reported as site=unknown because the diagnostic does not label every tu_cs_emit_wfi()
+call site.  Its numbers say how many; the RD census above says what the CP is told to do
+and where.  Do not read the 0027 per-frame numbers as a property of the current driver.

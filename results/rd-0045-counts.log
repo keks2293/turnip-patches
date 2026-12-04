@@ -1,0 +1,34 @@
+RD packet counts for 0045 generic image clear range setup hoist
+================================================================
+
+Method: FD_RD_DUMP=enable with one .rd stream per submit, decoded with the
+freedreno cffdump binary built from the Mesa 27 a740-opt worktree.  Counts are
+actual packet writes or events in the clear submit; cffdump register-state
+annotations are excluded.  These are command-stream evidence only and are not
+FPS claims.
+
+Probe: tests/a740-image-clear-ranges-probe.c
+Run: one vkCmdClearColorImage() call clears eight array layers through eight
+identical subresource ranges.  No TU_DEBUG override is used.  The clear
+command is submit 2; buffer fill and readback are unchanged.
+base driver sha256: e09b0015c710c835fb540156e390edb599a9f7eae4e0ad3d8a3891b210630164
+cand driver sha256: 5da35ba2a878e7c62152f8d4e60f8d4f48861a118f6738edafed8815bffd2dc4
+
+Clear submit (submit 2)
+-----------------------
+Counter                          base       cand
+RB_CLEAR_TARGET                     9          2
+RB_RESOLVE_CNTL_0                   8          1
+RB_RESOLVE_OPERATION                8          8
+RB_RESOLVE_CLEAR_COLOR_DW0          8          8
+RB_RESOLVE_CNTL_1                   8          8
+CCU_RESOLVE                         9          9
+CCU_END_RESOLVE_GROUP               1          1
+
+RB_CLEAR_TARGET is also written by the cache flush before the clear, so the
+clear loop itself drops from eight writes to one.  RB_RESOLVE_CNTL_0 drops from
+one write per range to one write for the command.  The per-range resolve
+operation, clear color, coordinates and blit events are unchanged.
+
+Correctness: both drivers report layers=8 clear=64 bad_bytes=0 and RESULT: PASS.
+Raw .rd streams are regenerated from results/raw/ and are not committed.

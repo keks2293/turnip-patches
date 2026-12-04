@@ -1,0 +1,74 @@
+tile: stop draining the 3D pipe before every RM6_BIN_RENDER_END
+
+tu6_render_tile() emits CP_WAIT_FOR_IDLE immediately before the marker that
+closes the bin, once per tile per pass.  It is 16 of the 27 waits in a GMEM
+frame of the five-pass chain and none of them exist in SYSMEM (wfi-site census,
+results/rp-tile-end-wfi.log).  Guarding that single emit, same .so on both arms,
+moves the chain by -8.36% at 1600x900, -8.34% at 640x512 and -17.99% at
+2560x1440, with the SYSMEM control - where the line never runs - unmoved at
++0.05% on a 1.1 us floor.  So the wait is a per-tile pipeline drain, 3.5-8.0 us.
+
+Why it can be dropped here: the marker is documented as a preemption point, but
+this unit is preemption-enabled (raw MSM_PARAM_PRIORITIES is 12 = 4 rings) and
+a cross-ring higher-priority submit does not enter a running batch, including a
+chain of binned GMEM passes that carries CP_SET_MARKER(USES_GMEM) and
+RM6_BIN_RENDER_END once per tile: 10 of 10 rounds B-after-A, 0 intrusions in a
+200-round stress run, with the driver's render-mode histogram confirming 3336
+passes, all gmem and all binned (results/rp-preempt.log, audit 12.25).  A
+preemption is taken at the per-submit CP_CONTEXT_SWITCH_YIELD, i.e. at the batch
+boundary, which is consistent with a6xx_flush_yield emitting it once per submit.
+
+The many-tile store->load gate (tests/a740-tile-resolve-probe.c,
+scripts/tile-resolve-gate.sh) passes with the wait removed, baseline first, in
+both forced modes; results/rp-tile-end-0061.log.
+
+This is a local candidate, not an upstream proposal: the contract for
+USES_GMEM/RM6_BIN_RENDER_END is still open, and the measurement above is one
+A740 with one kernel/firmware.  TU_DEBUG=wait_tile_end restores the old driver
+exactly, for bisecting a suspected tile-overlap corruption.
+
+Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -3963,7 +3963,19 @@ tu6_render_tile(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+    tu_cs_emit_call(cs, &cmd->tile_store_cs);
+ 
+    tu_clone_trace_range<CHIP>(cmd, cs, &cmd->trace, cmd->trace_renderpass_start, u_trace_end_iterator(&cmd->rp_trace));
+-   tu_cs_emit_wfi(cs);
++
++   /* 0055: the tile's draws and stores are already in the ring, and this wait drains the 3D
++    * pipe once per tile before the marker that closes the bin.  It costs 8.4% of a GMEM chain
++    * frame and 18% at 2560x1440 (results/rp-tile-end-wfi.log).  On this unit a preemption can
++    * only be taken at the per-submit CP_CONTEXT_SWITCH_YIELD: a cross-ring higher-priority
++    * submit does not enter even a chain of binned GMEM passes that carry this marker once per
++    * tile (results/rp-preempt.log, audit 12.25).  The many-tile store->load gate also passes
++    * with the wait removed, in GMEM and SYSMEM.  TU_DEBUG=wait_tile_end restores the wait for
++    * bisecting a suspected tile-overlap corruption.  This is a local candidate: the upstream
++    * contract for USES_GMEM/RM6_BIN_RENDER_END is still open.
++    */
++   if (TU_DEBUG(WAIT_TILE_END))
++      tu_cs_emit_wfi(cs);
+ 
+    tu_set_render_mode<CHIP>(cs, {RM6_BIN_RENDER_END});
+ 
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -57,6 +57,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "forcecb", TU_DEBUG_FORCE_CONCURRENT_BINNING },
+    { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
++   { "wait_tile_end", TU_DEBUG_WAIT_TILE_END },
+    { NULL, 0 }
+ };
+ 
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -75,6 +75,7 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_FORCE_CONCURRENT_BINNING = BITFIELD64_BIT(36),
+    TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
+    TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
++   TU_DEBUG_WAIT_TILE_END            = BITFIELD64_BIT(39),
+ };
+ 
+ struct tu_env {

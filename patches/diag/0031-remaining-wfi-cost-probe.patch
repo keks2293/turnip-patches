@@ -1,0 +1,92 @@
+diag: price the waits that are left after the tile-end one (0061)
+
+tu6_render_tile() no longer drains the pipe per tile (0061).  The steady-state GMEM
+frame of the five-pass chain still carries 11 CP_WAIT_FOR_IDLE: 4 from
+TU_CMD_FLAG_WAIT_FOR_IDLE in tu6_emit_flushes(), 2 in tu6_emit_sysmem_resolves() /
+tu6_emit_sysmem_unresolves() before the 2D engine is used, 2 in tu6_emit_binning_pass()
+(one before VFD_RENDER_MODE=BINNING_PASS, one after FD_CACHE_CLEAN so the CP reads the
+visibility stream the VSC wrote), 2 in tu_init_hw() (once per context) and 1 timestamp.
+
+One flag guards the four repeatable sites so the same .so measures "these waits" against
+"this driver".  This is a pricing probe, not a candidate: the binning-pass wait after
+FD_CACHE_CLEAN is load-bearing by its own comment, and the flush waits order cache
+invalidates.  Packet check (scripts/rp-cs-census.sh shape 0, prefer_gmem):
+11 CP_WAIT_FOR_IDLE -> 3, with 141 CP_DRAW_INDX_OFFSET and 64 CP_SET_MARKER unchanged.
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index bf73e4f6814..e0f249a4aec 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -460,7 +460,7 @@ tu6_emit_flushes(struct tu_cmd_buffer *cmd_buffer,
+          tu_emit_event_write<CHIP>(cmd_buffer, cs, FD_SUBPASS_FENCE);
+       }
+    }
+-   if (flushes & TU_CMD_FLAG_WAIT_FOR_IDLE)
++   if ((flushes & TU_CMD_FLAG_WAIT_FOR_IDLE) && !TU_DEBUG(NO_WAIT_REST))
+       tu_cs_emit_wfi(cs);
+    if (flushes & TU_CMD_FLAG_WAIT_FOR_ME)
+       tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
+@@ -1950,7 +1950,8 @@ tu6_emit_sysmem_resolves(struct tu_cmd_buffer *cmd,
+       tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_INVALIDATE);
+ 
+       /* Wait for the flushes to land before using the 2D engine */
+-      tu_cs_emit_wfi(cs);
++      if (!TU_DEBUG(NO_WAIT_REST))
++         tu_cs_emit_wfi(cs);
+ 
+       for (unsigned i = 0; i < subpass->resolve_count; i++) {
+          uint32_t a = subpass->resolve_attachments[i].attachment;
+@@ -1997,7 +1998,8 @@ tu6_emit_sysmem_unresolves(struct tu_cmd_buffer *cmd,
+       tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_INVALIDATE);
+ 
+       /* Wait for the flushes to land before using the 2D engine */
+-      tu_cs_emit_wfi(cs);
++      if (!TU_DEBUG(NO_WAIT_REST))
++         tu_cs_emit_wfi(cs);
+ 
+       bool unresolve_ds = false;
+       for (unsigned i = 0; i < subpass->unresolve_count; i++) {
+@@ -2828,7 +2830,8 @@ tu6_emit_binning_pass(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+    tu_cs_emit_pkt7(cs, CP_SET_MODE, 1);
+    tu_cs_emit(cs, 0x1);
+ 
+-   tu_cs_emit_wfi(cs);
++   if (!TU_DEBUG(NO_WAIT_REST))
++      tu_cs_emit_wfi(cs);
+ 
+    tu_cs_emit_regs(cs,
+                    A6XX_VFD_RENDER_MODE(.render_mode = BINNING_PASS));
+@@ -2894,7 +2897,8 @@ tu6_emit_binning_pass(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+     */
+    tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_CLEAN);
+ 
+-   tu_cs_emit_wfi(cs);
++   if (!TU_DEBUG(NO_WAIT_REST))
++      tu_cs_emit_wfi(cs);
+ 
+    tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
+ 
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 2db131219f1..adb164e6dea 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -58,6 +58,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
+    { "wait_tile_end", TU_DEBUG_WAIT_TILE_END },
++   { "no_wait_rest", TU_DEBUG_NO_WAIT_REST },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index f24dbd5944d..506efe67773 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -76,6 +76,7 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
+    TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
+    TU_DEBUG_WAIT_TILE_END            = BITFIELD64_BIT(39),
++   TU_DEBUG_NO_WAIT_REST             = BITFIELD64_BIT(40),
+ };
+ 
+ struct tu_env {

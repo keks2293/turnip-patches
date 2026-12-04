@@ -1,0 +1,94 @@
+0052 LRZ buffer flip once per tile loop: build and apply verification record
+============================================================================
+
+Date: 2026-12-01
+Mesa worktree: /tmp/opencode/mesa27-a740-opt, base commit dc235840b19
+What this is: a record that the candidate builds and applies. It contains no
+measurement. No GPU was used for anything in this file.
+
+Patch
+-----
+patches/0052-turnip-lrz-flip-once-per-tile-loop.patch
+sha256 f70efd023a3b5419ea624cd7cabd20efbc3bd25665392d6f92d345f82d1bba9e
+
+Applied to a scratch copy of the seven files that 0050, 0051 and 0052 touch, at
+their base blob versions:
+
+  git apply --check -p1 0051-turnip-sparse-consistency-combined.patch   OK
+  git apply --check -p1 0050-turnip-format-decision-naming.patch        OK
+  git apply --check -p1 0052-turnip-lrz-flip-once-per-tile-loop.patch   OK
+
+Each of the three checks is against the untouched base, so none of them depends
+on the others (0052 edits tu_lrz.cc, tu_lrz.h and tu_common.h; 0050 and 0051
+edit tu_image.cc, tu_formats.cc, tu_formats.h and fd6_layout.c).  Applying
+0051, then 0050, then 0052 reproduces the tree that was built, byte-identically:
+
+  identical: src/freedreno/vulkan/tu_lrz.cc
+  identical: src/freedreno/vulkan/tu_lrz.h
+  identical: src/freedreno/vulkan/tu_common.h
+  identical: src/freedreno/vulkan/tu_image.cc
+  identical: src/freedreno/vulkan/tu_formats.cc
+  identical: src/freedreno/vulkan/tu_formats.h
+  identical: src/freedreno/fdl/fd6_layout.c
+
+Build
+-----
+  podman run --rm -v /tmp/opencode/mesa27-a740-opt:/mesa:Z \
+               -v /tmp/opencode/ccache:/ccache:Z \
+               localhost/mesa-build-fedora44-wsi-glslang-vulkan:latest \
+      bash -c "export CCACHE_DIR=/ccache; \
+               ninja -C /mesa/build-a740 -j1 src/freedreno/vulkan/libvulkan_freedreno.so"
+
+-j1 rather than the usual -j2 because of the memory condition below.  37
+targets, linked.  The only warning in the log is the pre-existing one that 0001
+introduces:
+
+  ../src/freedreno/vulkan/tu_knl_drm_msm.cc:996:13: warning: unused variable
+  'other_timepoint' [-Wunused-variable]
+
+Artifact, copied out of the container immediately after linking:
+
+  out/lrz-tile-flip/libvulkan_freedreno.so
+  sha256 fe95dd163ea117e75f3ed847a9e0405d7aab451fb6eb55df765daf09317dc012
+  out/lrz-tile-flip/freedreno_icd.hostout.json (absolute library_path)
+
+The comparison driver for this candidate is out/sparse-tiled-guard
+(.so sha256 7712daee2bdb90509528bd5ba8598076254e344ed9b5ed865a88089860b94112),
+which is the same tree without 0052: base + 0051 + 0050.
+
+Why the measurement is missing
+------------------------------
+Device work was stopped on 2026-12-01 evening: the host has 7.3 GiB of RAM and
+an RE4 smoke launch left swap at 5.5 GiB used, so CTS runs, probes and game
+runs are all postponed.  Nothing in out/lrz-tile-flip has ever been loaded by a
+Vulkan application on this machine.
+
+What has to run before this candidate can be judged
+---------------------------------------------------
+1. RD packet census, the gate for the change:
+
+     BASE_ICD=$PWD/out/sparse-tiled-guard/freedreno_icd.hostout.json \
+     CAND_ICD=$PWD/out/lrz-tile-flip/freedreno_icd.hostout.json \
+       scripts/run-lrz-tile-census.sh
+
+   Expected delta per gmem renderpass with an LRZ image and N emitted tiles
+   (sizes read from tu_cs.h and freedreno_gpu_event.h, not measured):
+   CP_COND_REG_EXEC -(2N-1), CP_REG_TEST -(N+1), CP_EVENT_WRITE7 -(N-1),
+   total -(12N-1) dwords; on the depth LOAD_OP_LOAD path (reuse_previous_state)
+   only the predicate clears go, -(N+1) CP_REG_TEST and -(4N+4) dwords.
+   event LRZ_FLIP_BUFFER must be counted the same number of times in both
+   drivers: the flip survives in the first tile of every tile loop.
+
+2. Functional gate, tests/a740-lrz-tile-probe (scripts/build-test.sh builds it):
+   256x256 single tile, 1024x1024 multi-tile single draw, 1024x1024 with a second
+   draw behind the first under COMPARE_OP_LESS, and a second renderpass with
+   depth LOAD_OP_LOAD for the reuse path.  It must be run on both drivers, and
+   a wrong LRZ buffer, a missing flip or an extra flip shows up there as
+   per-texel colour or depth mismatches.
+
+3. scripts/run-cts.sh with the curated 953-case list, plus a depth/LRZ-focused
+   selection, on both drivers.
+
+Only then can the candidate be kept, dropped, or measured for time.  Until then
+there is no GPU-time and no FPS claim attached to 0052 anywhere in this
+repository.

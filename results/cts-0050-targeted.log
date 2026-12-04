@@ -1,0 +1,27 @@
+Targeted Vulkan CTS for 0050 format-decision naming
+====================================================
+
+Command:
+  ICD=/var/home/armada/opencode/turnip-patches/out/format-decision-refactor/freedreno_icd.hostout.json \
+  LABEL=format-decision-refactor \
+  CASEFILE=/var/home/armada/opencode/cts/caselists/selected-a740.txt \
+  scripts/run-cts.sh
+
+deqp-vk case file: /var/home/armada/opencode/cts/caselists/selected-a740.txt
+Case file sha256: de3c38dc23cb4e6b170da3f69c3e0ff01c320df37884edd6ed79219ce0bc45f6
+Candidate ICD: out/format-decision-refactor/freedreno_icd.hostout.json
+Candidate .so sha256: 4010b167bf6276c92cc1e6e85ed57d29343c33e7c85c4484e5183426dfcf6c59
+Patch sha256: 34e0f63f8fe8db33cddda2d1801eeb1bf7f943a5b44871a6f18cb6c27e36aadf
+Applied on: base dc235840b19deb87d6a718fe8625c11d6dec86b6 + 0049 + 0035
+Reference: out/sparse-0035-on-0049 (.so sha256 cc9e9202ae04dcbbb679f695b25ce7bbab3f9d6ee03366f8988e658bcdc73845)
+Raw result: results/raw/cts-format-decision-refactor-20261201T071928Z/format-decision-refactor.qpa
+
+Test run totals:
+  Passed:        572/953 (60.0%)
+  Failed:        0/953 (0.0%)
+  Not supported: 381/953 (40.0%)
+  Warnings:      0/953 (0.0%)
+  Waived:        0/953 (0.0%)
+
+Identical to the 0049 + 0035 tree this patch sits on, which is the point: it
+names a decision and pins an invariant, it changes no gen2 branch. No FPS claim.

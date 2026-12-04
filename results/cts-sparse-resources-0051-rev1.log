@@ -1,0 +1,46 @@
+dEQP-VK.sparse_resources.* with 0049 + 0035 (query half, no layout half)
+========================================================================
+
+This is the state that 0051 revision 1 shipped (sha256
+67a50dd3751cd18e021e56184fdbff5435e660d9b5fd573e88be12c5b03e363c, pushed as
+69c8f37, superseded by the current 0051).  It is recorded here because it is the
+measurement that shows the query half alone is not a shippable state.
+
+Candidate: out/sparse-0035-on-0049 (base + patches/0049 + patches/0035, which is
+byte-identical to the 0051 revision-1 tree)
+Candidate .so sha256: cc9e9202ae04dcbbb679f695b25ce7bbab3f9d6ee03366f8988e658bcdc73845
+Patch sha256 (0049): 1b57e5679badf79e5fddf7b9810c9b126ec7f600b725117f3533079ddf3c8167
+Patch sha256 (0035): 625efe657a0ac2c2e46abb22c36aacf565f393787f121949aad1f54a876ddea1
+Base commit: dc235840b19deb87d6a718fe8625c11d6dec86b6
+Raw result: results/raw/cts-sparse-resources-0051-20261201T085311Z/sparse-resources-0051.qpa
+
+Test run totals:
+  Passed:        5370/19402 (27.7%)
+  Failed:        962/19402 (5.0%)
+  Not supported: 13070/19402 (67.4%)
+  Warnings:      0/19402 (0.0%)
+  Waived:        0/19402 (0.0%)
+
+All 962 failures are one string and one root cause:
+
+  Fail (vk.createImage(device, pCreateInfo, pAllocator, &object):
+        VK_ERROR_FEATURE_NOT_PRESENT at vkRefUtilImpl.inl:410)
+
+Every one of them is an image 11 texels wide (11x11, 11x37, 11x137), i.e. below
+the linear fallback threshold (FDL_LINEAR_FALLBACK_THRESHOLD 16 * blockwidth
+texels).  fd6_layout_image() demotes such an image to TILE6_LINEAR whatever the
+requested tile mode is, and the 0049 create-side refusal then rejects it, after
+the format query has already answered VK_SUCCESS for it.
+
+Failure count per suite family (962 total):
+    720  dEQP-VK.sparse_resources.shader_intrinsics.*
+    120  dEQP-VK.sparse_resources.image_sparse_memory_aliasing.*
+     62  dEQP-VK.sparse_resources.image_sparse_residency.*
+     60  dEQP-VK.sparse_resources.mipmap_sparse_residency.*
+
+Against the baseline the same run is +3226 Pass, so the query half is a large
+improvement; against 0051 revision 2 it is -962 Pass and +962 Fail.  5370 + 962
+= 6332, exactly the revision-2 Pass count, so the layout half takes every one of
+these failures away and moves nothing in the other direction.
+
+No timing, no FPS claim.

@@ -1,0 +1,347 @@
+Hoist invariant blit setup out of the multi-region loop.
+
+tu_CmdBlitImage2() can emit one blit setup for regions that share aspect,
+format, filter and transform state.  Split tu6_blit_image() into prepare,
+setup, per-region and teardown helpers and batch those regions.  D32S8 aspect
+splitting and regions with different setup state keep the original path.
+
+Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
+
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+index 7de5d087671..1ad3e9b2aa8 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -2781,18 +2781,33 @@ tu_image_view_blit(struct fdl6_view *iview,
+    tu_image_view_copy_blit<CHIP>(iview, image, format, subres, layer, false);
+ }
+ 
++struct tu_blit_image_setup {
++   const struct blit_ops *ops;
++   enum pipe_format src_format;
++   enum pipe_format dst_format;
++   VkImageAspectFlags dst_aspect;
++   enum a6xx_rotation copy_rot;
++   unsigned blit_param;
++   bool z_scale;
++};
++
+ template <chip CHIP>
+-static void
+-tu6_blit_image(struct tu_cmd_buffer *cmd,
+-               struct tu_image *src_image,
+-               struct tu_image *dst_image,
+-               const VkImageBlit2 *info,
+-               VkFilter filter)
++static struct tu_blit_image_setup
++tu6_blit_image_prepare(struct tu_image *src_image,
++                       struct tu_image *dst_image,
++                       const VkImageBlit2 *info,
++                       VkFilter filter)
+ {
+-   const struct blit_ops *ops = &r2d_ops<CHIP>;
+-   struct tu_cs *cs = &cmd->cs;
+-   bool z_scale = false;
+-   uint32_t layers = info->dstOffsets[1].z - info->dstOffsets[0].z;
++   struct tu_blit_image_setup setup = {
++      .ops = &r2d_ops<CHIP>,
++      .dst_aspect = info->dstSubresource.aspectMask,
++      .copy_rot = tu_copy_transform_rotation(info->pNext),
++   };
++
++   bool mirror_x = (info->srcOffsets[1].x < info->srcOffsets[0].x) !=
++                   (info->dstOffsets[1].x < info->dstOffsets[0].x);
++   bool mirror_y = (info->srcOffsets[1].y < info->srcOffsets[0].y) !=
++                   (info->dstOffsets[1].y < info->dstOffsets[0].y);
+ 
+    /* 2D blit can't do rotation mirroring from just coordinates */
+    static const enum a6xx_rotation rotate[2][2] = {
+@@ -2800,20 +2815,73 @@ tu6_blit_image(struct tu_cmd_buffer *cmd,
+       {ROTATE_VFLIP, ROTATE_180},
+    };
+ 
+-   bool mirror_x = (info->srcOffsets[1].x < info->srcOffsets[0].x) !=
+-                   (info->dstOffsets[1].x < info->dstOffsets[0].x);
+-   bool mirror_y = (info->srcOffsets[1].y < info->srcOffsets[0].y) !=
+-                   (info->dstOffsets[1].y < info->dstOffsets[0].y);
++   setup.blit_param = rotate[mirror_y][mirror_x];
++   setup.z_scale =
++      (info->srcOffsets[1].z - info->srcOffsets[0].z !=
++       info->dstOffsets[1].z - info->dstOffsets[0].z) ||
++      info->srcOffsets[1].z < info->srcOffsets[0].z;
+ 
+-   int32_t src0_z = info->srcOffsets[0].z;
+-   int32_t src1_z = info->srcOffsets[1].z;
++   if (dst_image->layout[0].nr_samples > 1 ||
++       src_image->vk.format == VK_FORMAT_BC1_RGB_UNORM_BLOCK ||
++       src_image->vk.format == VK_FORMAT_BC1_RGB_SRGB_BLOCK ||
++       filter == VK_FILTER_CUBIC_EXT || setup.z_scale) {
++      setup.ops = &r3d_ops<CHIP>;
++      setup.blit_param = setup.z_scale ? R3D_Z_SCALE : 0;
++   }
+ 
+-   if ((info->srcOffsets[1].z - info->srcOffsets[0].z !=
+-        info->dstOffsets[1].z - info->dstOffsets[0].z) ||
+-       info->srcOffsets[1].z < info->srcOffsets[0].z) {
+-      z_scale = true;
++   /* rotated blits: the 2d path when the result is a plain rotation or flip,
++    * otherwise the 3d path with the source coords rotated
++    */
++   if (setup.copy_rot != ROTATE_0) {
++      enum a6xx_rotation rot_2d;
++      if (setup.ops == &r2d_ops<CHIP> &&
++          tu_blit_2d_rotation(setup.copy_rot, info, &rot_2d)) {
++         setup.blit_param = rot_2d;
++      } else {
++         setup.ops = &r3d_ops<CHIP>;
++         setup.blit_param = (setup.z_scale ? R3D_Z_SCALE : 0) |
++                            (tu_rotation_transposes(setup.copy_rot) ? R3D_SWAP_COORDS : 0);
++      }
+    }
+ 
++   setup.src_format = tu_aspects_to_plane(src_image->vk.format,
++                                          info->srcSubresource.aspectMask);
++   setup.dst_format = tu_aspects_to_plane(dst_image->vk.format,
++                                          info->dstSubresource.aspectMask);
++   return setup;
++}
++
++template <chip CHIP>
++static void
++tu6_blit_image_emit_setup(struct tu_cmd_buffer *cmd,
++                          struct tu_image *src_image,
++                          struct tu_image *dst_image,
++                          const struct tu_blit_image_setup *setup)
++{
++   struct tu_cs *cs = &cmd->cs;
++
++   setup->ops->setup(cmd, cs, setup->src_format, setup->dst_format,
++                     setup->dst_aspect, setup->blit_param, false,
++                     dst_image->layout[0].ubwc,
++                     static_cast<VkSampleCountFlagBits>(src_image->layout[0].nr_samples),
++                     static_cast<VkSampleCountFlagBits>(dst_image->layout[0].nr_samples));
++}
++
++template <chip CHIP>
++static void
++tu6_blit_image_region(struct tu_cmd_buffer *cmd,
++                      struct tu_image *src_image,
++                      struct tu_image *dst_image,
++                      const VkImageBlit2 *info,
++                      VkFilter filter,
++                      const struct tu_blit_image_setup *setup)
++{
++   const struct blit_ops *ops = setup->ops;
++   struct tu_cs *cs = &cmd->cs;
++   uint32_t layers = info->dstOffsets[1].z - info->dstOffsets[0].z;
++   int32_t src0_z = info->srcOffsets[0].z;
++   int32_t src1_z = info->srcOffsets[1].z;
++
+    if (info->dstOffsets[1].z < info->dstOffsets[0].z) {
+       layers = info->dstOffsets[0].z - info->dstOffsets[1].z;
+       src0_z = info->srcOffsets[1].z;
+@@ -2826,52 +2894,9 @@ tu6_blit_image(struct tu_cmd_buffer *cmd,
+                                                 &info->dstSubresource);
+    }
+ 
+-   /* BC1_RGB_* formats need to have their last components overriden with 1
+-    * when sampling, which is normally handled with the texture descriptor
+-    * swizzle. The 2d path can't handle that, so use the 3d path.
+-    *
+-    * TODO: we could use RB_A2D_BLT_CNTL::MASK to make these formats work with
+-    * the 2d path.
+-    */
+-
+-   unsigned blit_param = rotate[mirror_y][mirror_x];
+-   if (dst_image->layout[0].nr_samples > 1 ||
+-       src_image->vk.format == VK_FORMAT_BC1_RGB_UNORM_BLOCK ||
+-       src_image->vk.format == VK_FORMAT_BC1_RGB_SRGB_BLOCK ||
+-       filter == VK_FILTER_CUBIC_EXT ||
+-       z_scale) {
+-      ops = &r3d_ops<CHIP>;
+-      blit_param = z_scale ? R3D_Z_SCALE : 0;
+-   }
+-
+-   /* rotated blits: the 2d path when the result is a plain rotation or flip,
+-    * otherwise the 3d path with the source coords rotated
+-    */
+-   const enum a6xx_rotation copy_rot = tu_copy_transform_rotation(info->pNext);
+-   if (copy_rot != ROTATE_0) {
+-      enum a6xx_rotation rot_2d;
+-      if (ops == &r2d_ops<CHIP> && tu_blit_2d_rotation(copy_rot, info, &rot_2d)) {
+-         blit_param = rot_2d;
+-      } else {
+-         ops = &r3d_ops<CHIP>;
+-         blit_param = (z_scale ? R3D_Z_SCALE : 0) |
+-                      (tu_rotation_transposes(copy_rot) ? R3D_SWAP_COORDS : 0);
+-      }
+-   }
+-
+-   /* use the right format in setup() for D32_S8 */
+-   enum pipe_format src_format = tu_aspects_to_plane(
+-      src_image->vk.format, info->srcSubresource.aspectMask);
+-   enum pipe_format dst_format = tu_aspects_to_plane(
+-      dst_image->vk.format, info->dstSubresource.aspectMask);
+    trace_start_blit_image(&cmd->trace, cs, cmd, ops == &r3d_ops<CHIP>,
+                           src_image->vk.format, dst_image->vk.format, layers);
+ 
+-   ops->setup(cmd, cs, src_format, dst_format, info->dstSubresource.aspectMask,
+-              blit_param, false, dst_image->layout[0].ubwc,
+-              static_cast<VkSampleCountFlagBits>(src_image->layout[0].nr_samples),
+-              static_cast<VkSampleCountFlagBits>(dst_image->layout[0].nr_samples));
+-
+    if (ops == &r3d_ops<CHIP>) {
+       /* for rotated blits the corners get rotated source coords, and the
+        * shader swaps them back for 90 and 270
+@@ -2879,17 +2904,17 @@ tu6_blit_image(struct tu_cmd_buffer *cmd,
+       const VkOffset3D *src_offsets = info->srcOffsets;
+       float u0 = src_offsets[0].x, v0 = src_offsets[0].y;
+       float u1 = src_offsets[1].x, v1 = src_offsets[1].y;
+-      if (copy_rot == ROTATE_90) {
++      if (setup->copy_rot == ROTATE_90) {
+          u0 = src_offsets[1].y;
+          v0 = src_offsets[0].x;
+          u1 = src_offsets[0].y;
+          v1 = src_offsets[1].x;
+-      } else if (copy_rot == ROTATE_180) {
++      } else if (setup->copy_rot == ROTATE_180) {
+          u0 = src_offsets[1].x;
+          v0 = src_offsets[1].y;
+          u1 = src_offsets[0].x;
+          v1 = src_offsets[0].y;
+-      } else if (copy_rot == ROTATE_270) {
++      } else if (setup->copy_rot == ROTATE_270) {
+          u0 = src_offsets[0].y;
+          v0 = src_offsets[1].x;
+          u1 = src_offsets[1].y;
+@@ -2918,30 +2943,45 @@ tu6_blit_image(struct tu_cmd_buffer *cmd,
+       &dst, dst_image, &info->dstSubresource,
+       MIN2(info->dstOffsets[0].z, info->dstOffsets[1].z));
+ 
+-   if (z_scale) {
+-      tu_image_view_copy_blit<CHIP>(&src, src_image, src_format,
++   if (setup->z_scale) {
++      tu_image_view_copy_blit<CHIP>(&src, src_image, setup->src_format,
+                                     &info->srcSubresource, 0, true);
+-      ops->src(cmd, cs, &src, 0, filter, dst_format);
++      ops->src(cmd, cs, &src, 0, filter, setup->dst_format);
+    } else {
+-      tu_image_view_blit<CHIP>(&src, src_image, &info->srcSubresource, info->srcOffsets[0].z);
++      tu_image_view_blit<CHIP>(&src, src_image, &info->srcSubresource,
++                               info->srcOffsets[0].z);
+    }
+ 
+    for (uint32_t i = 0; i < layers; i++) {
+-      if (z_scale) {
++      if (setup->z_scale) {
+          float t = (static_cast<float>(i) + 0.5f) / static_cast<float>(layers);
+          r3d_coord_z(cmd, cs, t * (src1_z - src0_z) + src0_z);
+       } else {
+-         ops->src(cmd, cs, &src, i, filter, dst_format);
++         ops->src(cmd, cs, &src, i, filter, setup->dst_format);
+       }
+-      ops->dst(cs, &dst, i, src_format);
++      ops->dst(cs, &dst, i, setup->src_format);
+       ops->run(cmd, cs);
+    }
+ 
+-   ops->teardown(cmd, cs);
+-
+    trace_end_blit_image(&cmd->trace, cs);
+ }
+ 
++template <chip CHIP>
++static void
++tu6_blit_image(struct tu_cmd_buffer *cmd,
++               struct tu_image *src_image,
++               struct tu_image *dst_image,
++               const VkImageBlit2 *info,
++               VkFilter filter)
++{
++   struct tu_blit_image_setup setup =
++      tu6_blit_image_prepare<CHIP>(src_image, dst_image, info, filter);
++
++   tu6_blit_image_emit_setup<CHIP>(cmd, src_image, dst_image, &setup);
++   tu6_blit_image_region<CHIP>(cmd, src_image, dst_image, info, filter, &setup);
++   setup.ops->teardown(cmd, &cmd->cs);
++}
++
+ template <chip CHIP>
+ VKAPI_ATTR void VKAPI_CALL
+ tu_CmdBlitImage2(VkCommandBuffer commandBuffer,
+@@ -2952,22 +2992,62 @@ tu_CmdBlitImage2(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_image, src_image, pBlitImageInfo->srcImage);
+    VK_FROM_HANDLE(tu_image, dst_image, pBlitImageInfo->dstImage);
+ 
+-   for (uint32_t i = 0; i < pBlitImageInfo->regionCount; ++i) {
+-      /* can't blit both depth and stencil at once with D32_S8
+-       * TODO: more advanced 3D blit path to support it instead?
+-       */
+-      if (src_image->vk.format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+-          dst_image->vk.format == VK_FORMAT_D32_SFLOAT_S8_UINT) {
+-         VkImageBlit2 region = pBlitImageInfo->pRegions[i];
+-         u_foreach_bit(b, region.dstSubresource.aspectMask) {
+-            region.srcSubresource.aspectMask = BIT(b);
+-            region.dstSubresource.aspectMask = BIT(b);
+-            tu6_blit_image<CHIP>(cmd, src_image, dst_image, &region, pBlitImageInfo->filter);
++   bool batch_setup = pBlitImageInfo->regionCount > 1;
++   const bool split_aspects =
++      src_image->vk.format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
++      dst_image->vk.format == VK_FORMAT_D32_SFLOAT_S8_UINT;
++   struct tu_blit_image_setup first = {};
++
++   if (batch_setup && !split_aspects) {
++      first = tu6_blit_image_prepare<CHIP>(src_image, dst_image,
++                                           pBlitImageInfo->pRegions,
++                                           pBlitImageInfo->filter);
++      for (uint32_t i = 1; i < pBlitImageInfo->regionCount; ++i) {
++         const VkImageBlit2 *region = pBlitImageInfo->pRegions + i;
++         struct tu_blit_image_setup current =
++            tu6_blit_image_prepare<CHIP>(src_image, dst_image, region,
++                                         pBlitImageInfo->filter);
++         if (region->srcSubresource.aspectMask !=
++                pBlitImageInfo->pRegions->srcSubresource.aspectMask ||
++             region->dstSubresource.aspectMask != first.dst_aspect ||
++             current.ops != first.ops ||
++             current.src_format != first.src_format ||
++             current.dst_format != first.dst_format ||
++             current.copy_rot != first.copy_rot ||
++             current.blit_param != first.blit_param ||
++             current.z_scale != first.z_scale) {
++            batch_setup = false;
++            break;
+          }
+-         continue;
+       }
+-      tu6_blit_image<CHIP>(cmd, src_image, dst_image, pBlitImageInfo->pRegions + i,
+-                     pBlitImageInfo->filter);
++   } else if (split_aspects) {
++      batch_setup = false;
++   }
++
++   if (batch_setup) {
++      tu6_blit_image_emit_setup<CHIP>(cmd, src_image, dst_image, &first);
++      for (uint32_t i = 0; i < pBlitImageInfo->regionCount; ++i)
++         tu6_blit_image_region<CHIP>(cmd, src_image, dst_image,
++                                     pBlitImageInfo->pRegions + i,
++                                     pBlitImageInfo->filter, &first);
++      first.ops->teardown(cmd, &cmd->cs);
++   } else {
++      for (uint32_t i = 0; i < pBlitImageInfo->regionCount; ++i) {
++         /* can't blit both depth and stencil at once with D32_S8
++          * TODO: more advanced 3D blit path to support it instead?
++          */
++         if (split_aspects) {
++            VkImageBlit2 region = pBlitImageInfo->pRegions[i];
++            u_foreach_bit(b, region.dstSubresource.aspectMask) {
++               region.srcSubresource.aspectMask = BIT(b);
++               region.dstSubresource.aspectMask = BIT(b);
++               tu6_blit_image<CHIP>(cmd, src_image, dst_image, &region, pBlitImageInfo->filter);
++            }
++            continue;
++         }
++         tu6_blit_image<CHIP>(cmd, src_image, dst_image, pBlitImageInfo->pRegions + i,
++                        pBlitImageInfo->filter);
++      }
+    }
+ 
+    if (dst_image->lrz_layout.lrz_total_size) {

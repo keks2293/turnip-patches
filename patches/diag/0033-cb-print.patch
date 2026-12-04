@@ -1,0 +1,57 @@
+Print the per-render-pass concurrent-binning decision.
+
+tu7_emit_concurrent_binning_start() records which check took concurrent binning away
+from a render pass in cmd->state.rp.cb_disable_reason and emits
+CP_THREAD_CONTROL(BR | CONCURRENT_BIN_DISABLE); tu7_emit_concurrent_binning() is the
+path that keeps it. Neither says so at run time, so a CB measurement cannot tell
+"the steer is inert" from "this pass is not a CB candidate". Prints one line per
+pass under TU_DEBUG=perf, with the tile count and the binning verdict from the
+same vsc config the decision read.
+
+Diagnostic only: never part of a release tree. Used by
+results/rp-concurrent-binning.log on top of release-27.0.0-p63.
+---
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 01cd7978df5..c7a8658656f 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -3360,6 +3360,24 @@ tu7_emit_concurrent_binning_start(struct tu_cmd_buffer *cmd,
+ 
+      tu_add_cb_barrier_info(cmd);
+ 
++     /* Diagnostic only (never in a release tree): name the check that took
++      * concurrent binning away from this render pass, with the tile count that
++      * would have been binned, so a CB measurement can say whether the steer was
++      * inert or the pass simply was not a CB candidate.
++      */
++     if (TU_DEBUG(PERF)) {
++        const struct tu_vsc_config *diag_vsc =
++           tu_vsc_config(cmd, cmd->state.tiling);
++        fprintf(stderr,
++                "CB disabled: reason=%s tiles=%ux%u bin_possible=%d "
++                "bin_useful=%d gmem_layout=%u\n",
++                cmd->state.rp.cb_disable_reason ? cmd->state.rp.cb_disable_reason
++                                                : "<unset>",
++                diag_vsc->tile_count.width, diag_vsc->tile_count.height,
++                diag_vsc->binning_possible, diag_vsc->binning_useful,
++                (unsigned) cmd->state.gmem_layout);
++     }
++
+      return false;
+   }
+ 
+@@ -3371,6 +3389,14 @@ tu7_emit_concurrent_binning(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+ {
+    assert(!cmd->state.renderpass_cb_disabled);
+ 
++   /* Diagnostic only (never in a release tree): the other half of the pair. */
++   if (TU_DEBUG(PERF)) {
++      const struct tu_vsc_config *diag_vsc =
++         tu_vsc_config(cmd, cmd->state.tiling);
++      fprintf(stderr, "CB enabled: tiles=%ux%u\n",
++              diag_vsc->tile_count.width, diag_vsc->tile_count.height);
++   }
++
+    tu7_thread_control(cs, CP_SET_THREAD_BOTH);
+ 
+    /* Increment timestamp to make it unique in subsequent commands */

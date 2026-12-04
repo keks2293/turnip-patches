@@ -1,0 +1,26 @@
+Targeted Vulkan CTS for patch 0030 (A740, 2026-11-30)
+=====================================================
+
+date: 2026-11-30
+cts_commit: 05ca62dcffe1353d8e058a6a9d759e3fa1007449 (Vulkan CTS 1.4.7)
+cts_target: vulkan_headless, deqp-vk, video tests disabled
+icd: out/small-rp-profiled/freedreno_icd.hostout.json
+driver_sha256: 9266d6cad34f463c0d08c0a3be31c26cb552f3841f206304a6422c09f1640667
+autotune_env: TU_AUTOTUNE_ALGO=profiled (no TU_AUTOTUNE_FLAGS)
+cases_sha256: de3c38dc23cb4e6b170da3f69c3e0ff01c320df37884edd6ed79219ce0bc45f6
+cases_total: 953
+runner: scripts/run-cts.sh
+raw_qpa: results/raw/cts-0030-profiled-20261130/0030-profiled.qpa
+raw_stdout: results/raw/cts-0030-profiled-20261130/0030-profiled.stdout.log
+
+Result
+------
+  Pass           553
+  NotSupported   400
+  Fail             0
+
+This matches the earlier targeted baseline result
+(`results/cts-a740-opt-no0009.log`: 553 Pass / 0 Fail / 400 NotSupported).
+The case list is byte-identical (same cases_sha256) and the candidate driver
+differs from the baseline only by `patches/0030-turnip-profiled-small-rp.patch`.
+Full CTS is still a separate gate; no game/Wine run and no FPS claim.

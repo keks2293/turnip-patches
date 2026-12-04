@@ -1,0 +1,38 @@
+Command-stream census: deciding a tiny render pass costs a counter pair (0059/0060)
+
+Workload `cmdbuf` (out/bench/a740-candidates-bench): 32 render passes per command buffer,
+one clear draw each, each followed by a colour-attachment barrier.  All 32 are answered SYSMEM
+by the bandwidth estimator whether it is asked or not - with the cutoff lifted, `TU_DEBUG=autotune-bw`
+prints `selecting SYSMEM` for every one of them on the diagnostic build:
+
+  ICD=$PWD/out/rmw-coalesce-diag/freedreno_icd.hostout.json
+  env VK_DRIVER_FILES=$ICD VK_ICD_FILENAMES=$ICD TU_DEBUG=autotune-bw \
+    TU_AUTOTUNE_FLAGS=rmw_coalesce,tune_small out/bench/a740-candidates-bench cmdbuf
+
+so the packet difference below cannot come from a different mode.  Both arms are one .so
+(small-rp-decide), the last submit of the run decoded by cffdump:
+
+  FD_RD_DUMP=enable FD_RD_DUMP_PATH=<dir> /var/home/armada/opencode/turnip-patches/out/bench/a740-candidates-bench cmdbuf
+  podman run -e RNN_PATH=/reg -v <dir>:/rd -v /tmp/opencode/mesa27-modefix/src/freedreno/registers:/reg -v /tmp/opencode/mesa27-modefix:/mesa localhost/mesa-build-fedora44-wsi-glslang-vulkan \
+    /mesa/build-a740/src/freedreno/decode/cffdump /rd/<last submit>.rd
+
+1. Packets per render pass (cmdstreams in the submit: 32 refused, 33 decided)
+
+   arm          pass 1   pass 2
+   refusal          24       24
+   decided          26       26
+
+2. Packet histogram of the whole submit, arms differ in one line only:
+
+   CP_EVENT_WRITE7                       768 ->    833  (+65)
+   total packets                        2184 ->   2249
+
+Reading.  Two more CP_EVENT_WRITE7 per render pass, and nothing else: that is the sample-counter
+pair the estimator needs, emitted because a pass that is being decided must report its own samples.
+Every other packet class is untouched, which is the other half of the claim - the decision did not
+change the render pass, only the instrumentation attached to it.  The time that costs, on the same
+workload, is in results/rp-mode-small-rp.log sec. 6 (+0.5% to +0.8% gpu_ns, all 32 passes staying
+in SYSMEM), to be set against the 9% to 22% a wrong mode costs on a small pass that does flip.
+
+Raw decoded dumps and histograms: results/raw/rp-bench/cs-smallrp/ (gitignored).
+Regenerate: scripts/rp-cs-smallrp-census.sh

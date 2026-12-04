@@ -1,0 +1,72 @@
+0026 forced non-generic GMEM clear diagnostic (A740, 2026-11-30)
+================================================================
+
+Scope
+-----
+Driver-only correctness check.  No game/Wine run and no FPS claim.  The probe
+is tests/a740-clear-attachments-probe.c with deterministic 512x512 buffers,
+two-attachment/three-rect, three-layer multiview and D32S8 cases; output is
+pass/fail by pixel comparison.
+
+Goal
+----
+0026 changes only tu7_generic_clear_attachment(), which is called from
+tu7_emit_subpass_clear() only when has_generic_clear is true.  This run forces
+that property off at runtime and confirms the non-generic GMEM clear path is
+unchanged by 0026.
+
+Diagnostic patch
+----------------
+patches/diag/0032-no-generic-clear-diag.patch
+sha256 998db3a33bae9997dc411168d55c75894f61d2986fc7dc9c629391998c4928ab
+
+The patch extends TU_FORCE_PROPS with "no_<prop>" syntax.  Setting
+TU_FORCE_PROPS=no_has_generic_clear prints:
+
+  TU: info: TU_FORCE_PROPS: no_has_generic_clear=false
+
+The false is the value assigned to has_generic_clear.  With this flag,
+tu_emit_subpass_begin_gmem() emits non-generic clears from
+tu_clear_gmem_attachment(), while tu7_emit_subpass_clear() is skipped.
+
+Artifacts (built in podman, -j2, build/ccache under /tmp)
+---------------------------------------------------------
+0025 control source: 64c0737ea71 (tu_device.cc plus diagnostic patch only)
+  out/nongeneric-0025/libvulkan_freedreno.so
+  sha256 3e172434a436547018635d1041c176686ffcdfa48013ebbc44bff33fcbaba52f
+
+0026 candidate source: 8da038bc5e4 (0026 plus diagnostic patch)
+  out/nongeneric-0026/libvulkan_freedreno.so
+  sha256 59f6226e20d8b445a7d9bc23a03b3e2a32448546de67ace0b04ceeef7624af42
+
+Probe binary:
+  out/bench/a740-clear-attachments-probe
+  sha256 ce0a669c170fdc8729c69cc8860baf2d4c8a7c24fdb9e9b96a4693afee3d9641
+
+Results
+-------
+Both runs used VK_DRIVER_FILES/VK_ICD_FILENAMES pointing at the matching ICD,
+TU_DEBUG=gmem and TU_FORCE_PROPS=no_has_generic_clear.  Raw logs:
+  results/raw/nongeneric-clear-0025.log
+  results/raw/nongeneric-clear-0026.log
+  results/raw/nongeneric-clear-0025-rd.log
+  results/raw/nongeneric-clear-0026-rd.log
+
+0025 control:
+  two-attachments/three-rects: bad=0 (inside=0 outside=0) => PASS (both color cases)
+  multiview/two-rects: bad=0 (inside=0 outside=0) => PASS
+  d32s8/two-rects: bad_depth=0 bad_stencil=0 => PASS
+  RESULT: PASS
+
+0026 candidate:
+  two-attachments/three-rects: bad=0 (inside=0 outside=0) => PASS (both color cases)
+  multiview/two-rects: bad=0 (inside=0 outside=0) => PASS
+  d32s8/two-rects: bad_depth=0 bad_stencil=0 => PASS
+  RESULT: PASS
+
+Conclusion
+----------
+The non-generic GMEM clear path gives identical pixel results before and after
+0026.  This closes the "forced non-generic GMEM clear" validation debt without
+changing any production driver behavior.  The diagnostic patch is opt-in only
+and is not part of the released 0015-0026 stack.

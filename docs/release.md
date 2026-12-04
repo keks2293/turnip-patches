@@ -1,0 +1,347 @@
+# How a driver release is made here
+
+A release here is a build of the driver plus the source bundle that reproduces
+it. Nothing is published that was not run on the device first: the asset is the
+exact binary that produced the log referenced in its notes.
+
+## What goes into a release
+
+| asset | contents |
+|---|---|
+| `Turnip_<ver>.zip` | `libvulkan_freedreno.so` (unstripped, the tested bytes), `freedreno_icd.json` with `library_path` pointing at the same directory, `meta.json` (driver-manager metadata, `schemaVersion 1`), `README.txt` (install, what the patches do, how it was checked, known limits), `SHA256SUMS` |
+| `turnip-<ver>-source-bundle.tar.gz` | the patch files of `patches/RELEASE-STACK.txt` (the set that is in the shipped line, written by `scripts/dump-patch-stack.py`) and that list itself, `patches/PATCHES.md`, `HOW-TO-APPLY.txt` (Mesa base commit, sha256 of the applied diff, build command, resulting `.so` hash), `SHA256SUMS-patches`. The list, not a glob over `patches/`: that directory also carries candidates that are not in the line (0030, 0033, 0034, 0036-0042, 0044-0047, 0052), and 0045/0046 are alternatives to each other, so a glob is not a set one can apply. Inside the bundle the set is contiguous enough that the sorted glob in `HOW-TO-APPLY.txt` reproduces it, and `scripts/make-release.sh` installs the bundle that way before publishing. The ArmadOS image trio lives in `patches/armada/` since 2026-12-03, so no release carries a device-image workaround (0001 stops the graphics/sparse cross-sync, 0002 adds an A830 id, 0003 changes ir3 const lowering - none of them belongs in a driver a stranger installs). |
+
+Naming follows the Vulkan driver releases people are used to comparing against
+(`Turnip_v27.0.0-R2.zip` and friends). The tag carries the Mesa version and the
+patch level: `27.0.0-devel-p14`.
+
+Do not ship a stripped `.so` as the primary asset: the point of publishing a
+devel build is that a bug report can be turned into a stack trace. Stripping
+saves 1.5 MB of 11 MB and costs the symbols.
+
+## Checklist before publishing
+
+1. The tree that gets built is the ship tree: no measurement code in it. The
+   experiment patches (`experiments/exp-14-image-inventory.patch`,
+   `exp-15-b2i-sync-env-bundle.patch`) are what must NOT be there - exp-14
+   prints one line per image created, so a log of a game session becomes
+   several megabytes and the driver is doing I/O in `vkCreateImage`.
+   Check the env knobs are gone from the tree:
+   `grep -rn "TU_IMG_INV\|TU_B2I_SYNC" src/freedreno/` prints nothing.
+2. The build is reproducible. Rebuild the same tree twice, the sha256 of
+   `libvulkan_freedreno.so` must be identical:
+
+   ```sh
+   podman run --rm -v <src>:/mesa:Z -v <builddir>:/build:Z \
+     -v /tmp/opencode/ccache:/ccache:Z -e CCACHE_DIR=/ccache \
+     localhost/mesa-build-fedora44-wsi-glslang-vulkan \
+     bash -c 'ninja -C /build -j2 src/freedreno/vulkan/libvulkan_freedreno.so'
+   ```
+
+   Mount points are not free choice: `meson` recorded the source and build directories
+   into `build.ninja` when the tree was configured, and a regenerate that cannot see them
+   dies with `Neither source directory ... contain a build file meson.build` or with an
+   `Unhandled python OSError` on a temp directory under the recorded build path. Read them
+   from line 57 of `build.ninja` (`meson --internal regenerate <src> <builddir>`) and
+   mount those. As of 2026-12-03 the working build dirs are `/tmp/opencode/mesa27-build`
+   (the p14 line) and `/tmp/opencode/mesa27-msaa-store-build` (configured as `/mesa` and
+   `/build`).
+
+   The last rebuild after removing exp-14 gave the same hash as the build
+   before it, which is what says the removal did not change the driver.
+3. The test suite runs on exactly this binary, on the device, with the game
+   closed: `tests/rp6-vkd3d-sparse-test --ver <hash12> --checks` -
+   94 EXACT / 0 MISMATCH, plus the layout probe verdicts. Log into `results/`.
+4. Record the hashes, all of them, in `results/test-<patch>-ship.log` and in
+   the release notes:
+   - the `.so` sha256 (the primary identity - it is what a user can verify);
+   - the Mesa base commit (`git -C <src> rev-parse HEAD`) and `meson-version`
+     from `--buildinfo` in `vulkaninfo`;
+   - `sha256` of `git diff <base>` over the applied tree - this pins the source
+     of a build whose tree is not committed anywhere, and it lets a third party
+     check that the published patches produce the published binary;
+   - the sha256 of every patch file, so the bundle can be verified on its own.
+5. Every number in the release notes must point at a file in this repository
+   (a log, a script, a patch header). If a number came from a run whose raw log
+   is not committed, say so and say how to re-measure it - see the "how to
+   reproduce" block at the end of `results/test-0014-inventory-ab.log`.
+6. The game A/B is not a gate for a release. It is not a usable signal on this
+   device (GPU clock ramping dominates the frame time - `docs/fdperf-a7xx.md`),
+   so the notes state the memory and byte-exactness results instead, and say
+   what was not measured.
+7. The bundle is installed before it is published, not after. Extract the
+   source bundle somewhere and run its own `HOW-TO-APPLY.txt` loop against a
+   clean clone of the base commit: every patch must pass `git apply --check`
+   with no `--3way` and no fuzz, and the `git diff <base> | sha256sum` of the
+   result is the number that goes into `HOW-TO-APPLY.txt`. A patch that was
+   hand-assembled from a head and a body diff is the usual way this fails.
+   Hashing the bench tree instead of the re-applied tree is the other one: the
+   bench tree is what the compiler saw, but it is not reproducible by anyone
+   else, and it drifts the moment a patch is re-exported.
+
+## Provenance of `27.0.0-devel-p14`
+
+What shipped is the tested binary: `.so` `c17d02bcaae9a960a1350d98b81786dd75f1b5149cc79cb52b0409b59c345815`,
+94 EXACT / 0 MISMATCH in `results/test-0014-ship.log`.
+
+The tree hash recorded for the build tree at build time,
+`70c46b7d9d97ab851328857a4fcba455214ccef489019a28fd4801ef0bd79177`, is **not**
+reproducible from the published patches, and `HOW-TO-APPLY.txt` says so. It was
+recorded before two corrections to the stack on 19.11:
+
+* `0002` was re-exported from the Mesa 26.2.3 form (which upstream 27 rejects:
+  `git apply --check` fails, and two of its three ids are already upstream)
+  into the Mesa 27 form that adds only the KGSL base id `0x44050000`;
+* `0014` carried one blank context line in the `tu_image.cc` hunk that
+  `6dfa32a85f91` does not have and no patch of 0001-0013 adds, so the published
+  file failed `git apply --check` on its own base - fixed, note in the patch
+  header, added and removed lines untouched.
+
+Re-applying the published bundle into a clean clone of `6dfa32a85f91` (14/14
+patches pass `git apply --check`, 9 files change) gives
+`93ab719ce512c622b75d5a8ae487392ea959de127677dfc57e12feb5a8d1e065`. Against the
+applied-stack tree kept on the bench from that day the two trees differ in one
+file of 11798: `freedreno_devices.py`, the A830 KGSL id line. So the driver
+logic of the shipped binary is reproduced by these patches byte for byte; the
+id-table row is what a rebuild would add, and an A740 never looks it up.
+
+**After p14.** 0009 was dropped from the working patch set on 30.11.2026
+(`patches/dropped/`, `docs/re4-nv12-ab-kit.md`). The published p14 and its
+hashes are historical and unchanged; no new release has been published for
+the 0009-less stack. A future release tag must not reuse the p14 note as if it
+described the current stack. 0009 was restored on 04.12.2026 after
+`tests/a740-nv12-bench.c` priced the layout natively (`results/nv12-0009-ab.log`,
+`patches/dropped/README.md`); the p62 stack is the first one to carry it again.
+
+## Provenance of `27.0.0-devel-p61`
+
+Released 2026-12-03. `.so` `a4bf28990f8dd7643f288b2c718b8b35e0fda0090b749f8fd9bf663a8e76d835`,
+base Mesa `27.0.0-devel` @ `adb5358d556acb53ac6891675b0dbc65a24d0fb7` (upstream `main` of
+that day, 727 commits past the p14 base `6dfa32a85f91`), stack of 32 patches:
+0004-0008, 0010-0026, 0048, 0050, 0051, 0053, 0056-0061. No ArmadOS image patch.
+
+Published assets, as they sit on the release page (`sha256`, so a reader can tell whether
+the file they downloaded is the file that was checked):
+
+| asset | sha256 |
+|---|---|
+| `Turnip_27.0.0-devel_p61.zip` | `b278f4d99cf42ea4a859d7df7b0141dff6311a5fef9f96969db3a304b75093aa` |
+| `turnip-p61-source-bundle.tar.gz` | `eb1714bd551f353391f8bec540e59e75807cc2196a81212b72587d8e55fbe71d` |
+
+Both were re-downloaded after publishing and checked: `SHA256SUMS` inside the zip passes, the
+library inside it is the `a4bf28990f8d...` above, and `VK_DRIVER_FILES` pointing at the
+extracted zip gives `deviceName = Turnip Adreno (TM) 740` with `driverInfo = Mesa
+27.0.0-devel` on the device.
+
+For the first time the bundle reproduces the built tree rather than something close to it:
+`scripts/make-release.sh` applies the staged patch files into a detached branch at the base
+commit with plain `git apply`, hashes `git diff <base>`
+(`26deecfbbbeb5c54676d272a3775309ef50b9bd370b0fa4104833684b91b90d4`, 17 files) and requires
+that tree to be identical to the branch the library was built from (`git diff` empty)
+before it writes an asset. So this release has no "what this bundle does not reproduce"
+paragraph; the p14 one above stays as the history of the release it describes.
+
+Gate: `rp6-vkd3d-sparse-test` on the shipped library, 94 EXACT / 0 MISMATCH, the layout
+verdicts the same set p14 recorded - `results/test-release-2700.log`. The targeted Vulkan
+CTS subset was **not** run for this release: a run was started and stopped on the
+operator's decision, its raw logs are incomplete and are cited nowhere. The GPU-time numbers
+of this stack were measured on the pre-rebase line (base `fc930002fc5`) and every patch
+header points at its own log; none was re-measured on `adb5358d556`, so the release claims
+no frame-time delta for this build. Re-measuring is `scripts/run-rp-bench-ab.sh` and
+`scripts/msaa-store-bench.sh` under the rules of
+`docs/a740-code-audit-2026-12-01.md` section 12.30.
+
+What the rebase exposed, written down so it cannot repeat silently:
+`patches/0014-*.patch` had not matched the shipped driver since 2026-11-25, and the measured
+line carried the `exp-14` image-instrumentation block (`TU_IMG_INV`, one `getenv()` per
+`vkCreateImage`) that was to be removed after its run. Both are described in
+`patches/PATCHES.md`, and the release set is now generated from the shipped commits by
+`scripts/dump-patch-stack.py` instead of being hand-edited.
+
+## Provenance of `27.0.0-devel-p62`
+
+Released 2026-12-04. `.so` `6041d017ab962292665fe04e0c2b2869346b54b4fd32a29cb1a1b6ca61a4151a`,
+base Mesa `27.0.0-devel` @ `adb5358d556acb53ac6891675b0dbc65a24d0fb7` (the p61 base,
+unchanged), stack of 33 patches: the p61 set plus `0009` restored into its numbered
+position. No ArmadOS image patch, no measurement code.
+
+The only content change against p61 is 0009: NV12 images created with
+`VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT` keep `TILE6_3` and lose only UBWC, instead of
+being dropped to linear. Priced natively before shipping - `tests/a740-nv12-bench.c`,
+ABBA against the p61 library, 3 rounds, all six runs dominant 680 MHz
+(`results/nv12-0009-ab.log`): mutable NV12 texel path -17.55% gpu_ns (the delta is 15x
+the candidate's own spread), the plain-tiled <-> mutable layout-mismatch copy -53.75%
+(216x), the untouched plain control -0.91% (inside noise), `mem_bytes` +0.5%. The
+bench also checks the byte-exactness of the plane views (`R8_UNORM` luma, `R8G8_UNORM`
+chroma) over the tiled mutable image on every run, which is the gate
+`patches/dropped/README.md` set for the restore.
+
+Two stack files moved for the round trip, each verified against the built tree rather
+than asserted: `0009` is the original file unchanged (its hunk lives in the pre-0050
+context at its sorted position), and `0050`'s `tu_image.cc` hunk lost the
+`force_linear_tile = true;` context line that 0009 deletes. The line was rebuilt from
+the 33 files rather than grown (`scripts/apply-patch-stack.sh`, branch
+`release-27.0.0-p62` @ `14f9e7b569e708bde9e27d393372021b931fe544`), and its tree
+`1dd0d09be2ead0396defe11251530a6fd51dfa7a` is the tree the compiler saw, byte for byte.
+
+Assets, as they sit on the release page:
+
+| asset | sha256 |
+|---|---|
+| `Turnip_27.0.0-devel_p62.zip` | `4ad3cdc37461c72ca1839959b4eab7425a5662f225aeccdb03af5955fb0d8c8c` |
+| `turnip-p62-source-bundle.tar.gz` | `3f401a9ac01ad0f610943a4a4b31b32f96903461770a3542f69755f7694ea8b1` |
+
+The bundle was installed before publishing: the staged files applied into a detached
+branch at the base with plain `git apply` (no `--3way`, no fuzz, 33/33 pass),
+`git diff <base>` of the re-applied tree is
+`c2d7de442051fcdc07848e6fee42244169e1750a11f2b978bb191d1fd15ca801` (17 files), and that
+tree is identical to `release-27.0.0-p62` (`git diff` empty, checked by
+`scripts/make-release.sh --line`). The library was built twice from the same tree and
+the two `.so` files hash identical (checklist 2). Gate: `rp6-vkd3d-sparse-test` on
+exactly this library, 94 EXACT / 0 MISMATCH - `results/test-p62-ship.log`. Targeted
+Vulkan CTS: not run for this release. No game, and no frame-time claim: the numbers
+above are gpu_ns medians of deterministic workloads.
+
+Both assets were re-downloaded after publishing and checked: the zip hashes to the
+`4ad3cdc37461...` above, `SHA256SUMS` inside it passes on all four files, and
+`VK_DRIVER_FILES` pointing at the extracted zip gives `deviceName = Turnip Adreno
+(TM) 740` with `driverInfo = Mesa 27.0.0-devel` on the device.
+
+## Provenance of `27.0.0-devel-p63`
+
+Released 2026-12-04. `.so` `4bbd4fb62879617efd27a97584ce45686d34dad43797c3eaa6ddb9b1f981660f`,
+base Mesa `27.0.0-devel` @ `adb5358d556acb53ac6891675b0dbc65a24d0fb7` (the p61/p62 base,
+unchanged), stack of 34 patches: the p62 set plus `0062`. No ArmadOS image patch, no
+measurement code.
+
+The only content change against p62 is 0062 (numbered 0043 while it was a candidate): in
+a simple multi-layer single-plane slow GMEM store, `CCU_CLEAN_COLOR` is emitted once after
+the layer loop instead of after every `CP_BLIT`. Priced on this base before shipping -
+`tests/a740-cp-store-bench.c`, ABBA against the p62 library, `TU_DEBUG=gmem`, every run
+dominant 680 MHz (`results/bench-0062-cp-store.log`): -0.96% gpu_ns at 8 layers/517x293
+(5.5x the run-to-run floor), -1.04% at 16 layers/517x293 (7.7x), -7.63% at 16 layers/13x11
+(3.0x), about 80-115 ns per deferred clean, and +2.14% (inside the floor) at 4
+layers/13x11. The four control cells of the same shapes without `TU_DEBUG=gmem` are inside
+their floors, which is what a path that is not entered looks like: the first pricing
+attempt of this patch was run without that variable and was blind for exactly that reason
+(no submit carried a `CP_BLIT`). Packet evidence on this base, decoded with a cffdump
+built from the same source with `-Dtools=freedreno` (`results/rd-0062-counts.log`): 16
+`CP_BLIT` on both arms, 16 in-render cleans in the baseline against 1 in the candidate,
+sitting just before `RM6_BIN_RENDER_END`.
+
+Two things moved for the renumber, each verified against the built tree rather than
+asserted: the file was renamed `0043-...` -> `0062-...` because its hunk context is the
+layer loop 0048 restructures, so the sorted apply order that `HOW-TO-APPLY.txt` uses has
+to place it after 0048; `0049`, the number the sorted order would have offered next,
+belongs to the deleted sparse-layout-gate candidate and is not reused. The patch body is
+unchanged. The line was rebuilt from the 34 files rather than grown
+(`scripts/apply-patch-stack.sh`, branch `release-27.0.0-p63` @
+`fa0d73fd76efea949d363f59ba67be0bc05b7ea4`), and its tree
+`fd1f7d9b1b676f2a4fccdf1d5a93f934f4bd4aef` is the tree the compiler saw, byte for byte.
+
+Assets, as they sit on the release page:
+
+| asset | sha256 |
+|---|---|
+| `Turnip_27.0.0-devel_p63.zip` | `e07aac8c010e8774edeed3b646978a3fad564d469bfbbde6c85c3b26d534a481` |
+| `turnip-p63-source-bundle.tar.gz` | `ffd1b83b9859cbf41b95003376bd19d794e39b98022265178734861e28b6886e` |
+
+The bundle was installed before publishing: the staged files applied into a detached
+branch at the base with plain `git apply` (no `--3way`, no fuzz, 34/34 pass), `git diff
+<base>` of the re-applied tree is
+`d25342f4ee7f47a8346f483df340e91cfc3b2e08119d99f5acaaca31d0255d36` (17 files), and that
+tree is identical to `release-27.0.0-p63` (`git diff` empty, checked by
+`scripts/make-release.sh --line`). The library was built three times from that tree and
+the three `.so` files hash identical (checklist 2). Gate: `rp6-vkd3d-sparse-test` on
+exactly this library, 94 EXACT / 0 MISMATCH - `results/test-p63-ship.log`. The store
+paths 0062 changes are byte-checked by `tests/a740-gmem-store-layers-probe.c`
+(`bad_bytes=0`) and `tests/a740-msaa-store-layers-probe.c` (`bad_bytes=0`, same colour hash
+as the p62 baseline). Targeted Vulkan CTS: not run for this release. No game, and no
+frame-time claim: the numbers above are gpu_ns medians of deterministic workloads.
+
+Both assets were re-downloaded after publishing and checked: the zip hashes to the
+`e07aac8c010e...` above, `SHA256SUMS` inside it passes on all four files, and
+`VK_DRIVER_FILES` pointing at the extracted zip gives `deviceName = Turnip Adreno
+(TM) 740` with `driverInfo = Mesa 27.0.0-devel` on the device. The same extracted
+library also runs both layer stores byte-exact (`a740-gmem-store-layers-probe` and
+`a740-msaa-store-layers-probe`, `bad_bytes=0`, the MSAA colour hash
+`7eccacea860c9703` that the p62 baseline produces).
+
+## Provenance of `27.0.0-devel-p64`
+
+Released 2026-12-04. `.so` `304b3e86fee311cd0bad475ec7b272be5e68f327fc853c8da85e509e70f3f164`,
+base Mesa `27.0.0-devel` @ `adb5358d556acb53ac6891675b0dbc65a24d0fb7`, the same 34-patch
+set as p63, same membership. No ArmadOS image patch, no measurement code.
+
+p64 changes no behaviour. It closes a defect that p63 shipped: 0009 deletes
+`force_linear_tile = true;` from the planar NV12 branch, but the comment above the branch
+still said "We have to fall back to linear always", and the `perf_debug()` in it still said
+"Disabling UBWC and tiling" - both describe a demotion that no longer happens, and the
+message would misreport a `TU_DEBUG=perf` log. The two texts now say what the code does:
+the image loses UBWC, the plane geometry does not depend on the view, the tiles stay.
+
+The p63 -> p64 diff is 5 insertions / 4 deletions in one file
+(`src/freedreno/vulkan/tu_image.cc`). Two patches were re-exported only because their hunk
+context touches that comment: `0014` and `0050`; their bodies are unchanged. The line was
+rebuilt from the 34 files rather than grown (`scripts/apply-patch-stack.sh`, branch
+`release-27.0.0-p64` @ `f3aac351dae`), tree
+`82459a5b89c67a5ceb8c57e2ee19562e3bfbc011`, which is the tree the compiler saw.
+
+Assets, as they sit on the release page:
+
+| asset | sha256 |
+|---|---|
+| `Turnip_27.0.0-devel_p64.zip` | `2c762d65b996b669cabdf0a66f9c724ee813b1f3e9f5dc0bfb65185dff1d8f23` |
+| `turnip-p64-source-bundle.tar.gz` | `4b45ae8890b20db508a98c914f9d53a28d6b876489b90492f2aa57fa41232283` |
+
+The bundle was installed before publishing: the staged files applied into a detached
+branch at the base with plain `git apply` (no `--3way`, no fuzz, 34/34 pass), `git diff
+<base>` of the re-applied tree is
+`840d87eaf9ef36e911eef406d48f2ee684352266c014f74e0e1558b6bc63722a` (17 files), and that
+tree is identical to `release-27.0.0-p64` (checked by `scripts/make-release.sh --line`).
+The library was built twice from that tree and the two `.so` files hash identical
+(checklist 2). Gate: `rp6-vkd3d-sparse-test` on exactly this library, 94 EXACT / 0
+MISMATCH - `results/test-p64-ship.log`. Targeted Vulkan CTS: not run for this release.
+No measurement was re-run, because comment and format string are the entire change; the
+perf evidence for 0009 stays `results/nv12-0009-ab.log` and the 0009 header.
+
+Both assets were re-downloaded after publishing and checked: the zip hashes to the
+`2c762d65b996...` above, the bundle to `4b45ae8890b2...`, `SHA256SUMS` inside the zip
+passes on all four files, `VK_DRIVER_FILES` pointing at the extracted zip gives
+`deviceName = Turnip Adreno (TM) 740` with `driverInfo = Mesa 27.0.0-devel` on the
+device, and the sparse/layout suite re-run on the extracted library gives 94 EXACT /
+0 MISMATCH. So the published bytes are the bytes that passed.
+
+## Publishing
+
+The release is created over the API, so it needs a token; SSH alone can push
+the tag but cannot create a release or upload assets.
+
+`scripts/make-release.sh <so> <mesa-tree> <base-sha> <level> --line <branch> --sparse ...
+--cts ... --vulkan ...` stages both assets, installs the bundle it just built (checklist 7)
+and refuses to write anything if the tree still has measurement code or the re-applied tree
+is not the built one; it prints the commands below with its paths filled in.
+
+```sh
+gh auth login --hostname github.com --git-protocol ssh --web   # device flow
+git tag -a 27.0.0-devel-p14 -m "Turnip 27.0.0-devel, patch stack 0001-0014" <commit>
+git push origin 27.0.0-devel-p14
+gh release create 27.0.0-devel-p14 \
+  --title "Turnip 27.0.0-devel + patch stack 0001-0014 (Adreno A7xx)" \
+  --notes-file /tmp/opencode/release-notes.md \
+  /tmp/opencode/release-bundle.zip#Turnip_27.0.0-devel_p14.zip \
+  /tmp/opencode/turnip-p14-source-bundle.tar.gz
+```
+
+`gh release create` with an existing tag works; the tag must be pushed first so
+that the release points at a commit that exists on the remote.
+
+## History
+
+| tag | date | note |
+|---|---|---|
+| `27.0.0-devel-p14` | 19.11.2026 | first release of this repository: stack 0001-0014 on Mesa 27.0.0-devel `6dfa32a85f91`, `.so` `c17d02bcaae9`, 94/94. The source bundle was rebuilt the same day: 0002 in its Mesa 27 form and 0014 with the context fixed, so the published stack installs clean on its stated base - see "Provenance" above. |
+| `27.0.0-devel-p61` | 03.12.2026 | the stack rebased onto upstream `main` (`27.0.0-devel` @ `adb5358d556`) and re-exported from the shipped commits: 32 patches, 0004-0061 with the gaps, `.so` `a4bf28990f8d`, sparse and layout suite 94/94, CTS not run. No ArmadOS image patch (the trio moved to `patches/armada/`), no measurement code in the tree. First release whose bundle rebuilds the exact tree the library came from - see "Provenance of `27.0.0-devel-p61`". |
+| `27.0.0-devel-p62` | 04.12.2026 | the p61 stack plus 0009 restored (NV12 + MUTABLE keeps its tiles): 33 patches, same base `adb5358d556`, `.so` `6041d017ab96` built twice byte-identical, sparse and layout suite 94/94 on exactly that library, CTS not run. 0009 priced natively before shipping: mutable NV12 -17.55% gpu_ns, layout-mismatch copy -53.75%, control phase neutral - `results/nv12-0009-ab.log`. Line rebuilt from the patch files, not grown - see "Provenance of `27.0.0-devel-p62`". |
+| `27.0.0-devel-p63` | 04.12.2026 | the p62 stack plus 0062 (was candidate 0043): the multi-layer slow GMEM store defers its CCU clean to after the layer loop. 34 patches, same base `adb5358d556`, `.so` `4bbd4fb62879` built three times byte-identical, sparse and layout suite 94/94 on exactly that library plus both layer probes byte-exact, CTS not run. Priced on this base before shipping: -0.96% gpu_ns at 8 layers/517x293, -1.04% and -7.63% at 16 layers, neutral at 4 layers and in every SYSMEM control - `results/bench-0062-cp-store.log`, packets `results/rd-0062-counts.log`. Renumbered 0043 -> 0062 so the sorted apply order keeps it after 0048 - see "Provenance of `27.0.0-devel-p63`". |
+| `27.0.0-devel-p64` | 04.12.2026 | the same 34 patches as p63, text-only: the NV12 comment and the `TU_DEBUG=perf` message in 0009 now describe what 0009 does (UBWC off, tiles kept), with 0014 and 0050 re-exported because their hunks sit in that comment's context. `.so` `304b3e86fee3` built twice byte-identical, 94/94 on exactly that library - `results/test-p64-ship.log`. No behaviour or measurement change. |

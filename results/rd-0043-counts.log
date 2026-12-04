@@ -1,0 +1,37 @@
+RD packet counts for 0043 slow GMEM store CCU clean hoist
+==========================================================
+
+Method: FD_RD_DUMP=enable with one .rd stream per submit, decoded with the
+freedreno cffdump binary built from the Mesa 27 a740-opt worktree.  Counts are
+actual packet writes, events or opcodes in the render-pass submit; cffdump
+register-state annotations are excluded.  These are command-stream evidence
+only and are not FPS claims.
+
+Probe: tests/a740-gmem-store-layers-probe.c
+Run: TU_DEBUG=gmem forces GMEM, and the 13x11 render area forces the slow
+CP_BLIT store path.  Four layers are cleared to distinct colors.  The
+render-pass submit is submit 2; fill and readback are unchanged.
+base driver sha256: e09b0015c710c835fb540156e390edb599a9f7eae4e0ad3d8a3891b210630164
+cand driver sha256: 9fc9255c6dae0e611c4389d52d80f6f20e08fe4b40ebed2ba074a380b86c9a2f
+
+Render-pass submit (submit 2)
+-----------------------------
+Counter                        base       cand
+RB_A2D_PIXEL_CNTL                 4          4
+SP_A2D_OUTPUT_INFO                4          4
+TPL1_A2D_SRC_TEXTURE_INFO         4          4
+RB_A2D_DEST_BUFFER_INFO           4          4
+CP_BLIT                           4          4
+CCU_CLEAN_COLOR                   6          3
+CCU_INVALIDATE_COLOR              2          2
+CACHE_INVALIDATE7                 3          3
+CP_WAIT_FOR_IDLE                  9          9
+
+The four per-layer store cleans become one deferred clean; the other two
+CCU_CLEAN_COLOR events in this submit come from the load/clear path and are
+unchanged.  All setup, destination, CP_BLIT, cache and WFI counters are
+unchanged.
+
+Correctness: both drivers report layers=4 render_area=13x11 bad_bytes=0 and
+RESULT: PASS with TU_DEBUG=gmem.  Raw .rd streams are regenerated from
+results/raw/ and are not committed.

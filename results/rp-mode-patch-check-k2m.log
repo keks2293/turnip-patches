@@ -1,0 +1,21 @@
+shape 2: default vs default+tile_replay, same .so (clock-clean medians); forced = the map of scripts/rp-mode-map.sh
+area        tiles                            draws=4                           draws=8                          draws=16                          draws=32
+   320x256     1  18437->18541 +0.6%*  vs best +34% 19374->19374 +0.0%   vs best +37% 24452->24218 -1.0%   vs best +49% 34999->35312 +0.9%*  vs best +45%
+   640x512     1  46900->46874 -0.1%   vs best +40% 57473->57499 +0.0%   vs best +66% 78645->78697 +0.1%*  vs best +94%120937->120937 +0.0%   vs best +117%
+  1280x720     3 133854->85624 -36.0%*  vs best +0%144583->95677 -33.8%*  vs best +0%165572->117031 -29.3%*  vs best +0%207708->159427 -23.2%*  vs best +0%
+  1600x900     5 204166->138749 -32.0%*  vs best +0%225207->158228 -29.7%*  vs best +0%285624->197447 -30.9%*  vs best +0%427656->276041 -35.5%*  vs best +0%
+ 1920x1080     6 275833->197031 -28.6%*  vs best +0%302604->222864 -26.4%*  vs best +0%356406->274504 -23.0%*  vs best +0%465312->377812 -18.8%*  vs best +0%
+ 2560x1440    10 478854->366614 -23.4%*  vs best -0%523958->420833 -19.7%*  vs best +0%615208->529062 -14.0%*  vs best -0%795833->748229 -6.0%*  vs best +0%
+
+shape 3: default vs default+tile_replay, same .so (clock-clean medians); forced = the map of scripts/rp-mode-map.sh
+area        tiles                            draws=4                           draws=8                          draws=16                          draws=32
+   320x256     1   20104->20104 +0.0%   vs best +1%  30729->30677 -0.2%*  vs best +1%  51822->51770 -0.1%*  vs best +0%  94088->94062 -0.0%   vs best +0%
+   640x512     1   57864->57838 -0.0%   vs best +0%100052->100052 +0.0%   vs best +0%184427->184427 +0.0%   vs best +0%353203->353176 -0.0%   vs best +0%
+  1280x720     2 134817->134791 -0.0%   vs best +0%249218->249322 +0.0%   vs best +0%478281->478177 -0.0%*  vs best +0%936145->936458 +0.0%   vs best +0%
+  1600x900     2 209374->209427 +0.0%   vs best +0%389479->389479 +0.0%   vs best +0%749270->749635 +0.0%   vs best -0%1477447->1470052 -0.5%   vs best -0%
+ 1920x1080     3 322343->322343 +0.0%   vs best +0%578593->578437 -0.0%   vs best +0%1091979->1091302 -0.1%   vs best +0%2117968->2118593 +0.0%   vs best -1%
+ 2560x1440     6 569270->569270 +0.0%   vs best +0%1038645->1028906 -0.9%   vs best +0%1962708->1962708 +0.0%   vs best +0%3802864->3803385 +0.0%   vs best +0%
+
+'*' means the delta exceeds the widest same-arm spread in that cell.  'vs best'
+is the candidate arm against the better of the two forced modes of the map, so
+0% means the estimator now gets the cell as right as forcing the mode does.

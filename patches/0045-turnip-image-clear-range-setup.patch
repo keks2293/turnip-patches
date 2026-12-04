@@ -1,0 +1,109 @@
+Hoist invariant generic image clear setup out of the range loop.
+
+vkCmdClearColorImage emits RB_CLEAR_TARGET and RB_RESOLVE_CNTL_0 once for each
+subresource range, although the image and clear command are identical for every
+range.  Emit that setup once before the loop.  The per-range resolve operation,
+clear color, coordinates and blit events stay in place, and the non-generic
+clear path plus vkCmdClearDepthStencilImage keep their original setup.
+
+Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
+
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+index 7de5d087671..0f06e6a58da 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -4506,13 +4506,26 @@ clear_image_cp_blit(struct tu_cmd_buffer *cmd,
+    ops->teardown(cmd, cs);
+ }
+ 
++static void
++clear_image_event_setup(struct tu_cmd_buffer *cmd)
++{
++   struct tu_cs *cs = &cmd->cs;
++
++   tu_cs_emit_regs(cs,
++                   RB_CLEAR_TARGET(A7XX, .clear_mode = CLEAR_MODE_SYSMEM));
++
++   tu_cs_emit_pkt4(cs, REG_A6XX_RB_RESOLVE_CNTL_0, 1);
++   tu_cs_emit(cs, 0);
++}
++
+ static void
+ clear_image_event_blit(struct tu_cmd_buffer *cmd,
+                        struct tu_image *image,
+                        uint32_t buffer_id,
+                        const VkClearValue *clear_value,
+                        const VkImageSubresourceRange *range,
+-                       VkImageAspectFlags aspect_mask)
++                       VkImageAspectFlags aspect_mask,
++                       bool emit_setup)
+ {
+    uint32_t level_count = vk_image_subresource_level_count(&image->vk, range);
+    uint32_t layer_count = vk_image_subresource_layer_count(&image->vk, range);
+@@ -4536,11 +4549,8 @@ clear_image_event_blit(struct tu_cmd_buffer *cmd,
+ 
+    struct tu_cs *cs = &cmd->cs;
+ 
+-   tu_cs_emit_regs(cs,
+-                   RB_CLEAR_TARGET(A7XX, .clear_mode = CLEAR_MODE_SYSMEM));
+-
+-   tu_cs_emit_pkt4(cs, REG_A6XX_RB_RESOLVE_CNTL_0, 1);
+-   tu_cs_emit(cs, 0);
++   if (emit_setup)
++      clear_image_event_setup(cmd);
+ 
+    tu_cs_emit_regs(
+       cs, A6XX_RB_RESOLVE_OPERATION(
+@@ -4605,10 +4615,12 @@ clear_image(struct tu_cmd_buffer *cmd,
+             uint32_t buffer_id,
+             const VkClearValue *clear_value,
+             const VkImageSubresourceRange *range,
+-            VkImageAspectFlags aspect_mask)
++            VkImageAspectFlags aspect_mask,
++            bool emit_setup)
+ {
+    if (use_generic_clear_for_image_clear(cmd, image)) {
+-      clear_image_event_blit(cmd, image, buffer_id, clear_value, range, aspect_mask);
++      clear_image_event_blit(cmd, image, buffer_id, clear_value, range, aspect_mask,
++                             emit_setup);
+    } else {
+       clear_image_cp_blit<CHIP>(cmd, image, clear_value, range, aspect_mask);
+    }
+@@ -4634,6 +4646,11 @@ tu_CmdClearColorImage(VkCommandBuffer commandBuffer,
+       cmd->state.cache.flush_bits |=
+          TU_CMD_FLAG_CCU_INVALIDATE_COLOR | TU_CMD_FLAG_WAIT_FOR_IDLE;
+       tu_emit_cache_flush<CHIP>(cmd);
++
++      /* The image and clear value are the same for every range, so the
++       * clear target and resolve control state only need one write.
++       */
++      clear_image_event_setup(cmd);
+    }
+ 
+    struct tu_resolve_group resolve_group = {};
+@@ -4641,7 +4658,7 @@ tu_CmdClearColorImage(VkCommandBuffer commandBuffer,
+    for (unsigned i = 0; i < rangeCount; i++) {
+       uint32_t buffer_id = tu_resolve_group_include_buffer<CHIP>(&resolve_group, image->vk.format);
+       clear_image<CHIP>(cmd, image, buffer_id, reinterpret_cast<const VkClearValue*>(pColor),
+-                        pRanges + i, VK_IMAGE_ASPECT_COLOR_BIT);
++                        pRanges + i, VK_IMAGE_ASPECT_COLOR_BIT, !use_generic_clear);
+    }
+ 
+    tu_emit_resolve_group<CHIP>(cmd, &cmd->cs, &resolve_group);
+@@ -4696,14 +4713,14 @@ tu_CmdClearDepthStencilImage(VkCommandBuffer commandBuffer,
+                buffer_id = tu_resolve_group_include_buffer<CHIP>(&resolve_group, VK_FORMAT_S8_UINT);
+ 
+             clear_image<CHIP>(cmd, image, buffer_id, reinterpret_cast<const VkClearValue*>(pDepthStencil),
+-                              range, BIT(b));
++                              range, BIT(b), true);
+          }
+          continue;
+       }
+ 
+       uint32_t buffer_id = tu_resolve_group_include_buffer<CHIP>(&resolve_group, image->vk.format);
+       clear_image<CHIP>(cmd, image, buffer_id, reinterpret_cast<const VkClearValue*>(pDepthStencil),
+-                        range, range->aspectMask);
++                        range, range->aspectMask, true);
+    }
+ 
+    tu_emit_resolve_group<CHIP>(cmd, &cmd->cs, &resolve_group);

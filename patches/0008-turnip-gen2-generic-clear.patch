@@ -1,0 +1,26 @@
+0008: gen2 gets has_generic_clear + QCTDD12766770_r8g8_fc_alignment by
+default (device table in freedreno_devices.py).
+
+Relations: none - touches only the device table.
+
+Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -849,6 +849,16 @@ a7xx_gen2 = GPUProps(
+         has_implicit_fragface_fragcoord_ij_linear = True,
+         has_resbase = True,
+ 
++        # Generic clear (event record instead of cp_blit) and the limiting
++        # quirk are enabled as a pair: the quirk alone does nothing (outer
++        # && in use_generic_clear_for_image_clear), and without it R8G8
++        # clears down the generic path give a GPU fault (fast-clear + sizes
++        # like 960x540 + GMEM renderpass, tu_clear_blit.cc). Measurements
++        # 30.09.2026: vkmark vertex/shading/texture -61..-65%, RE4 0% (median
++        # 12.4 matched, n=77), no frame divergence. See docs/analysis.md §15.
++        has_generic_clear = True,
++        QCTDD12766770 = True,
++
+         QCTDD08049535 = True,
+         QCTDD08901551 = True,
+         QCTDD08517960 = True,

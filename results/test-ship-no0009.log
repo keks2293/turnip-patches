@@ -1,0 +1,69 @@
+# 0009 dropped: build and smoke test (2026-11-30)
+
+Reason: the two-round RE4 A/B in docs/re4-nv12-ab-kit.md found no reproducible
+FPS benefit from 0009, so the conservative upstream linear fallback is kept.
+0009 is moved to patches/dropped/; this is not a new release.
+
+## Patch-set check
+
+All top-level patches 0001-0008 and 0010-0026 apply in order to a clean
+Mesa 27.0.0-devel tree at 6dfa32a85f91 (0009 and the Mesa 26 0002 variant
+excluded). Command:
+
+  for f in patches/0*.patch; do
+    case "$f" in *0009*|*-mesa26.patch) continue ;; esac
+    git apply "$f" || exit 1
+  done
+
+## Ship stack without 0009
+
+Source tree: /var/home/armada/opencode/mesa27-src (0001-0008, 0010-0014;
+0009 reverse-applied). git diff 6dfa32a85f91 sha256:
+43f0241bd72ea45fca29f5a75ab612ab0c2483eb8009075b28d09b684921015f
+
+Driver: out/ship-no0009/libvulkan_freedreno.so
+sha256: b7191742a85b298e83ba94c172d53919bc08db70afa5f6f74fc8569e4d7d726f
+ICD: out/ship-no0009/freedreno_icd.hostout.json (library_path points at the
+same persistent directory). Built in podman with -j2, build dir and ccache
+under /tmp; the game was closed.
+
+Probes (raw output in results/raw/ship-no0009-*.log):
+
+  rp6-vkd3d-sparse-test: exit 0, reached DONE, no nonzero mismatch verdicts.
+    N1 (NV12 + SPARSE, no MUTABLE): SUCCESS
+    N2 (NV12 + SPARSE + MUTABLE): FEATURE_NOT_PRESENT (0004 gate, expected)
+    Repeat results/raw/ship-no0009-r2-sparse.log: same verdict, DONE.
+  a740-copy-mutable-probe: SUMMARY: 0 FAIL, 0 SKIP.
+  a740-clear-attachments-probe:
+    TU_DEBUG=gmem                 -> RESULT: PASS
+    TU_DEBUG=gmem,fdm             -> RESULT: PASS
+    TU_DEBUG=gmem,unaligned_store -> RESULT: PASS
+
+## a740-opt candidates without 0009
+
+Mesa branch a740-opt, commit dc235840b19 "turnip: restore NV12 MUTABLE linear
+fallback" on top of 8da038bc5e4 (0015-0026). Driver:
+out/a740-opt-no0009/libvulkan_freedreno.so
+sha256: 45e0fd94a85fb08f52360641141bd893101aafe567c0435bd989425b7b4ec20c
+
+Probes (raw output in results/raw/a740-opt-no0009-*.log):
+
+  rp6-vkd3d-sparse-test: N2 FEATURE_NOT_PRESENT as expected, but the run hit
+    the known fdl_cpp_shift assertion before DONE (exit 134). This assertion
+    also occurs on the a740-opt build that still has 0009
+    (results/raw/ship-with0009-0026-sparse.log), so it is not attributed to
+    the 0009 removal.
+  a740-copy-mutable-probe: SUMMARY: 0 FAIL, 0 SKIP.
+  a740-clear-attachments-probe:
+    TU_DEBUG=gmem                 -> RESULT: PASS
+    TU_DEBUG=gmem,fdm             -> RESULT: PASS
+    TU_DEBUG=gmem,unaligned_store -> RESULT: PASS
+
+## Observation, not a conclusion
+
+The ship-stack sparse probe reached DONE without 0009 in two runs and hit the
+pre-existing fdl_cpp_shift assertion with 0009 in two runs
+(results/raw/ship-with0009-sparse.log,
+results/raw/ship-with0009-tiled-r2-sparse.log). The a740-opt builds hit it
+with and without 0009. The cause was not isolated; this is recorded only as a
+smoke-test observation. CTS and a new release are out of scope here.

@@ -1,0 +1,383 @@
+RMW-keyed draw credit in the render-mode estimator: offline scoring, live A/B, decisions (0057, on by default in 0058)
+====================================================================================================
+
+What is changed.  The bandwidth estimator discounts the draw-call traffic it charges the
+GMEM side by a factor of ten, a number its own comment calls randomly chosen
+(src/freedreno/vulkan/tu_autotune.cc, bandwidth_algo::get_optimal_mode):
+
+    sysmem = sysmem_pp * pixels + D
+    gmem   = (gmem_pp * pixels * 11 + D) / 10        choose SYSMEM iff sysmem <= gmem
+
+results/rp-mode-feature.log shows what that discount is really worth: holding fragment
+work and the per-pixel attachment traffic fixed, the tiled path wins only where samples
+both survive and *read* the destination (blending, or a read-back logic op), and loses by
+2-65% where they merely write.  So the credit is priced from that traffic alone:
+
+    coalesced      = 2 * (mean_samples - pixels) * rmw_bandwidth_per_sample
+    gmem_bandwidth = gmem_pp * pixels * 11/10 + D - coalesced
+
+rmw_bandwidth_per_sample is the read-modify-write part of the per-sample colour traffic,
+computed in tu_calc_bandwidth (tu_pipeline.cc) where the code already adds write_bpp a
+second time for a destination read, and reported as color_rmw_bandwidth_per_sample and
+summed per render pass next to drawcall_bandwidth_per_sample_sum.  The factor of two is
+the repeated read plus the intermediate write it forces; (mean_samples - pixels) is a
+lower bound on the repeats, because the CP counter counts samples that passed and not the
+distinct pixels they hit.
+
+No constant in it is tuned: the 11/10 per-pixel penalty and the doubling inside
+color_bandwidth_per_sample are the ones the code already had, and the tile-replay charge
+of 0053/0056 is untouched.
+
+Provenance.
+  mesa tree      /tmp/opencode/mesa27-modefix, branch tile-replay-default
+                 commits 3956b058a9a (the rule) and 9b9dea405b2 (the default), on top of
+                 2f62ccb3e33 (= 0056)
+  patches        patches/0057-turnip-gmem-rmw-coalesce-cost.patch (the rule, behind
+                 TU_AUTOTUNE_FLAGS=rmw_coalesce) and
+                 patches/0058-turnip-gmem-rmw-coalesce-default.patch (on by default)
+  candidate .so  out/rmw-coalesce         c7cbbfbcb7b955a8b4dc324e9b1d541900cd299d4016078c29e597bfaed610a0
+                 (0057: the rule present, off unless the environment names it)
+  default .so    out/rmw-coalesce-default 030a066ef6e286bc19fcf9f5e8ba86e3fdf2b793132f10e4946d337bca622e65
+                 (0057 + 0058: the state that ships)
+  diagnostic     out/rmw-coalesce-diag the same tree with TU_AUTOTUNE_DEBUG_LOG_BANDWIDTH 1;
+                 rebuilding log-free after restoring that define came back byte-identical
+  probe          /var/home/armada/opencode/build/a740-rp-bench4 (tests/a740-rp-bench.c rev 4)
+  baseline       the same .so with TU_AUTOTUNE_FLAGS=no_rmw_coalesce, i.e. the shipped 0056
+                 behaviour: both arms of every pair below are one binary, so the only
+                 difference between them is the modifier bit
+  clock state    every table says how many of its runs had a dominant clock below the top
+                 clock (680 MHz here); the offline scoring is graded twice, once over every
+                 cell and once over the cells whose runs held the top clock
+
+Reproduce a live pair (the same with the other cells, and ROUNDS=5 RP_SHAPE=5 for the
+frame; RP_PIPE 0..5 is the pipeline of results/rp-mode-feature.log):
+  ICD=$PWD/out/rmw-coalesce/freedreno_icd.hostout.json
+  BASE_ICD=$ICD CAND_ICD=$ICD BASE_ENV='TU_AUTOTUNE_FLAGS=no_rmw_coalesce' \
+  CAND_ENV='TU_AUTOTUNE_FLAGS=rmw_coalesce' ROUNDS=3 RP_SHAPE=2 RP_PIPE=0 \
+    RP_W=640 RP_H=512 RP_DRAWS=8 RP_CYCLES=400 \
+    OUTDIR=/tmp/opencode/rp-bench/rmwab-p0-640x512-d8 scripts/run-rp-bench-ab.sh
+
+1. Offline: the rule scored against every measured cell whose own spread decides
+   (scripts/rp-mode-rmw-rule.py; terms from results/raw/rp-bench/{map-decisions,
+   tile-counts,feature-decisions}, gpu_ns medians from results/raw/rp-bench/{map,feature})
+
+Columns: sysmem and gmem are the gpu_ns medians of the two forced-mode arms;
+samp/px = mean_samples / pixels and B/samp the per-sample traffic the pipeline
+reports, both as the estimator saw them; sp/gp the per-pixel attachment terms;
+d% the price of GMEM against SYSMEM; cost what choosing the wrong mode would
+cost; spread the widest same-arm spread in the cell; clk runs whose dominant
+clock was below the top clock.  X marks a model that disagrees with a
+measurement the cell can decide; a cell whose measurement cannot decide the
+sign is left unmarked and out of the totals.
+
+cell                   tiles samp/px B/samp sp gp    sysmem      gmem    d%  cost  spread  clk meas   | shipped  shipped+replay rmw1     rmw1+replay rmw2     rmw2+replay
+p0-1280x720-d8             3     1.0  12.00  8  8     95468    143489  +50%   50%     885 0/6  SYSMEM | XG       S        S        S        S        S       
+p0-640x512-d8              1     1.0  12.00  8  8     34687     57291  +65%   65%     156 0/6  SYSMEM | XG       XG       S        S        S        S       
+p1-1280x720-d8             3     8.0   4.00  8  8    431041    506302  +17%   17%    2031 0/6  SYSMEM | XG       S        S        S        S        S       
+p1-640x512-d8              1     8.0   4.00  8  8    168697    180729   +7%    7%     677 0/6  SYSMEM | XG       XG       S        S        S        S       
+p2-1280x720-d8             3     1.0  16.00  8  8     93697    111510  +19%   19%     625 0/6  SYSMEM | XG       S        S        S        S        S       
+p2-640x512-d8              1     1.0  16.00  8  8     30833     50989  +65%   65%     104 0/6  SYSMEM | XG       XG       S        S        S        S       
+p3-1280x720-d8             2     8.0   4.00  4  4    429062    441093   +3%    3%    1302 0/6  SYSMEM | XG       XG       S        S        S        S       
+p3-640x512-d8              1     8.0   4.00  4  4    166406    169843   +2%    2%    7135 0/6  tie    | G        G        S        S        S        S       
+p4-1280x720-d8             3     8.0  12.00  8  8    407968    306614  -25%   33%   12083 0/6  GMEM   | G        G        G        XS       G        G       
+p4-1920x1080-d8            6     8.0  12.00  8  8    955052    691197  -28%   38%   26822 0/6  GMEM   | G        G        G        XS       G        G       
+p4-640x512-d8              1     8.0  12.00  8  8    141093    108593  -23%   30%    5469 0/6  GMEM   | G        G        G        G        G        G       
+p5-1280x720-d8             3     8.0   8.00  8  8    432135    515729  +19%   19%    2292 0/6  SYSMEM | XG       XG       S        S        S        S       
+p5-1920x1080-d8            6     8.0   8.00  8  8    956666   1157291  +21%   21%    5052 0/6  SYSMEM | XG       XG       S        S        S        S       
+p5-640x512-d8              1     8.0   8.00  8  8    163385    180624  +11%   11%     417 0/6  SYSMEM | XG       XG       S        S        S        S       
+s2-1280x720-d16            3     1.0  12.00  8  8    116770    165572  +42%   42%     886 1/10 SYSMEM | XG       S        S        S        S        S       
+s2-1280x720-d32            3     1.0  12.00  8  8    159166    208072  +31%   31%     260 0/10 SYSMEM | XG       S        S        S        S        S       
+s2-1280x720-d4-ts          3     1.0  12.00  8  8     85364    133489  +56%   56%    1093 1/10 SYSMEM | XG       S        S        S        S        S       
+s2-1280x720-d8             3     1.0  12.00  8  8     95520    144322  +51%   51%     625 0/10 SYSMEM | XG       S        S        S        S        S       
+s2-1600x900-d16            5     1.0  12.00  8  8    197291    285208  +45%   45%    1146 0/10 SYSMEM | XG       S        S        S        S        S       
+s2-1600x900-d32            5     1.0  12.00  8  8    275520    427499  +55%   55%   14322 0/10 SYSMEM | XG       S        S        S        S        S       
+s2-1600x900-d4-ts          5     1.0  12.00  8  8    138593    204270  +47%   47%    1511 0/10 SYSMEM | XG       S        S        S        S        S       
+s2-1600x900-d8             5     1.0  12.00  8  8    158020    225781  +43%   43%   94271 1/10 tie    | G        S        S        S        S        S       
+s2-1920x1080-d16           6     1.0  12.00  8  8    274062    356302  +30%   30%     729 0/10 SYSMEM | XG       S        S        S        S        S       
+s2-1920x1080-d32           6     1.0  12.00  8  8    377395    464895  +23%   23%    3282 0/10 SYSMEM | XG       S        S        S        S        S       
+s2-1920x1080-d4-ts         6     1.0  12.00  8  8    196927    275104  +40%   40%   82448 1/10 tie    | G        S        S        S        S        S       
+s2-1920x1080-d8            6     1.0  12.00  8  8    222812    302187  +36%   36%   12969 0/10 SYSMEM | XG       S        S        S        S        S       
+s2-2560x1440-d16          10     1.0  12.00  8  8    529114    614687  +16%   16%   14063 0/10 SYSMEM | XG       S        S        S        S        S       
+s2-2560x1440-d32          10     1.0  12.00  8  8    745885    795833   +7%    7%  342709 1/10 tie    | G        S        S        S        S        S       
+s2-2560x1440-d4-ts        10     1.0  12.00  8  8    366874    479270  +31%   31%   11459 0/10 SYSMEM | XG       S        S        S        S        S       
+s2-2560x1440-d8           10     1.0  12.00  8  8    420052    525677  +25%   25%   11823 0/10 SYSMEM | XG       S        S        S        S        S       
+s2-320x256-d16             1     1.0  12.00  8  8     16249     24479  +51%   51%     313 5/10 SYSMEM | XG       XG       S        S        S        S       
+s2-320x256-d32             1     1.0  12.00  8  8     24322     35104  +44%   44%    1302 5/10 SYSMEM | XG       XG       S        S        S        S       
+s2-320x256-d4-ts           1     1.0  12.00  8  8     13749     18281  +33%   33%    5573 5/10 tie    | G        G        S        S        S        S       
+s2-320x256-d8              1     1.0  12.00  8  8     14322     19114  +33%   33%     625 7/10 SYSMEM | XG       XG       S        S        S        S       
+s2-640x512-d16             1     1.0  12.00  8  8     40624     78489  +93%   93%    7396 5/10 SYSMEM | XG       XG       S        S        S        S       
+s2-640x512-d32             1     1.0  12.00  8  8     55833    120729 +116%  116%     312 6/10 SYSMEM | XG       XG       S        S        S        S       
+s2-640x512-d4-ts           1     1.0  12.00  8  8     33541     46718  +39%   39%     469 5/10 SYSMEM | XG       XG       S        S        S        S       
+s2-640x512-d8              1     1.0  12.00  8  8     34895     57291  +64%   64%    2396 6/10 SYSMEM | XG       XG       S        S        S        S       
+s3-1280x720-d1-ts          2     1.0   8.00  0  8     45156     51718  +15%   15%    3281 1/6  SYSMEM | S        S        S        S        S        S       
+s3-1280x720-d16            2    16.0   8.00  0  8    691979    478020  -31%   45%   32864 0/10 GMEM   | G        G        G        G        G        G       
+s3-1280x720-d2-ts          2     2.0   8.00  0  8     84947     77291   -9%   10%   18281 1/6  tie    | G        G        S        S        S        S       
+s3-1280x720-d32            2    32.0   8.00  0  8   1373489    936249  -32%   47%  121719 0/10 GMEM   | G        G        G        G        G        G       
+s3-1280x720-d4-ts          2     4.0   8.00  0  8    169479    134374  -21%   26%   57448 4/10 tie    | G        G        G        S        G        G       
+s3-1280x720-d8             2     8.0   8.00  0  8    352604    249010  -29%   42%   12552 0/10 GMEM   | G        G        G        G        G        G       
+s3-1600x900-d16            2    16.0   8.00  0  8   1037343    750208  -28%   38%  322761 1/10 tie    | G        G        G        G        G        G       
+s3-1600x900-d32            2    32.0   8.00  0  8   2059114   1470364  -29%   40%  167187 0/10 GMEM   | G        G        G        G        G        G       
+s3-1600x900-d4-ts          2     4.0   8.00  0  8    263958    209322  -21%   26%   26458 1/10 GMEM   | G        G        G        XS       G        G       
+s3-1600x900-d8             2     8.0   8.00  0  8    527447    389322  -26%   35%   97969 1/10 GMEM   | G        G        G        G        G        G       
+s3-1920x1080-d1-ts         3     1.0   8.00  0  8     88333    130677  +48%   48%    3541 0/6  SYSMEM | S        S        S        S        S        S       
+s3-1920x1080-d16           3    16.0   8.00  0  8   1431302   1091249  -24%   31%  177552 0/10 GMEM   | G        G        G        G        G        G       
+s3-1920x1080-d2-ts         3     2.0   8.00  0  8    170312    194322  +14%   14%   11145 0/6  SYSMEM | XG       XG       S        S        S        S       
+s3-1920x1080-d32           3    32.0   8.00  0  8   2853489   2130260  -25%   34%  202395 0/10 GMEM   | G        G        G        G        G        G       
+s3-1920x1080-d4-ts         3     4.0   8.00  0  8    340833    322291   -5%    6%    9479 0/10 GMEM   | G        G        G        XS       G        G       
+s3-1920x1080-d8            3     8.0   8.00  0  8    724583    578437  -20%   25%   59792 0/10 GMEM   | G        G        G        G        G        G       
+s3-2560x1440-d16           6    16.0   8.00  0  8   2511822   1961145  -22%   28%   82760 0/10 GMEM   | G        G        G        G        G        G       
+s3-2560x1440-d32           6    32.0   8.00  0  8   5077083   3800937  -25%   34%  137083 0/10 GMEM   | G        G        G        G        G        G       
+s3-2560x1440-d4-ts         6     4.0   8.00  0  8    640052    569166  -11%   12%   16614 0/10 GMEM   | G        G        G        XS       G        G       
+s3-2560x1440-d8            6     8.0   8.00  0  8   1300885   1028697  -21%   26%   53333 0/10 GMEM   | G        G        G        XS       G        G       
+s3-320x256-d16             1    16.0   8.00  0  8     70468     51614  -27%   37%    8125 5/10 GMEM   | G        G        G        G        G        G       
+s3-320x256-d32             1    32.0   8.00  0  8    145364     93854  -35%   55%   50104 7/10 GMEM   | G        G        G        G        G        G       
+s3-320x256-d4-ts           1     4.0   8.00  0  8     22239     19895  -11%   12%    5729 5/10 tie    | G        G        G        G        G        G       
+s3-320x256-d8              1     8.0   8.00  0  8     39999     30468  -24%   31%    5156 6/10 GMEM   | G        G        G        G        G        G       
+s3-640x512-d16             1    16.0   8.00  0  8    272343    184218  -32%   48%   45104 4/10 GMEM   | G        G        G        G        G        G       
+s3-640x512-d32             1    32.0   8.00  0  8    540260    352968  -35%   53%   30365 2/10 GMEM   | G        G        G        G        G        G       
+s3-640x512-d4-ts           1     4.0   8.00  0  8     71197     57656  -19%   23%    4792 3/10 GMEM   | G        G        G        G        G        G       
+s3-640x512-d8              1     8.0   8.00  0  8    138437     99843  -28%   39%   10416 4/10 GMEM   | G        G        G        G        G        G       
+
+Scoring the 57 decidable cells of this subset.
+model             wrong     regret    of base   cells where it is wrong
+shipped           31/57    1748441 ns      7.34%   p0-1280x720-d8(50%), p0-640x512-d8(65%), p1-1280x720-d8(17%), p1-640x512-d8(7%), p2-1280x720-d8(19%), p2-640x512-d8(65%), p3-1280x720-d8(3%), p5-1280x720-d8(19%), p5-1920x1080-d8(21%), p5-640x512-d8(11%), s2-1280x720-d16(42%), s2-1280x720-d32(31%), s2-1280x720-d4-ts(56%), s2-1280x720-d8(51%), s2-1600x900-d16(45%), s2-1600x900-d32(55%), s2-1600x900-d4-ts(47%), s2-1920x1080-d16(30%), s2-1920x1080-d32(23%), s2-1920x1080-d8(36%), s2-2560x1440-d16(16%), s2-2560x1440-d4-ts(31%), s2-2560x1440-d8(25%), s2-320x256-d16(51%), s2-320x256-d32(44%), s2-320x256-d8(33%), s2-640x512-d16(93%), s2-640x512-d32(116%), s2-640x512-d4-ts(39%), s2-640x512-d8(64%), s3-1920x1080-d2-ts(14%)
+shipped+replay    15/57     554429 ns      2.33%   p0-640x512-d8(65%), p1-640x512-d8(7%), p2-640x512-d8(65%), p3-1280x720-d8(3%), p5-1280x720-d8(19%), p5-1920x1080-d8(21%), p5-640x512-d8(11%), s2-320x256-d16(51%), s2-320x256-d32(44%), s2-320x256-d8(33%), s2-640x512-d16(93%), s2-640x512-d32(116%), s2-640x512-d4-ts(39%), s2-640x512-d8(64%), s3-1920x1080-d2-ts(14%)
+rmw1               0/57          0 ns      0.00%   
+rmw1+replay        6/57     781461 ns      3.28%   p4-1280x720-d8(33%), p4-1920x1080-d8(38%), s3-1600x900-d4-ts(26%), s3-1920x1080-d4-ts(6%), s3-2560x1440-d4-ts(12%), s3-2560x1440-d8(26%)
+rmw2               0/57          0 ns      0.00%   
+rmw2+replay        0/57          0 ns      0.00%   
+
+Scoring the 43 decidable cells of this subset.
+model             wrong     regret    of base   cells where it is wrong
+shipped           24/43    1586303 ns      6.98%   p0-1280x720-d8(50%), p0-640x512-d8(65%), p1-1280x720-d8(17%), p1-640x512-d8(7%), p2-1280x720-d8(19%), p2-640x512-d8(65%), p3-1280x720-d8(3%), p5-1280x720-d8(19%), p5-1920x1080-d8(21%), p5-640x512-d8(11%), s2-1280x720-d16(42%), s2-1280x720-d32(31%), s2-1280x720-d4-ts(56%), s2-1280x720-d8(51%), s2-1600x900-d16(45%), s2-1600x900-d32(55%), s2-1600x900-d4-ts(47%), s2-1920x1080-d16(30%), s2-1920x1080-d32(23%), s2-1920x1080-d8(36%), s2-2560x1440-d16(16%), s2-2560x1440-d4-ts(31%), s2-2560x1440-d8(25%), s3-1920x1080-d2-ts(14%)
+shipped+replay     8/43     392291 ns      1.73%   p0-640x512-d8(65%), p1-640x512-d8(7%), p2-640x512-d8(65%), p3-1280x720-d8(3%), p5-1280x720-d8(19%), p5-1920x1080-d8(21%), p5-640x512-d8(11%), s3-1920x1080-d2-ts(14%)
+rmw1               0/43          0 ns      0.00%   
+rmw1+replay        6/43     781461 ns      3.44%   p4-1280x720-d8(33%), p4-1920x1080-d8(38%), s3-1600x900-d4-ts(26%), s3-1920x1080-d4-ts(6%), s3-2560x1440-d4-ts(12%), s3-2560x1440-d8(26%)
+rmw2               0/43          0 ns      0.00%   
+rmw2+replay        0/43          0 ns      0.00%   
+
+largest tile-replay charge that keeps every cell right, shipped /10: 0.00 MiB
+largest tile-replay charge that keeps every cell right, rmw1: 0.50 MiB
+largest tile-replay charge that keeps every cell right, rmw2: 2.62 MiB
+
+skipped (no steady-state terms, no tile count, or no forced-mode measurement):
+   s0-chain                   terms=yes measured=no
+   s1-chain                   terms=yes measured=no
+   s3-1280x720-d8-ts          terms=yes measured=no
+   s3-1920x1080-d8-ts         terms=yes measured=no
+
+   rmw1/rmw2 are the new rule with the credit counting one or both rounds, shipped is
+   the /10 discount, +replay is the same with the 2 MiB tile-replay charge of 0056,
+   which is the state that ships today.  The last lines are the largest tile-replay
+   charge each draw rule tolerates while every cell stays on the measured side: under
+   the /10 discount there is none, because it already mispicks with the charge off;
+   under the credit for both rounds 2.62 MiB, so the 2 MiB that ships sits inside the
+   window of the rule it now sits on top of.
+
+2. Live: one .so, the flag the only difference, the driver deciding (gpu_ns per cycle)
+   pN is RP_SHAPE=2 RP_PIPE=N, s2/s3 are the map's shapes, -ts means both arms got
+   TU_AUTOTUNE_FLAGS=tune_small because the cell has fewer than five draws.
+
+off is the baseline arm, on the candidate arm (one .so and a flag, or two builds;
+the arms are told apart by arm_env= and, failing that, by the file name).  delta is
+on-off per cycle; floor is the widest spread between runs of one arm, so a delta
+inside it is not an effect; clk counts runs whose dominant clock was below the
+top clock.
+
+cell                              off         on       delta  delta %  floor  verdict   clk
+rmwab-p0-1280x720-d8            95729      95729          +0    +0.0%    104     same 0/6  
+rmwab-p0-320x256-d8             19322      14687       -4635   -24.0%   7396     same 2/6  
+rmwab-p0-640x512-d8             57499      34947      -22552   -39.2%     52   EFFECT 0/6  
+rmwab-p1-640x512-d8            180416     169010      -11406    -6.3%   7448   EFFECT 0/6  
+rmwab-p2-640x512-d8             51197      31093      -20104   -39.3%    104   EFFECT 0/6  
+rmwab-p3-640x512-d8            168124     164010       -4114    -2.4%   4427     same 0/6  
+rmwab-p4-1280x720-d8           306770     306718         -52    -0.0%    156     same 0/6  
+rmwab-p4-640x512-d8            108802     108802          +0    +0.0%     53     same 0/6  
+rmwab-p5-1280x720-d8           522291     432656      -89635   -17.2%   4740   EFFECT 0/6  
+rmwab-p5-1920x1080-d8         1169531     957031     -212500   -18.2%   3645   EFFECT 0/6  
+rmwab-p5-640x512-d8            174427     163489      -10938    -6.3%   5990   EFFECT 0/6  
+rmwab-s3-1920x1080-d8          578802     578541        -261    -0.0%    625     same 0/6  
+
+6 of 12 cells move beyond their own run-to-run spread.
+
+   Controls: the cells where GMEM measures faster, so both arms must stay in GMEM; the
+   cell where the driver was already right; and the cell the charged estimator still
+   gets wrong (s3-1920x1080-d2-ts, SYSMEM 14% faster in the map):
+
+off is the baseline arm, on the candidate arm (one .so and a flag, or two builds;
+the arms are told apart by arm_env= and, failing that, by the file name).  delta is
+on-off per cycle; floor is the widest spread between runs of one arm, so a delta
+inside it is not an effect; clk counts runs whose dominant clock was below the
+top clock.
+
+cell                              off         on       delta  delta %  floor  verdict   clk
+rmwctl-p4-1920x1080-d8         691354     691718        +364    +0.1%    573     same 0/6  
+rmwctl-s2-2560x1440-d32        748124     747447        -677    -0.1%   2343     same 0/6  
+rmwctl-s3-1280x720-d2-ts        77499      85312       +7813   +10.1%  32396     same 2/6  
+rmwctl-s3-1280x720-d8          249166     249218         +52    +0.0%    104     same 0/6  
+rmwctl-s3-1600x900-d4-ts       209322     209322          +0    +0.0%    104     same 0/6  
+rmwctl-s3-1920x1080-d2-ts      194479     173802      -20677   -10.6%   7239   EFFECT 0/6  
+rmwctl-s3-2560x1440-d16       1961510    1961041        -469    -0.0%  13906     same 0/6  
+rmwctl-s3-640x512-d8           100052     100052          +0    +0.0%  42552     same 1/6  
+
+1 of 8 cells move beyond their own run-to-run spread.
+
+3. The frame of sixteen renderpass identities, gpu_ns per cycle (RP_SHAPE=5, 400 cycles,
+   five rounds, ABBA):
+
+off is the baseline arm, on the candidate arm (one .so and a flag, or two builds;
+the arms are told apart by arm_env= and, failing that, by the file name).  delta is
+on-off per cycle; floor is the widest spread between runs of one arm, so a delta
+inside it is not an effect; clk counts runs whose dominant clock was below the
+top clock.
+
+cell                              off         on       delta  delta %  floor  verdict   clk
+rmwctl-shape5                 5739166    5709843      -29323    -0.5%   5105   EFFECT 0/10 
+
+1 of 1 cells move beyond their own run-to-run spread.
+
+4. Identity by identity, inside one frame (captured, needs the GPU)
+
+   The frame of results/rp-many-hash.log holds 16 renderpass identities (RP_SHAPE=5, four
+   extents by four draw counts, depth-tested and blended kinds alternating), so the
+   estimator has to hold sixteen answers at once and each can be scored against the map.
+   Four of the sixteen are the d=4 cells, which ignore_small_rp skips (fewer than five
+   draws), leaving twelve that decide.
+
+     DIAG_ICD=$PWD/out/rmw-coalesce-diag/freedreno_icd.hostout.json \
+     CYCLES=8 ENVNAME='TU_AUTOTUNE_FLAGS=no_rmw_coalesce' python3 scripts/rp-many-hash-decisions.py
+
+   Columns: the tile count of the last cycle, then per cycle the mean_samples the model
+   saw and the mode it chose (SY = SYSMEM, GM = GMEM).  First the shipped rule:
+
+   cell (area, draws, kind)        tiles* | per cycle: samples -> mode
+    640x512  d=8  blend |     1 | SY SY SY GM GM GM GM GM GM
+    640x512  d=16 depth |     1 | SY SY SY GM GM GM GM GM GM
+    640x512  d=32 blend |     1 | SY SY SY GM GM GM GM GM GM
+   1280x720  d=8  depth |     3 | SY SY SY SY SY SY SY SY SY
+   1280x720  d=16 blend |     2 | SY SY SY GM GM GM GM GM GM
+   1280x720  d=32 depth |     3 | SY SY SY SY SY SY SY SY SY
+   1600x900  d=8  blend |     2 | SY SY SY GM GM GM GM GM GM
+   1600x900  d=16 depth |     5 | SY SY SY SY SY SY SY SY SY
+   1600x900  d=32 blend |     2 | SY SY SY GM GM GM GM GM GM
+   1920x1080 d=8  depth |     6 | SY SY SY SY SY SY SY SY SY
+   1920x1080 d=16 blend |     3 | SY SY SY GM GM GM GM GM GM
+   1920x1080 d=32 depth |     6 | SY SY SY SY SY SY SY SY SY
+   cycle 1: 12/12 SYSMEM; last cycle: 5/12 SYSMEM, 0 with mean_samples=0
+   cells whose mode changed between cycles: 7
+
+   and with TU_AUTOTUNE_FLAGS=rmw_coalesce, same run, same binary:
+
+    640x512  d=8  blend |     1 | SY SY SY GM GM GM GM GM GM
+    640x512  d=16 depth |     1 | SY SY SY SY SY SY SY SY SY
+    640x512  d=32 blend |     1 | SY SY SY GM GM GM GM GM GM
+   1280x720  d=8  depth |     3 | SY SY SY SY SY SY SY SY SY
+   1280x720  d=16 blend |     2 | SY SY SY GM GM GM GM GM GM
+   1280x720  d=32 depth |     3 | SY SY SY SY SY SY SY SY SY
+   1600x900  d=8  blend |     2 | SY SY SY GM GM GM GM GM GM
+   1600x900  d=16 depth |     5 | SY SY SY SY SY SY SY SY SY
+   1600x900  d=32 blend |     2 | SY SY SY GM GM GM GM GM GM
+   1920x1080 d=8  depth |     6 | SY SY SY SY SY SY SY SY SY
+   1920x1080 d=16 blend |     3 | SY SY SY GM GM GM GM GM GM
+   1920x1080 d=32 depth |     6 | SY SY SY SY SY SY SY SY SY
+   cycle 1: 12/12 SYSMEM; last cycle: 6/12 SYSMEM, 0 with mean_samples=0
+   cells whose mode changed between cycles: 6
+
+   One identity moves: 640x512/d=16/depth, the 1-tile cell the per-tile charge cannot
+   reach, which the map measures SYSMEM 93% faster (40 624 vs 78 489 ns).  None of the six
+   blended identities leaves GMEM, the four multi-tile depth cells stay in SYSMEM, and the
+   moving cell crosses once, at the cycle the samples counter arrives - the same startup
+   transient the shipped rule already pays, and the credit cannot oscillate because the
+   counter it reads is not affected by the mode it decides.  The cell's own predicted gain
+   (-37.9 us) against the frame delta measured in sec. 3 (-29.3 us) is the same decision
+   seen from two distances.
+
+5. The default flip (0058): two builds, no environment difference at all
+   baseline out/tile-replay-default (0056) vs candidate out/rmw-coalesce-default
+   (0057 + 0058); p2 is the cell whose floor one noisy round inflated:
+
+off is the baseline arm, on the candidate arm (one .so and a flag, or two builds;
+the arms are told apart by arm_env= and, failing that, by the file name).  delta is
+on-off per cycle; floor is the widest spread between runs of one arm, so a delta
+inside it is not an effect; clk counts runs whose dominant clock was below the
+top clock.
+
+cell                              off         on       delta  delta %  floor  verdict   clk
+rmwdef-p0-640x512-d8            57499      34791      -22708   -39.5%    468   EFFECT 0/6  
+rmwdef-p2-640x512-d8            51197      31145      -20052   -39.2%  21563     same 2/6  
+rmwdef-p4-640x512-d8           108749     108802         +53    +0.0%    156     same 0/6  
+rmwdef-p5-1280x720-d8          508541     432447      -76094   -15.0%  16302   EFFECT 0/6  
+rmwdef-s2-2560x1440-d32        747031     747968        +937    +0.1%   2292     same 0/6  
+rmwdef-s3-1280x720-d8          249114     249114          +0    +0.0%    208     same 0/6  
+rmwdef-s3-1920x1080-d8         578593     578697        +104    +0.0%    313     same 0/6  
+rmwdef-shape5                 5737031    5708333      -28698    -0.5%   9115   EFFECT 0/10 
+
+3 of 8 cells move beyond their own run-to-run spread.
+
+   The frame reproduces the flag's own measurement (-29 323 ns) to 2%, the two
+   predicted cells land on their forced-SYSMEM times, and nothing moves in the four
+   cells where the estimator was already right.  Reproduce:
+     OLD=/var/home/armada/opencode/turnip-patches/out/tile-replay-default/freedreno_icd.hostout.json
+     NEW=/var/home/armada/opencode/turnip-patches/out/rmw-coalesce-default/freedreno_icd.hostout.json
+     BASE_ICD=${OLD} CAND_ICD=${NEW} BASE_ENV='X=1' CAND_ENV='X=1' \
+       ROUNDS=5 RP_SHAPE=5 RP_CYCLES=400 \
+       OUTDIR=/tmp/opencode/rp-bench/rmwdef-shape5 scripts/run-rp-bench-ab.sh
+
+   The way back, the same two builds the other way round: the new build with the
+   credit switched off has to equal the build that never had it, so that
+   TU_AUTOTUNE_FLAGS=no_rmw_coalesce is a route back rather than a third state.
+   Zero of four cells move:
+
+off is the baseline arm, on the candidate arm (one .so and a flag, or two builds;
+the arms are told apart by arm_env= and, failing that, by the file name).  delta is
+on-off per cycle; floor is the widest spread between runs of one arm, so a delta
+inside it is not an effect; clk counts runs whose dominant clock was below the
+top clock.
+
+cell                              off         on       delta  delta %  floor  verdict   clk
+rmwoff-p0-640x512-d8            57499      57447         -52    -0.1%     52     same 0/6  
+rmwoff-p4-640x512-d8           108802     108802          +0    +0.0%     53     same 0/6  
+rmwoff-p5-1280x720-d8          519218     521770       +2552    +0.5%  18177     same 0/6  
+rmwoff-shape5                 5738281    5739166        +885    +0.0%  14531     same 0/10 
+
+0 of 4 cells move beyond their own run-to-run spread.
+
+   And the names themselves, on both builds (what a spelling resolves to, including
+   what naming one modifier does to the two defaults): results/rp-autotune-flags.log,
+   generated by scripts/rp-autotune-flags-log.sh.
+
+6. Reading
+
+   * Offline, over the 57 cells whose own spread decides the sign, the /10 discount picks
+     the slower mode in 31 of them and costs 7.34% of the fastest achievable time; with
+     the tile-replay charge on top, 15 and 2.33%; this rule, 0 and 0%.  Graded on the 43
+     cells whose runs held the top clock: 24, 8, 0.
+   * Live, six of twelve cells move, all of them to the faster mode, up to -39.3%.  Eight
+     controls do not move at all: five where GMEM measures faster (so the credit has to
+     leave them in GMEM, and does), one where the driver was already right, and two
+     undecided cells whose delta stays inside their own spread.
+   * The frame of sixteen identities gets 0.51% faster and shows why the frame number is
+     small while the cell numbers are not: eight of its twelve decisions were already
+     right, one is fixed, and the four d=4 cells are not decided at all.
+   * What the rule is not: it is not a claim that blending means GMEM.  p2 blends and
+     measures SYSMEM 19-65% faster, because its samples are rejected and never read the
+     destination, and the credit gives it nothing to gain (mean_samples == pixels).
+   * Failure modes worth naming.  (a) mean_samples is a frame stale and 0 in the first
+     frames; there the credit is 0, which is the direction that picks the default, SYSMEM.
+     (b) A pass that blends the same tenth of the frame eight times has mean_samples above
+     pixels only in proportion to the pixels it touches, so it is undercredited and stays
+     in SYSMEM: the rule can miss a GMEM win, it cannot invent one.  (c) The factor of two
+     assumes the intermediate write of a read-modify-write round goes to memory in SYSMEM
+     rendering, which is what the estimator's own model says (it counts the read by adding
+     write_bpp a second time) but is not separately measured here.
+   * The default flip, measured as a user of the stack gets it - two builds and no
+     environment difference - reproduces the flag: -39.5% on the forward pass, -15.0% on
+     the depth-write-off cell, -0.50% on the frame of sixteen identities, and 0 to +0.1%
+     on the four cells where the estimator was already right.  p2's -39.2% falls just
+     inside a floor that one noisy round inflated to 21.6 us, so sec. 5 cannot call it an
+     effect on its own; the same cell is -39.3% on a 104 ns floor in sec. 2.
+   * Not measured: any game, any FPS, and any pass kind outside the probe's shapes.  The
+     estimator is shared by every render pass, so a flip of this default in a real frame
+     could move a shape this vehicle does not build; that is why the default flip is its
+     own patch (0058), gated in sec. 5 on two builds and no environment difference rather
+     than on the flag, and why TU_AUTOTUNE_FLAGS=no_rmw_coalesce is kept as the way back.

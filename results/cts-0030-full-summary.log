@@ -1,0 +1,17 @@
+Full dEQP-VK.* run with out/small-rp-profiled (0030), TU_AUTOTUNE_ALGO=profiled.
+The run hit the 7200 s timeout (exit 124); counts are from the runner log, not a completed .qpa summary.
+
+Pass:        622781
+Fail:        542
+NotSupported: 871278
+unique failing cases: 542
+
+Failure groups:
+    192 dEQP-VK.pipeline.monolithic.multisample
+    192 dEQP-VK.pipeline.fast_linked_library.multisample
+     64 dEQP-VK.api.info.image_format_properties
+     48 dEQP-VK.image.mutable.2d_array
+     45 dEQP-VK.image.mutable.2d
+      1 dEQP-VK.info.device_memory_budget_multi_instance.
+
+All 542 failures were rerun against base and 0035: see results/cts-0030-fullfail-compare.log.

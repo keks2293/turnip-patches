@@ -1,0 +1,31 @@
+Targeted Vulkan CTS for 0049 sparse-residency layout gate
+==========================================================
+
+Command:
+  ICD=/var/home/armada/opencode/turnip-patches/out/sparse-tile-fix/freedreno_icd.hostout.json \
+  LABEL=sparse-tile-fix \
+  CASEFILE=/var/home/armada/opencode/cts/caselists/selected-a740.txt \
+  scripts/run-cts.sh
+
+deqp-vk case file: /var/home/armada/opencode/cts/caselists/selected-a740.txt
+Case file sha256: de3c38dc23cb4e6b170da3f69c3e0ff01c320df37884edd6ed79219ce0bc45f6
+Candidate ICD: out/sparse-tile-fix/freedreno_icd.hostout.json
+Candidate .so sha256: 4e831fbdf02a25a82202a34375a6842c51cd60138ded56e01dfd980ae0beb8c4
+Patch sha256: 1b57e5679badf79e5fddf7b9810c9b126ec7f600b725117f3533079ddf3c8167
+Base commit: dc235840b19deb87d6a718fe8625c11d6dec86b6
+Raw result: results/raw/cts-sparse-tile-fix-20261201T062539Z/sparse-tile-fix.qpa
+
+Test run totals:
+  Passed:        553/953 (58.0%)
+  Failed:        0/953 (0.0%)
+  Not supported: 400/953 (42.0%)
+  Warnings:      0/953 (0.0%)
+  Waived:        0/953 (0.0%)
+
+This is identical to the curated baseline result. NotSupported cases are
+capability-gated; there are no driver failures. No FPS claim is made.
+
+Run note: the first attempt of this run was killed and deqp-vk reported
+VK_ERROR_INCOMPATIBLE_DRIVER because ICD= was given as a relative path while
+run-cts.sh exports it for a process that does not inherit the shell's working
+directory after "cd $(dirname $cts_bin)". Re-run with an absolute ICD path.

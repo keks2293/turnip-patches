@@ -1,0 +1,9 @@
+Targeted CTS for 0043 slow GMEM store CCU clean hoist.
+cases_sha256: de3c38dc23cb4e6b170da3f69c3e0ff01c320df37884edd6ed79219ce0bc45f6
+base .so: e09b0015c710c835fb540156e390edb599a9f7eae4e0ad3d8a3891b210630164
+0043 .so: 9fc9255c6dae0e611c4389d52d80f6f20e08fe4b40ebed2ba074a380b86c9a2f
+== /var/home/armada/opencode/turnip-patches/results/raw/cts-0043/cts-0043.qpa
+total 953
+  Pass                   553
+  NotSupported           400
+non-pass: none

@@ -1,0 +1,22 @@
+Staged-copy batch A/B after fixing benchmark CB allocation.
+base .so sha256: e09b0015c710c835fb540156e390edb599a9f7eae4e0ad3d8a3891b210630164
+cand .so sha256: dec550837175722571665ceb4c5b9039455a971d70c1ef5c317b172ef48b10e8
+bench sha256: c49fd82439c5b0c8927db44a7dd806dcd362e5c08b0b67886acbbcc645c898c3
+
+g4 r1 base gpu_ns median=94114 p5=92447 p95=249114 cpu_ns median=196979 p5=157656 p95=374948
+g4 r1 cand gpu_ns median=61718 p5=60260 p95=163020 cpu_ns median=133802 p5=125000 p95=273594
+g4 r2 cand gpu_ns median=162447 p5=60885 p95=164010 cpu_ns median=257291 p5=120365 p95=333959
+g4 r2 base gpu_ns median=93593 p5=92447 p95=248489 cpu_ns median=165156 p5=150573 p95=476771
+g4 r3 base gpu_ns median=93489 p5=92239 p95=248541 cpu_ns median=215729 p5=157083 p95=608958
+g4 r3 cand gpu_ns median=79583 p5=78749 p95=81197 cpu_ns median=150833 p5=143489 p95=199271
+g4 r4 cand gpu_ns median=162499 p5=60989 p95=164062 cpu_ns median=257761 p5=128958 p95=300834
+g4 r4 base gpu_ns median=93489 p5=92656 p95=97864 cpu_ns median=194115 p5=159584 p95=304792
+g8 r1 base gpu_ns median=201927 p5=201302 p95=214999 cpu_ns median=274218 p5=261250 p95=398750
+g8 r1 cand gpu_ns median=110520 p5=108697 p95=263020 cpu_ns median=189062 p5=169323 p95=372448
+g8 r2 cand gpu_ns median=202499 p5=108489 p95=203489 cpu_ns median=279323 p5=170365 p95=309948
+g8 r2 base gpu_ns median=201874 p5=201197 p95=209947 cpu_ns median=274739 p5=261667 p95=650261
+g8 r3 base gpu_ns median=200989 p5=200312 p95=202343 cpu_ns median=273855 p5=263020 p95=584948
+g8 r3 cand gpu_ns median=110208 p5=108541 p95=263437 cpu_ns median=266407 p5=203281 p95=694010
+g8 r4 cand gpu_ns median=138697 p5=108281 p95=140781 cpu_ns median=216406 p5=182396 p95=263334
+g8 r4 base gpu_ns median=201562 p5=200989 p95=487864 cpu_ns median=270364 p5=259115 p95=584635
+raw logs: /var/home/armada/opencode/turnip-patches/results/raw/bench/staged-copy-batch

@@ -1,0 +1,138 @@
+================================================================================
+Candidate 0048 re-priced with the clock rule: -41% stable, the old bimodality gone.
+2026-12-03, A740, tests/a740-msaa-store-bench (4-layer 4x MSAA R8 array, 13x11
+unaligned render area, TU_DEBUG=gmem,unaligned_store forces the 3D/GMEM slow store).
+================================================================================
+
+`results/bench-0048-msaa-store.log` (2026-11-30) measured -40.63% gpu median for 0048 but left
+the candidate a candidate: the aggregate was fine while individual rounds came out at 12.0 us
+or at 26-35 us (rounds 2, 6, 8), against a base that sat at 20.57 us every single time.  That
+log predates the clock rule (audit 12.6), so the honest reading was "bimodal, no stable median".
+
+This re-run uses `scripts/msaa-store-bench.sh`, which wraps every run in
+`scripts/gpu-clock-wrap.py` and drops runs whose dominant clock is below the top pstate.
+
+--------------------------------------------------------------------------------
+1. The patch against its own base (attribution)
+--------------------------------------------------------------------------------
+
+  base  out/gmem-alloc-base     .so e09b0015c710c835...
+  cand  out/msaa-store-setup    .so 7b6402ef7932e88d...   (the 2026-11-30 pair)
+
+  clock-clean rounds      base               candidate
+  gpu median              20 572 (20 572..20 624)   12 135 (12 083..12 135)
+  delta                   -8 437 ns (-41.01%), floor 52 ns
+  paired rounds, both arms clock-clean: 4, candidate ahead in 4
+  excluded as cold:       base r3 (220 MHz), r5 (220); candidate r2, r6 (220)
+
+The bimodality did not reproduce: 8 of 8 candidate rounds landed in 12 083..12 135 ns.  And the
+clock label does not explain it either way - the two excluded runs report 220 MHz as the
+dominant clock and still print 12 135 / 20 572, the same medians as the 680 MHz runs, because a
+20 us workload never holds the governor long enough to be measured by it.  The 26-35 us rounds
+of the old log were something else (they are 2.2-2.9x the candidate's own median) and are not
+produced by this harness; the claim made here is only "8/8 stable in this runner", not "the old
+outliers are impossible".
+
+--------------------------------------------------------------------------------
+2. Rebased onto the shipping line, and gated
+--------------------------------------------------------------------------------
+
+0048 applies unchanged onto `defb06d2565` (the 0059+0060+0061 line):
+worktree /var/home/armada/opencode/mesa27-msaa-store, branch `msaa-store-0048`,
+`out/msaa-store-0048`, `.so` sha256 c930248738167d2aaf39dce2ddba1cce1eec19afcd9352b0569afab71fd2ee2f.
+
+  base  out/tile-end-drop-wfi   .so bf3a99f52bd654a0...   (0061 line, no 0048)
+  cand  out/msaa-store-0048     .so c930248738167d2a...   (0061 line + 0048)
+
+  clock-clean rounds      base               candidate
+  gpu median              20 052 (20 052..20 104)   11 614 (11 614..11 666)
+  delta                   -8 438 ns (-42.08%), floor 52 ns
+  paired rounds, both arms clock-clean: 5, candidate ahead in 5
+  excluded as cold:       base r4 (220 MHz, 28 489 ns), r6 (220); candidate r2 (220)
+
+So the patch keeps its whole effect on top of the tile-replay, RMW-credit, small-pass and
+tile-end-wait work: the win is the removed per-layer setup, not something those patches
+compensated for.
+
+Functional gate on the new build:
+
+* `tests/a740-msaa-store-layers-probe`, `TU_DEBUG=gmem,unaligned_store`: base and candidate both
+  `bad_bytes=0`, both hash `7eccacea860c9703`, `RESULT: PASS` - byte-identical output.
+* Targeted CTS, curated `selected-a740.txt` (953 cases): **572 Pass / 0 Fail / 381 NotSupported**
+  (`results/raw/cts-0048-on-0061-20261203T063456Z/`).  Compared case by case with the current
+  curated baseline run (`results/raw/cts-format-decision-refactor-20261201T071928Z/`, same case
+  file, sha256 `de3c38dc23cb4e6b...`): **0 status differences**.
+* MSAA-focused CTS, `pipeline.multisample.*`, `pipeline.framebuffer_attachment.*`,
+  `api.copy_and_blit.core.resolve_image.*`, `image.*samples*` (492 cases), both arms:
+  base **76 Pass / 0 Fail / 416 NotSupported**, candidate **76 / 0 / 416**, again
+  **0 case-by-case differences** (`results/raw/cts-msaa-base-0048/`,
+  `results/raw/cts-msaa-cand-0048/`).  The 416 skips are capability gates, stated by the tests:
+  252 `shaderStorageImageMultisample` (optional feature Turnip does not expose), 160
+  "Unsupported number of rasterization samples".  What does run is the part this patch can
+  corrupt - 76 MSAA resolve cases, each of which stores a multisampled attachment and then reads
+  it back pixel by pixel.
+
+Why 553 in the old log and 572 now: 19 `dEQP-VK.api.copy_and_blit.sparse.image_to_image.*` cases
+went `NotSupported -> Pass` between the 2026-11-30 base and today's line, because the sparse
+resources work (`addb1418bbc`, base + 0051 + 0050) is in the line.  Nothing about 0048.
+
+--------------------------------------------------------------------------------
+3. Many-tile store->load gate, and a control on the tiled frame
+--------------------------------------------------------------------------------
+
+`scripts/tile-resolve-gate.sh` on the new builds (baseline arm first, both forced modes,
+2000 iterations each): **12 / 12 arms PASS, both arms clean, 39 096 320 000 pixel checks,
+0 mismatches** (`results/raw/tile-resolve-0048/`).  That gate is the one 0052 was stranded by -
+here the base arm passes, so the candidate arm means something.
+
+Control, because a store-path patch must not move a frame that has no MSAA in it
+(`scripts/run-rp-bench-ab.sh`, then clock-clean re-aggregation with `scripts/rp-ab-summary.py`):
+
+    results/raw/rp-bench/0048-frame-gmem
+      baseline   [0061 line]   3/4 clean 680MHz   gpu 710 885   spread 1 458
+      candidate  [+0048]       3/4 clean 680MHz   gpu 711 145   spread 6 718
+      delta  +260 ns (+0.0%)  against a noise floor of 6 718 ns -> 0x the floor
+
+So the change is invisible on the non-MSAA frame and worth 42% on the MSAA slow store, which is
+the shape the patch has: it only runs inside the 3D MSAA GMEM store loop.
+
+
+--------------------------------------------------------------------------------
+4. What the number is and is not, and the state this leaves 0048 in
+--------------------------------------------------------------------------------
+
+The bench times a command buffer that clears a 13x11 unaligned area on four layers of a 4x MSAA
+R8 array image and stores all four layers, with no resolve or readback inside the timed region.
+It prices the CPU- and CP-visible cost of that store path (~8.4 us of a 20 us submit), so the
+-42% is real for clients that do many multi-layer MSAA stores through the slow unaligned path,
+and it says nothing about a whole frame or about FPS.  The earlier packet record stands too
+(`results/rd-0048-counts.log`: CACHE_INVALIDATE 7->4, WFI 13->10, scratch save/restore 8/12->2/3,
+representative setup writes 4->1, destination and draw packets per layer unchanged).
+
+Reproduce:
+
+  BASE_ICD=out/tile-end-drop-wfi/freedreno_icd.hostout.json \
+  CAND_ICD=out/msaa-store-0048/freedreno_icd.hostout.json \
+  OUTDIR=results/raw/msaa-store-bench-clk-0048-on-0061 scripts/msaa-store-bench.sh
+
+--------------------------------------------------------------------------------
+5. Decision (2026-12-03)
+--------------------------------------------------------------------------------
+
+0048 is promoted onto the shipping line: `out/msaa-store-0048` (`.so` sha256
+`c930248738167d2a...`, tree `/var/home/armada/opencode/mesa27-msaa-store`, commit
+`034c128fd4c` = `defb06d2565` + the 0048 patch, patch sha256 unchanged at
+`2a0baa24855fedac...`) replaces `out/tile-end-drop-wfi` as the current ICD.
+
+What changed since 2026-11-30 is the measurement, not the mechanism.  The patch was kept as a
+candidate because its own bench was bimodal (12 us or 26-36 us per round); re-run under the
+clock rule, 8 of 8 rounds land in 12 083..12 135 ns and the rebased pair reproduces the whole
+effect at 5/5 paired rounds.  The correctness evidence is the four gates above: byte-identical
+MSAA probe, curated CTS with 0 case differences, MSAA-focused CTS with 0 case differences, the
+many-tile store->load gate clean on both arms, plus a neutral control on the non-MSAA frame.
+
+Still not claimed, stated so the next reader does not over-read it: the -42% is the slow
+unaligned multi-layer MSAA store path in isolation, not a frame and not FPS; no game or Wine
+client was run; MSAA-heavy real workloads on this host remain unmeasured beyond CTS and the two
+probes; and the patch, like 0061, has no upstream review - it is a local line.
+

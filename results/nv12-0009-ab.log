@@ -1,0 +1,93 @@
+# 0009 (NV12 + MUTABLE keep tiling) priced: p61 line vs p61+0009, ABBA.
+#
+#   baseline   out/release-p61  .so a4bf28990f8dd7643f288b2c718b8b35e0fda0090b749f8fd9bf663a8e76d835
+#   candidate  /var/home/armada/opencode/out/nv12-0009/libvulkan_freedreno.so
+#              sha256 6041d017ab962292... - adb5358d556 + the 32 files of patches/RELEASE-STACK.txt
+#              + 0009 (force_linear_tile deleted, one line, context resolved by hand against
+#              !independent_tiling)
+#   bench      tests/a740-nv12-bench.c, binary out/bench/a740-nv12-bench, 30 iterations after
+#              10 warmups per phase, gpu_ns from timestamps
+#   command    ROUNDS=3 scripts/run-nv12-ab.sh (rounds 1,3 candidate-first, round 2 reversed)
+#   date       2026-12-04
+#
+# Phases, 1920x1080 NV12, one process: plain = NV12 without MUTABLE (TILE6_3+UBWC, upstream
+# path, untouched by 0009, serves as the internal control); mutable = NV12 with MUTABLE,
+# same texel traffic, baseline allocates linear, candidate allocates TILE6_3 without UBWC;
+# mixed = vkCmdCopyImage plain<->mutable both directions, the layout-mismatch copy.
+# Correctness first in both arms: per-plane b2i + readback byte-exact + plane-view sampling
+# byte-exact (verify=plane-view-bytes,roundtrip=1 in every run, both images) - the gate
+# patches/dropped/README.md set for restoring 0009.
+#
+Summary (median over the 3 per-round medians; spread = max-min of those):
+phase      baseline                                   candidate                                    delta
+plain      901666   803645   796041 (spread 105625) |   796354   794062   804687 (spread  10625) |    -7291 ns (-0.91%)
+mixed      425052   362708   366249 (spread  62344) |   169374   169010   169843 (spread    833) |  -196875 ns (-53.75%)
+mutable   1177187   952343   939114 (spread 238073) |   785208   784427   795833 (spread  11406) |  -167135 ns (-17.55%)
+
+clock baseline:  [(680, 680, 20.99), (680, 680, 21.79), (680, 680, 21.52)]
+clock candidate: [(680, 680, 23.19), (680, 680, 21.05), (680, 680, 24.64)]
+
+All six runs dominant_mhz=680=top pstate. below_top_pct 21-25% on every run is the same
+constant pre-ramp idle on both arms (ms=220:64 in each log); the candidate arm even spent
+slightly more time below top and still measured lower.
+
+Reading:
+ - mutable -17.55%: the delta is 15x the candidate spread and 0.7x the baseline spread, and
+   the three candidate medians sit inside 11 us while every baseline run but one is above
+   939 us.  That is the native price of linear-vs-tiled for the same texel traffic.
+ - mixed -53.75%: 216x the candidate spread.  With 0009 the copy is TILE6_3(UBWC)<->TILE6_3
+   instead of TILE6_3(UBWC)<->linear, and the driver picks a cheaper path.
+ - plain -0.91% with the one baseline outlier (901666, round 1 warm clock ramp): the control
+   phase does not move, as expected, since 0009 only touches the MUTABLE branch.
+ - mem_bytes (verify line): plain 3153920 in both arms; mutable 3117056 baseline (linear) vs
+   3133440 candidate (tiled, no UBWC control plane).  Tiled-without-UBWC is 0.5% bigger
+   than linear and 0.65% smaller than the plain UBWC image.
+
+Verdict: the restore gate in patches/dropped/README.md is satisfied on both halves - the
+byte-exact plane views over a tiled NV12 (R8_UNORM luma, R8G8_UNORM chroma, the layouts
+tu_image.cc:61 actually builds) pass on the candidate, and the traffic measurement is this
+table.  0009 goes back into the ship stack; see patches/RELEASE-STACK.txt.
+
+
+--- r1-baseline.log
+device=Turnip Adreno (TM) 740 workload=nv12 w=1920 h=1080 warmup=10 rounds=30 timestamps=1
+verify=plane-view-bytes,roundtrip=1 mem_bytes plain=3153920 mutable=3117056 plain_again=3153920
+phase=plain gpu_ns median=901666 p5=814947 p95=1180364 cpu_ns median=996303 p5=888854 p95=1301719
+phase=mixed gpu_ns median=425052 p5=343489 p95=604999 cpu_ns median=510052 p5=416563 p95=691302
+phase=mutable gpu_ns median=1177187 p5=946718 p95=1580416 cpu_ns median=1247552 p5=1023282 p95=1644740
+gpu_clock dominant_mhz=680 top_mhz=680 below_top_pct=20.99 min_mhz=220 p05_mhz=220 seen_mhz=220,680 ms=220:64,475:4,680:256
+--- r1-candidate.log
+device=Turnip Adreno (TM) 740 workload=nv12 w=1920 h=1080 warmup=10 rounds=30 timestamps=1
+verify=plane-view-bytes,roundtrip=1 mem_bytes plain=3153920 mutable=3133440 plain_again=3153920
+phase=plain gpu_ns median=796354 p5=788854 p95=803749 cpu_ns median=870886 p5=857500 p95=1352604
+phase=mixed gpu_ns median=169374 p5=167968 p95=172239 cpu_ns median=240729 p5=233282 p95=443125
+phase=mutable gpu_ns median=785208 p5=781666 p95=797135 cpu_ns median=861823 p5=851146 p95=1426145
+gpu_clock dominant_mhz=680 top_mhz=680 below_top_pct=23.19 min_mhz=220 p05_mhz=220 seen_mhz=220,680 ms=220:64,680:212
+--- r2-baseline.log
+device=Turnip Adreno (TM) 740 workload=nv12 w=1920 h=1080 warmup=10 rounds=30 timestamps=1
+verify=plane-view-bytes,roundtrip=1 mem_bytes plain=3153920 mutable=3117056 plain_again=3153920
+phase=plain gpu_ns median=803645 p5=798697 p95=820520 cpu_ns median=895156 p5=861459 p95=1595521
+phase=mixed gpu_ns median=362708 p5=351302 p95=376666 cpu_ns median=466354 p5=424844 p95=646458
+phase=mutable gpu_ns median=952343 p5=932968 p95=965104 cpu_ns median=1037448 p5=1002396 p95=2285573
+gpu_clock dominant_mhz=680 top_mhz=680 below_top_pct=21.79 min_mhz=220 p05_mhz=220 seen_mhz=220,680 ms=220:64,475:4,680:244
+--- r2-candidate.log
+device=Turnip Adreno (TM) 740 workload=nv12 w=1920 h=1080 warmup=10 rounds=30 timestamps=1
+verify=plane-view-bytes,roundtrip=1 mem_bytes plain=3153920 mutable=3133440 plain_again=3153920
+phase=plain gpu_ns median=794062 p5=785208 p95=804947 cpu_ns median=900156 p5=865261 p95=1380938
+phase=mixed gpu_ns median=169010 p5=167760 p95=172187 cpu_ns median=249323 p5=233229 p95=871302
+phase=mutable gpu_ns median=784427 p5=775208 p95=792447 cpu_ns median=876615 p5=848802 p95=1475313
+gpu_clock dominant_mhz=680 top_mhz=680 below_top_pct=21.05 min_mhz=220 p05_mhz=220 seen_mhz=220,475,680 ms=220:64,680:240
+--- r3-baseline.log
+device=Turnip Adreno (TM) 740 workload=nv12 w=1920 h=1080 warmup=10 rounds=30 timestamps=1
+verify=plane-view-bytes,roundtrip=1 mem_bytes plain=3153920 mutable=3117056 plain_again=3153920
+phase=plain gpu_ns median=796041 p5=786041 p95=804270 cpu_ns median=898229 p5=850469 p95=1333906
+phase=mixed gpu_ns median=366249 p5=358906 p95=383072 cpu_ns median=443646 p5=427760 p95=844375
+phase=mutable gpu_ns median=939114 p5=923541 p95=951979 cpu_ns median=1014636 p5=989479 p95=1632500
+gpu_clock dominant_mhz=680 top_mhz=680 below_top_pct=21.52 min_mhz=220 p05_mhz=220 seen_mhz=220,680 ms=220:64,475:4,680:248
+--- r3-candidate.log
+device=Turnip Adreno (TM) 740 workload=nv12 w=1920 h=1080 warmup=10 rounds=30 timestamps=1
+verify=plane-view-bytes,roundtrip=1 mem_bytes plain=3153920 mutable=3133440 plain_again=3153920
+phase=plain gpu_ns median=804687 p5=798229 p95=813749 cpu_ns median=885833 p5=863229 p95=974010
+phase=mixed gpu_ns median=169843 p5=168437 p95=173958 cpu_ns median=244323 p5=231041 p95=330156
+phase=mutable gpu_ns median=795833 p5=788385 p95=810937 cpu_ns median=871041 p5=855261 p95=1385886
+gpu_clock dominant_mhz=680 top_mhz=680 below_top_pct=24.64 min_mhz=220 p05_mhz=220 seen_mhz=220,475,680 ms=220:64,475:4,680:208

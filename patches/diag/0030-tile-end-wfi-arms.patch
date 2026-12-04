@@ -1,0 +1,57 @@
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index cd7b3b0af3e..91590761230 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -3908,7 +3908,25 @@ tu6_render_tile(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+    tu_cs_emit_call(cs, &cmd->tile_store_cs);
+ 
+    tu_clone_trace_range<CHIP>(cmd, cs, &cmd->trace, cmd->trace_renderpass_start, u_trace_end_iterator(&cmd->rp_trace));
+-   tu_cs_emit_wfi(cs);
++
++   /* Diagnostic (backlog 0055), not a candidate: price *why* the per-tile wait costs what
++    * it costs.  What ships here is CP_WAIT_FOR_IDLE, which drains until the GPU is
++    * quiescent.  CP_WAIT_MEM_WRITES is the weaker guarantee - the writes of this tile's
++    * draws have reached memory, which is what the resolve reads - without requiring that
++    * nothing else is in flight.  Three arms from one build:
++    *
++    *    (default)                CP_WAIT_FOR_IDLE, what ships
++    *    TU_DEBUG=wmr_tile_end    CP_WAIT_MEM_WRITES instead
++    *    TU_DEBUG=nowait_tile_end no wait at all, the upper bound of the prize
++    *
++    * If wmr recovers most of the prize, the cost is the full drain and there is a legal
++    * form to go looking for.  If it recovers nothing, the cost is the stall itself and
++    * only removing the wait would pay - which is not known to be legal.
++    */
++   if (TU_DEBUG(WMR_TILE_END))
++      tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
++   else if (!TU_DEBUG(NOWAIT_TILE_END))
++      tu_cs_emit_wfi(cs);
+ 
+    tu_set_render_mode<CHIP>(cs, {RM6_BIN_RENDER_END});
+ 
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 647ca600dae..6e82956bd23 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -57,6 +57,8 @@ static const struct debug_control tu_debug_options[] = {
+    { "forcecb", TU_DEBUG_FORCE_CONCURRENT_BINNING },
+    { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
++   { "nowait_tile_end", TU_DEBUG_NOWAIT_TILE_END },
++   { "wmr_tile_end", TU_DEBUG_WMR_TILE_END },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index 5e8c930f801..3b5799b0b70 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -75,6 +75,8 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_FORCE_CONCURRENT_BINNING = BITFIELD64_BIT(36),
+    TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
+    TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
++   TU_DEBUG_NOWAIT_TILE_END          = BITFIELD64_BIT(39),
++   TU_DEBUG_WMR_TILE_END             = BITFIELD64_BIT(40),
+ };
+ 
+ struct tu_env {

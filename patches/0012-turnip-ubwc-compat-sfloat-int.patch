@@ -1,0 +1,100 @@
+0012: _SFLOAT members in the integer UBWC compat classes of fd6_ubwc_compat_mode().
+
+Relations: standalone - edits only fd6_ubwc_compat_mode()
+(src/freedreno/common/freedreno_ubwc.h). Complements 0006 (other rows of
+the same switch) and 0011 (other format families): three edits of one
+compat table, but different parts of it, they apply together without
+conflicts. The mechanism differs from 0005/0010 - those decide whether a
+list stays tiled, this one decides whether UBWC turns on at all (on gen2
+an incompatible list clears ubwc_enabled unconditionally).
+
+Why. The stock code keeps every _FLOAT out of fd6_ubwc_compat_mode(), and
+for R32_FLOAT it says outright «a630 blob allows these, but not a660».
+a660 is our gen2 family, so the decision is deliberate, not an oversight.
+But because of it, any format list in which _SFLOAT is mixed with
+integers fails tu6_mutable_format_list_ubwc_compatible() and loses
+compression entirely.
+
+That is exactly how five vkd3d classes are built, i.e. precisely what
+D3D12 builds for TYPELESS resources (R32_TYPELESS, R16G16_TYPELESS,
+R32G32_TYPELESS, R16G16B16A16_TYPELESS, R32G32B32A32_TYPELESS). Out of 72
+vkd3d classes, 31 hold UBWC on stock and the remaining 41 lose it; this
+patch raises 31 -> 36.
+
+Justification by layouts, not by the blob. UBWC encoding is defined per
+format class, not per concrete format, and within one class only the
+channel sizes differ. An _SFLOAT member has exactly the same layout as
+the integer member of the same typeless format: same bits per channel,
+same swizzle, same tiled markup. A Vulkan cast is a reinterpretation of
+the same bits, not a channel permutation, so fast-clear and sector
+decoding cannot diverge. Z32_FLOAT deliberately stays UNKNOWN: it belongs
+to no color typeless family, and depth has its own clear semantics.
+
+What this patch does not check (and remains a risk): the driver does not
+compare the contents of the UBWC fast-clear metadata against the format
+interpretation, so a wrong clear value can only show up where an
+application does a fast-clear through a view with float interpretation.
+A byte roundtrip does not catch this.
+
+Measured on Adreno 740 (chip_id 0x43050a01), probe U in
+tests/rp6-vkd3d-sparse-test.c, over five TYPELESS classes:
+
+  stock (0004-0006):  list=0x100000 vs nonmut=0x102000  -> list dropped UBWC
+  with patch:         list=0x102000                      -> list kept it
+
+  roundtrip (CopyBufferToImage -> CopyImageToBuffer, byte-by-byte compare):
+  stock  linear/nonmut/list  0/262144, 0/262144, 0/262144    EXACT
+  patch  linear/nonmut/list  0/262144, 0/262144, 0/262144    EXACT
+
+Isolated A/B on the 0005-0010 stack (04.10.2026): the presence of the
+patch changes exactly 5 lines of probe U, everything else is identical
+(results/test-stack.log vs results/test-0012.log). The driver backup log
+from 02.10 (results/test-backup-oct2.log) matches byte for byte the run
+of stack+this patch - the backup was built with it.
+
+No regressions: probes S (0005) and T (0006) are still PASS.
+
+Promoted from experiments/exp-8-sfloat-int-ubwc-compat.patch
+(04.10.2026). The fast-clear caveat is kept; analysis - docs/analysis.md,
+section 20.5.
+
+Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
+--- a/src/freedreno/common/freedreno_ubwc.h
++++ b/src/freedreno/common/freedreno_ubwc.h
+@@ -125,9 +125,33 @@ fd6_ubwc_compat_mode(const struct fd_dev_info *info, enum pipe_format format)
+    case PIPE_FORMAT_R32G32B32A32_SINT:
+       return FD6_UBWC_R32G32B32A32_INT;
+ 
+-   case PIPE_FORMAT_Z32_FLOAT:
++   case PIPE_FORMAT_R16G16_FLOAT:
++      return FD6_UBWC_R16G16_INT;
++
++   case PIPE_FORMAT_R16G16B16A16_FLOAT:
++      return FD6_UBWC_R16G16B16A16_INT;
++
+    case PIPE_FORMAT_R32_FLOAT:
+-      /* TODO: a630 blob allows these, but not a660.  When is it legal? */
++      /* Stock leaves this UNKNOWN, with the comment "a630 blob allows these,
++       * but not a660" - and gen2 is the a660 family.  The assumption is that
++       * the blob's table is about UNORM/SNORM/INT families and simply has no
++       * float rows to compare against; the layout argument that justifies the
++       * B8G8R8A8 family applies unchanged here, because a float view of an
++       * int-written texel is the same bits read differently and the tiled
++       * layout is identical.  Measured on a 740: the five vkd3d TYPELESS
++       * classes keep UBWC and still read back byte-exact.
++       */
++      return FD6_UBWC_R32_INT;
++
++   case PIPE_FORMAT_R32G32_FLOAT:
++      return FD6_UBWC_R32G32_INT;
++
++   case PIPE_FORMAT_R32G32B32A32_FLOAT:
++      return FD6_UBWC_R32G32B32A32_INT;
++
++   case PIPE_FORMAT_Z32_FLOAT:
++      /* Z32_FLOAT stays UNKNOWN on purpose: it is not part of any colour
++       * typeless family, and depth has its own clear semantics. */
+       return FD6_UBWC_UNKNOWN_COMPAT;
+ 
+    case PIPE_FORMAT_B8G8R8A8_UNORM:

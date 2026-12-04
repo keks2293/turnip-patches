@@ -1,0 +1,128 @@
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index cd7b3b0af3e..98a387a8f1c 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -318,6 +318,10 @@ template <chip CHIP>
+ static void
+ tu_set_render_mode(struct tu_cs *cs, tu_set_render_mode args)
+ {
++   if (TU_DEBUG(WFI_CENSUS)) {
++      fprintf(stderr, "TU: wfi_census event=marker cs=%p mode=%u uses_gmem=%d\n", (void *) cs,
++              (unsigned) args.mode, (int) args.uses_gmem);
++   }
+    tu_cs_emit_pkt7(cs, CP_SET_MARKER, 1);
+    if (CHIP >= A8XX) {
+       tu_cs_emit(cs, A8XX_CP_SET_MARKER_0_MODE(args.mode) |
+@@ -5595,6 +5599,17 @@ tu_EndCommandBuffer(VkCommandBuffer commandBuffer)
+       }
+    }
+ 
++   /* Diagnostic-only: TU_DEBUG=wfi_census. A bracket, so the WFI log can be cut into
++    * one block per command buffer: the vehicle records and submits one command buffer
++    * per frame, so a block is a frame, and the packets in it can then be joined with an
++    * RD dump of the same frame. Emitted after tu_cs_end() so every packet of this
++    * command buffer is already logged.
++    */
++   if (TU_DEBUG(WFI_CENSUS)) {
++      fprintf(stderr, "TU: wfi_census event=cb_end cs=%p total=%lu\n", (void *) &cmd_buffer->cs,
++              (unsigned long) tu_wfi_seq_get());
++   }
++
+    return vk_command_buffer_end(&cmd_buffer->vk);
+ }
+ TU_GENX(tu_EndCommandBuffer);
+diff --git a/src/freedreno/vulkan/tu_cs.cc b/src/freedreno/vulkan/tu_cs.cc
+index 57508f82067..b5f23a6ae98 100644
+--- a/src/freedreno/vulkan/tu_cs.cc
++++ b/src/freedreno/vulkan/tu_cs.cc
+@@ -11,6 +11,31 @@
+ 
+ uint32_t tu_cs_fail_sink[TU_CS_FAIL_SINK_SIZE];
+ 
++/* Diagnostic-only: TU_DEBUG=wfi_census. */
++#include <inttypes.h>
++#include <stdio.h>
++
++static uint64_t tu_wfi_seq = 0;
++
++uint64_t
++tu_wfi_seq_get(void)
++{
++   return tu_wfi_seq;
++}
++
++void
++tu_wfi_log(struct tu_cs *cs, const char *func, const char *file, int line)
++{
++   if (!TU_DEBUG(WFI_CENSUS))
++      return;
++
++   /* basename only: the path differs between the build container and the host, and the
++    * census joins on file:line. */
++   const char *base = strrchr(file, '/');
++   fprintf(stderr, "TU: wfi_census event=wfi seq=%" PRIu64 " cs=%p site=%s:%d (%s)\n",
++           ++tu_wfi_seq, (void *) cs, base ? base + 1 : file, line, func);
++}
++
+ /* There is a limit to IB size supported by HW,
+  * which appears to be 0x0fffff.
+  */
+diff --git a/src/freedreno/vulkan/tu_cs.h b/src/freedreno/vulkan/tu_cs.h
+index 4c1bef2f863..33b4b909476 100644
+--- a/src/freedreno/vulkan/tu_cs.h
++++ b/src/freedreno/vulkan/tu_cs.h
+@@ -503,12 +503,29 @@ tu_cs_emit_pkt7(struct tu_cs *cs, uint8_t opcode, uint16_t cnt)
+    tu_cs_emit(cs, pm4_pkt7_hdr(opcode, cnt));
+ }
+ 
++/* Diagnostic-only: TU_DEBUG=wfi_census.
++ *
++ * Every CP_WAIT_FOR_IDLE is logged with the file, line and function of the call that
++ * emitted it. The label is taken from the macro's expansion point rather than from a
++ * tag written at each call site, which is what makes the census complete: the driver
++ * has 35 call sites and a hand-tagged census reports the ones nobody thought of as
++ * "unknown" - which is exactly where the interesting waits turned out to be.
++ */
++void tu_wfi_log(struct tu_cs *cs, const char *func, const char *file, int line);
++uint64_t tu_wfi_seq_get(void);
++
+ static inline void
+-tu_cs_emit_wfi(struct tu_cs *cs)
++tu_cs_emit_wfi_site(struct tu_cs *cs, const char *func, const char *file, int line)
+ {
++   /* The flag test lives in tu_cs.cc: TU_DEBUG is not defined at this point in the
++    * include order (tu_autotune.h includes tu_cs.h from tu_device.h), and this is a
++    * diagnostic build whose timing is not what it measures. */
++   tu_wfi_log(cs, func, file, line);
+    tu_cs_emit_pkt7(cs, CP_WAIT_FOR_IDLE, 0);
+ }
+ 
++#define tu_cs_emit_wfi(cs) tu_cs_emit_wfi_site((cs), __func__, __FILE__, __LINE__)
++
+ static inline void
+ tu_cs_emit_qw(struct tu_cs *cs, uint64_t value)
+ {
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 647ca600dae..c5ba9ad1b6d 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -57,6 +57,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "forcecb", TU_DEBUG_FORCE_CONCURRENT_BINNING },
+    { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
++   { "wfi_census", TU_DEBUG_WFI_CENSUS },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index 5e8c930f801..07c152b3fab 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -75,6 +75,7 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_FORCE_CONCURRENT_BINNING = BITFIELD64_BIT(36),
+    TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
+    TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
++   TU_DEBUG_WFI_CENSUS               = BITFIELD64_BIT(39),
+ };
+ 
+ struct tu_env {

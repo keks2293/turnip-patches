@@ -1,0 +1,49 @@
+0023 tessellation + dynamic-rendering suspend/resume secondary coverage (A740/gen2)
+Date: 2026-11-30
+
+Goal
+  Close the two coverage gaps left by tests/a740-secondary-dirty-probe.c for
+  tu_CmdExecuteCommands() dirty narrowing:
+    - tessellation: primary binds a patch-list TCS/TES pipeline, a secondary
+      binds a non-tessellation pipeline, then the primary draws again with no
+      rebind; stale PROGRAM/TES/TCS state would break the final draw.
+    - suspend/resume: one dynamic-rendering suspend/resume chain spans the
+      secondary. Section 1 is SUSPENDING, section 2 is
+      RESUMING|SUSPENDING and executes the secondary, section 3 is RESUMING
+      and issues the final primary draw with no rebind.
+  Pixel-exact expected values: red primary left, blue secondary right, black
+  clear corner. No FPS or performance claim is made.
+
+Artifacts
+  probe binary: out/bench/a740-secondary-tessellation-suspend-probe
+  probe sha256: f7f9595742444d2c6726833ccd82fe719a47e2ea3bfb3332470f14c7fe96bf71
+  baseline ICD: out/unaligned-i2b-0022/freedreno_icd.hostout.json
+  baseline sha256: dcae1717c80b25d7f8feade70e9473633f1e6d4d08089b4238ad9e107db40ac6
+  candidate ICD: out/secondary-dirty-0023/freedreno_icd.hostout.json
+  candidate sha256: e6e6617d8a2eeef554be34d326f8a107509cbac94767c0f3c16dbd394b069139
+  sources: tests/a740-secondary-tessellation-suspend-probe.c,
+           tests/a740-secondary-tess.{vert,tesc,tese,frag}, tests/gen-secondary-spv.sh
+
+Configurations
+  default              tess=1 secondary=1 suspend=0
+  PROBE_SUSPEND=1      tess=1 secondary=1 suspend=1
+  PROBE_NO_TESS=1      tess=0 secondary=1 suspend=0 (expect swapped red/green)
+  PROBE_NO_SECONDARY=1 tess=1 secondary=0 suspend=0 (expect black right)
+
+Result
+  16/16 runs returned RESULT: PASS with all sampled pixels matching.
+  Both 0022 baseline and 0023 candidate passed all four configurations, plain
+  and with TU_DEBUG=gmem. The negative controls change exactly one expected
+  pixel, so the probe is sensitive to both the tessellation and secondary
+  state paths rather than passing vacuously.
+
+Excluded invalid revision
+  An intermediate probe revision made the third rendering section RESUMING
+  after the chain had already exited (section 2 was RESUMING only). That is
+  not a valid suspend/resume chain: a new RESUMING section requires a preceding
+  still-suspended pass. It segfaulted identically on the 0022 baseline and the
+  0023 candidate, so it is invalid API use and is not evidence of a candidate
+  regression. The final probe uses RESUMING|SUSPENDING for the middle section.
+
+Raw log: results/raw/secondary-tess-suspend-final.log (gitignored)
+Regression set: 0023 remains unchanged; no stable performance win is claimed.

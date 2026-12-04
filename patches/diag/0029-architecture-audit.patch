@@ -1,0 +1,94 @@
+Diagnostic-only: audit A740 render-mode and tiling decisions.
+Requires patches/diag/0028-gmem-alloc-census.patch applied first.
+Adds TU_DEBUG=arch_audit with the render mode verdict, reason string,
+GMEM/FDM/VSC geometry, bandwidth estimate, hardware alignment/GMEM limits,
+and per-attachment cpp/sample/gmem/load/store flags. Source base:
+dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index ebea8ac3980..689c06d3d6e 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -4273,6 +4273,58 @@ tu_cmd_render(struct tu_cmd_buffer *cmd_buffer,
+    tu_dbg_note_render_mode(sysmem, !sysmem && use_hw_binning(cmd_buffer),
+                            cmd_buffer->state.rp.force_render_mode_reason);
+
++   if (TU_DEBUG(ARCH_AUDIT)) {
++      const struct tu_framebuffer *fb = cmd_buffer->state.framebuffer;
++      const struct tu_render_pass *pass = cmd_buffer->state.pass;
++      const struct tu_tiling_config *tiling = cmd_buffer->state.tiling;
++      const struct tu_vsc_config *vsc = tu_vsc_config(cmd_buffer, tiling);
++      const struct tu_physical_device *pdev =
++         cmd_buffer->device->physical_device;
++      const bool binned = !sysmem && use_hw_binning(cmd_buffer);
++
++      fprintf(stderr,
++              "TU: arch_audit render mode=%s binned=%d reason=%s "
++              "fb=%ux%ux%u pass_att=%u possible=%d "
++              "tile_count=%ux%u tile0=%ux%u pipe0=%ux%u pipe_count=%ux%u "
++              "binning_possible=%d binning_useful=%d "
++              "gmem_pixels=%u,%u gmem_bw=%u sysmem_bw=%u "
++              "has_fdm=%d has_tess=%d xfb=%d disable_gmem=%d "
++              "gmem_layout=%d fdm_offsets=%d\n",
++              sysmem ? "sysmem" : "gmem", binned ? 1 : 0,
++              cmd_buffer->state.rp.force_render_mode_reason ?
++                 cmd_buffer->state.rp.force_render_mode_reason : "(none)",
++              fb->width, fb->height, fb->layers, pass->attachment_count,
++              tiling->possible ? 1 : 0,
++              vsc->tile_count.width, vsc->tile_count.height,
++              tiling->tile0.width, tiling->tile0.height,
++              vsc->pipe0.width, vsc->pipe0.height,
++              vsc->pipe_count.width, vsc->pipe_count.height,
++              vsc->binning_possible ? 1 : 0, vsc->binning_useful ? 1 : 0,
++              pass->gmem_pixels[0], pass->gmem_pixels[1],
++              pass->gmem_bandwidth_per_pixel,
++              pass->sysmem_bandwidth_per_pixel,
++              pass->has_fdm ? 1 : 0, cmd_buffer->state.rp.has_tess ? 1 : 0,
++              cmd_buffer->state.rp.xfb_used ? 1 : 0,
++              cmd_buffer->state.rp.disable_gmem ? 1 : 0,
++              cmd_buffer->state.gmem_layout, fdm_offsets ? 1 : 0);
++      fprintf(stderr,
++              "TU: arch_audit hw tile_align=%ux%u gmem_size=%llu "
++              "color_ccu_offset=%llu depth_ccu_offset=%llu\n",
++              pdev->info->tile_align_w, pdev->info->tile_align_h,
++              (unsigned long long) pdev->usable_gmem_size_gmem,
++              (unsigned long long) pdev->config_gmem.color_ccu_offset,
++              (unsigned long long) pdev->config_gmem.depth_ccu_offset);
++      for (unsigned i = 0; i < pass->attachment_count; i++) {
++         const struct tu_render_pass_attachment *att = &pass->attachments[i];
++         fprintf(stderr,
++                 "TU: arch_audit attachment=%u format=%u cpp=%u samples=%u "
++                 "gmem=%d load=%d store=%d load_stencil=%d store_stencil=%d\n",
++                 i, (unsigned) att->format, att->cpp, (unsigned) att->samples,
++                 att->gmem ? 1 : 0, att->load ? 1 : 0, att->store ? 1 : 0,
++                 att->load_stencil ? 1 : 0, att->store_stencil ? 1 : 0);
++      }
++   }
++
+    if (sysmem)
+       tu_cmd_render_sysmem<CHIP>(cmd_buffer, rp_ctx);
+    else
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 41ed26eb109..e44e67f5d8f 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -58,6 +58,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
+    { "gmem_alloc_census", TU_DEBUG_GMEM_ALLOC_CENSUS },
++   { "arch_audit", TU_DEBUG_ARCH_AUDIT },
+    { NULL, 0 }
+ };
+
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index 236f02d828d..7e35683a135 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -76,6 +76,7 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
+    TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
+    TU_DEBUG_GMEM_ALLOC_CENSUS        = BITFIELD64_BIT(39),
++   TU_DEBUG_ARCH_AUDIT               = BITFIELD64_BIT(40),
+ };
+
+ struct tu_env {

@@ -1,0 +1,481 @@
+a740-rp-bench - the many-tile / many-renderpass vehicle: first measurements
+==============================================================================
+2026-12-02.  Curated from results/raw/rp-bench/ by scripts/curate-rp-bench-log.py.
+probe: tests/a740-rp-bench.c   A/B runner: scripts/run-rp-bench-ab.sh
+driver: out/lrz-tile-flip  (base + 0051 + 0050 + 0052, .so sha256 fe95dd163ea1...)
+A/B baseline: out/sparse-tiled-guard (base + 0051 + 0050, .so sha256 7712daee2bdb...)
+
+Shape (probe defaults): 1600x900, 8 draws per pass, 5 renderpasses per cycle -
+depth-only without a fragment stage in the create, the same pass with an empty
+fragment stage, a 4-MRT G-buffer with depth, a lighting pass with four
+dynamic-offset binds, a tonemap pass - with sampled reads between the passes.
+24 cycles per run unless stated otherwise.
+
+Metric definitions, because the denominators matter:
+  record_ns  wall time vkBeginCommandBuffer .. vkEndCommandBuffer, record only
+  sync_ns    vkQueueSubmit + vkQueueWaitIdle; an artefact of this probe draining
+             the queue every cycle, not CPU time as a game would see it
+  begin_ns   sum of vkCmdBeginRendering in one cycle (5 calls)
+  end_ns     sum of vkCmdEndRendering in one cycle (5 calls)
+  bind_ns    sum of vkCmdBindDescriptorSets (5 calls, 4 with a dynamic offset)
+  barrier_ns sum of the layout transitions of the cycle's layout contract (14)
+
+[1] every run of probe_rev 1, by configuration and by GPU-time mode
+
+      probe_rev 1 is the original command stream.  Revision 2 tests depth in the
+      shadow passes and no longer writes a read-only depth attachment, which moved
+      GPU time; those runs are in [7] and are not pooled with this table.
+
+configuration                      runs    median  fast  slow   gpu_ns medians
+TU_AUTOTUNE_ALGO=prefer_sysmem        4    689036     4     0   688333, 689010, 689062, 689479
+TU_AUTOTUNE_ALGO=profiled_imm         9    692864     8     1   692083, 692343, 692552, 692552, 692864, 693020, 693020, 745312, 983281
+TU_AUTOTUNE_ALGO=profiled             3    715989     2     1   713333, 715989, 1019687
+default (baseline in A/B)             4    743332     4     0   742708, 743124, 743541, 743906
+default (candidate in A/B)            4    743697     3     1   742552, 743541, 743854, 1055260
+default                               5    743802     5     0   742083, 743593, 743802, 744114, 745468
+default (200 cycles)                  4    745468     4     0   745052, 745312, 745624, 755833
+TU_AUTOTUNE_ALGO=prefer_gmem          7    751822     4     3   743072, 743385, 744114, 751822, 1055312, 1055781, 1067135
+TU_DEBUG=nobin                        1    811822     1     0   811822
+TU_DEBUG=nolrz                        3    834166     3     0   833385, 834166, 837499
+
+      The distribution is bimodal and the gap between the clusters is a factor
+      of 1.26, so the split above is not an arbitrary threshold: the fast
+      cluster spans 688-838 us, the slow one 1055-1067 us, nothing in between.
+      This section originally read that pattern as a driver property ('not a
+      clock state, decided per process'). It is the GPU clock: the host holds
+      the A740 between 220 MHz and 680 MHz under an ondemand governor, and a run
+      of this probe is ~21 ms of GPU work inside a much longer process, so it
+      inherits its clock instead of choosing one.  Measured in
+      scripts/clock-attribution.py: 15 of 16 runs whose GPU spent most of the run
+      at 680 MHz agree with each other to 2.1%, and the one run whose dominant
+      state was 475 MHz is 1.41x their median, against a frequency ratio of
+      680/475 = 1.43.  Every slow level above maps onto a state of that table
+      (docs/a740-code-audit-2026-12-01.md 12.6).  Runs after this point carry a
+      gpu_clock line and the tables say which subset was clock-clean.
+
+[2] what the clusters say
+
+      - forced SYSMEM is 689036 ns against 745052 ns for the default fast
+        mode: -7.5% of GPU time, 4 of 4 runs in the tight cluster
+        688-689k.  Every pass of this cycle resolves to memory anyway, because
+        the next pass samples what the previous one wrote, so the GMEM resolve
+        is paid without buying locality.  This is the one measured effect on the
+        driver side and it is a decision-quality effect, not an instruction-count
+        effect.
+      - LRZ is active: with nolrz the cycle costs 834166 ns, i.e.
+        +12.0%.  Bin is active too (nobin, one run, +9.2%).  A per-tile
+        change measured on this workload is therefore measured inside a live
+        LRZ path, not next to an unused one.
+
+[3] record-time cost, three repetitions of 200 cycles
+
+metric           long200-r1     long200-r2     long200-r3      median  of record
+record_ns             60677         101928          69688       69688           
+sync_ns             1132709        1355886        1207864     1207864           
+begin_ns              14115          26614          16302       16302      23.4%
+end_ns                20729          30833          24322       24322      34.9%
+bind_ns                 834           2083            886         886       1.3%
+barrier_ns             2604           4012           2864        2864       4.1%
+
+      begin+end = 40624 ns of 69688 ns record_ns = 58% of record CPU;
+      per repetition 57%, 56%, 58%.  The absolute numbers wander by
+      a factor 1.7 between runs while the share does not move, so the share is
+      the number to quote: 8125 ns of driver record work per renderpass
+      boundary.  The GPU needs ~745 us for the same cycle, so on a GPU-bound
+      shape this is free; it binds only where a game is CPU-limited on passes.
+
+      Tail, largest single call over the 200-cycle runs:
+        max begin_ns     194687 ns   (median per call 3260 ns)
+        max end_ns        97188 ns   (median per call 4864 ns)
+        max bind_ns        5625 ns   (median per call 177 ns)
+      No cycle exceeded 1 ms in begin or end.  RSS growth over 200 cycles was
+      0 kB.  Flat RSS does not falsify PS-3: the per-tile readback it allocates
+      is cached and freed, so growth was never the expected symptom.  What the
+      0 kB does rule out is unbounded growth; PS-3's cost stays inside end_ns.
+
+[4] what is NOT measured here
+
+      PS-2 and PS-9 are about emitted bytes and need cffdump, which lived in the
+      /tmp build tree and did not survive the reboot.  scripts/run-lrz-tile-census.sh
+      takes PROBE and CFFDUMP from the environment, so it works again as soon as
+      the tool is rebuilt; until then the packet census for this workload is open.
+      PS-4, PS-8 and PS-10 are paths this workload does not execute (fast
+      clear/blit, point sprites, MSRTSS input attachments).
+
+[5] 0052 (LRZ buffer flip once per tile loop) against its baseline
+
+      scripts/run-rp-bench-ab.sh, ROUNDS=4 (ABBA), RP_CYCLES=24, medians of
+      the per-run medians; '*' marks a delta larger than the widest
+      same-driver spread, which is the only thing this may call a difference:
+
+metric          baseline   spread   candidate   spread     delta       %
+gpu_ns            743332     1198      743698   312708      +365   +0.0%  
+record_ns          50000    33698       56901    23854     +6901  +13.8%  
+begin_ns           12134     7341       13906     6405     +1771  +14.6%  
+end_ns             17136    10884       19271    10417     +2135  +12.5%  
+bind_ns              704      728         834      520      +130  +18.6%  
+
+      Nothing is marked.  Note the candidate gpu_ns spread of ~313 us: one
+      candidate run landed in the slow mode of [1]; that inflates the spread
+      but cannot hide a difference, because the comparison is on medians and
+      the baseline spread alone is 1.2 us.  Taken together with [2] (LRZ is
+      active and worth 12%), this is a measurement rather than a missing one:
+      emitting the flip once per tile loop instead of once per tile changes
+      GPU time by less than 0.2%.  0052 stays a command-size improvement with
+      no performance claim.
+
+
+[6] who decides GMEM vs SYSMEM, and what each algorithm settles at
+
+      The default is not a measurement.  TU_AUTOTUNE_ALGO defaults to BANDWIDTH
+      (algorithm::DEFAULT = BANDWIDTH, tu_autotune.cc:103), which is an analytic
+      estimator (rp_history::bandwidth_algo::get_optimal_mode, :1025-1080).  Its
+      only measured input is mean_samples_passed.  The two per-pixel terms come
+      from the pass description (tu_render_pass_bandwidth_config(), tu_pass.cc:
+      906-933): GMEM is charged the load and store bytes of each attachment and
+      nothing else - no term for what GMEM is for, depth reuse - while the draw
+      calls are charged to SYSMEM in full and to GMEM at one tenth, by constants
+      the source itself calls randomly chosen (:1072-1074).
+
+      The tree does contain a measured objective, PROFILED and PROFILED_IMM
+      (:1087-1210); it is not the default.  head = mean of the first 4 cycles
+      (the learning phase), tail = mean of the last 12 (where it settled):
+
+      run                      cycles      head      tail   settled at
+      profiled_imm-r1              24    721340    691926   sysmem
+      profiled_imm-r2              24    721627    692734   sysmem
+      profiled_imm-r3              24    795455    746892   GMEM/default
+      profiled_imm-r4              48    722838    693702   sysmem
+      profiled_imm-r5              48   1026445    791688   GMEM, slow
+      profiled_imm-r6              48    721588    693940   sysmem
+      profiled_imm-r7              48    722734    695212   sysmem
+      profiled_imm-r8              48    722057    692374   sysmem
+      profiled_imm-r9              48    729908    692612   sysmem
+      profiled-r1                  24   1016497   1000260   slow mode
+      profiled-r2                  24    721002    702838   sysmem
+      profiled-r3                  24    717551    701736   sysmem
+
+      What that says, against the two reference levels of this workload
+      (689036 ns SYSMEM, 743854 ns the default GMEM):
+      - BANDWIDTH, the default, settles at the GMEM level in all
+        17 runs and never reaches the SYSMEM level.
+      - PROFILED_IMM settles at the SYSMEM level in 7 of 9 runs:
+        its own timing finds the faster mode that the analytic model does not.
+        It settles on GMEM instead in 2 of 9, and the choice is permanent:
+        the worst is 791688 ns, +15% over the SYSMEM level, for the rest of
+        the run.  profiled_algo::locked is set in the immediate branch after one
+        sample of each mode (:1127) and is never reset anywhere in the file
+        (it is read at :1109, written true at :1127 and :1190).
+      - PROFILED pays for exploring.  Its head is above its tail in
+        3 of 3 runs, by up to 3% - that is the price of the
+        sampling phase, paid in GPU time, not in CPU work.
+        And profiled-r1 never got there: its tail is still 1000260 ns, the slow mode
+        of [1].  With 24 cycles the probability has not converged, so the
+        objective is right and the horizon is too short - which is the same
+        trade the lock in PROFILED_IMM makes, in the other direction.
+
+      Both statements are about one synthetic shape at 1600x900, and the
+      opposite shape (a pass chain whose attachments are never sampled, where
+      GMEM should win) has not been measured.  So this section supports
+      'the default estimator misprices GMEM here' and does not support a
+      shipping rule yet.
+
+[7] environment-only pairs, same .so on both arms
+
+      Since scripts/run-rp-bench-ab.sh writes an arm_env= line into every log,
+      a pair can compare steers instead of builds: both ICDs point at
+      out/sparse-tiled-guard, so the only difference is the environment, and
+      the arms still alternate ABBA.  These runs are probe_rev 2/3; the
+      tables above are probe_rev 1, and a number from one revision must not be
+      compared with a number from the other (the depth state changed).
+
+      rev2/default-vs-gmem
+         TU_AUTOTUNE_ALGO=prefer_gmem        4 runs     777317 ns   spread  249166 ns
+         default                             4 runs     862552 ns   spread    4427 ns
+           inside the noise floor of 249166 ns:
+         default is +85234 ns (+11.0%) against TU_AUTOTUNE_ALGO=prefer_gmem
+         (all runs n=4 vs all runs n=4)
+
+      rev2/default-vs-nolrz
+         TU_DEBUG=nolrz                      4 runs     955312 ns   spread    7917 ns
+         default                             4 runs     866744 ns   spread   12968 ns
+         * larger the noise floor of 12968 ns:
+         default is -88568 ns (-9.3%) against TU_DEBUG=nolrz
+         (all runs n=4 vs all runs n=4)
+
+      rev2/default-vs-sysmem
+         TU_AUTOTUNE_ALGO=prefer_sysmem      4 runs     652656 ns   spread    2500 ns
+         default                             4 runs     861380 ns   spread    4114 ns
+         * larger the noise floor of 4114 ns:
+         default is +208724 ns (+32.0%) against TU_AUTOTUNE_ALGO=prefer_sysmem
+         (all runs n=4 vs all runs n=4)
+
+      rev2/lrz-off-0-vs-1
+         RP_LRZ_CASE=0 TU_DEBUG=nolrz        4 runs     956536 ns   spread  379844 ns
+         RP_LRZ_CASE=1 TU_DEBUG=nolrz        4 runs     981119 ns   spread   87761 ns
+           inside the noise floor of 379844 ns:
+         RP_LRZ_CASE=1 TU_DEBUG=nolrz is +24583 ns (+2.6%) against RP_LRZ_CASE=0 TU_DEBUG=nolrz
+         (all runs n=4 vs all runs n=4)
+
+      rev2/lrz-off-0-vs-2
+         RP_LRZ_CASE=0 TU_DEBUG=nolrz        4 runs     954479 ns   spread    8646 ns
+         RP_LRZ_CASE=2 TU_DEBUG=nolrz        4 runs     983098 ns   spread    7500 ns
+         * larger the noise floor of 8646 ns:
+         RP_LRZ_CASE=2 TU_DEBUG=nolrz is +28620 ns (+3.0%) against RP_LRZ_CASE=0 TU_DEBUG=nolrz
+         (all runs n=4 vs all runs n=4)
+
+      rev2/lrz-on-0-vs-1
+         RP_LRZ_CASE=0                       4 runs     864922 ns   spread   13646 ns
+         RP_LRZ_CASE=1                       4 runs     886198 ns   spread    1511 ns
+         * larger the noise floor of 13646 ns:
+         RP_LRZ_CASE=1 is +21276 ns (+2.5%) against RP_LRZ_CASE=0
+         (all runs n=4 vs all runs n=4)
+
+      rev2/lrz-on-0-vs-2
+         RP_LRZ_CASE=0                       4 runs     863124 ns   spread    4427 ns
+         RP_LRZ_CASE=2                       4 runs     894504 ns   spread    3125 ns
+         * larger the noise floor of 4427 ns:
+         RP_LRZ_CASE=2 is +31380 ns (+3.6%) against RP_LRZ_CASE=0
+         (all runs n=4 vs all runs n=4)
+
+      rev2b/default-vs-gmem
+         TU_AUTOTUNE_ALGO=prefer_gmem        6 runs     775677 ns   spread   13333 ns
+         default                             6 runs     863593 ns   spread    8073 ns
+         * larger the noise floor of 13333 ns:
+         default is +87916 ns (+11.3%) against TU_AUTOTUNE_ALGO=prefer_gmem
+         (all runs n=6 vs all runs n=6)
+
+      rev2b/lrz-on-0-vs-2
+         RP_LRZ_CASE=0                       6 runs     865416 ns   spread 1684323 ns
+         RP_LRZ_CASE=2                       6 runs     894766 ns   spread   10417 ns
+           inside the noise floor of 1684323 ns:
+         RP_LRZ_CASE=2 is +29349 ns (+3.4%) against RP_LRZ_CASE=0
+         (all runs n=6 vs all runs n=6)
+
+      rev2c/default-vs-gmem
+         TU_AUTOTUNE_ALGO=prefer_gmem        6 runs     775885 ns   spread  328385 ns
+              at the top clock state only: 5 of 6 runs, 775677 ns, spread 2031 ns
+         default                             6 runs     861666 ns   spread   11667 ns
+              all 6 runs at the top clock state
+         * larger the noise floor of 11667 ns:
+         default is +85989 ns (+11.1%) against TU_AUTOTUNE_ALGO=prefer_gmem
+         (clock-clean n=5 vs clock-clean n=6)
+
+      rev2c/default-vs-nolrz
+         TU_DEBUG=nolrz                      6 runs     952448 ns   spread    7656 ns
+              all 6 runs at the top clock state
+         default                             6 runs     863437 ns   spread    7604 ns
+              all 6 runs at the top clock state
+         * larger the noise floor of 7656 ns:
+         default is -89010 ns (-9.3%) against TU_DEBUG=nolrz
+         (clock-clean n=6 vs clock-clean n=6)
+
+      rev2c/default-vs-sysmem
+         TU_AUTOTUNE_ALGO=prefer_sysmem      6 runs     652630 ns   spread    1823 ns
+              all 6 runs at the top clock state
+         default                             6 runs     862708 ns   spread    6042 ns
+              all 6 runs at the top clock state
+         * larger the noise floor of 6042 ns:
+         default is +210078 ns (+32.2%) against TU_AUTOTUNE_ALGO=prefer_sysmem
+         (clock-clean n=6 vs clock-clean n=6)
+
+      rev2c/lrz-off-0-vs-2
+         RP_LRZ_CASE=0 TU_DEBUG=nolrz        6 runs     954504 ns   spread  377240 ns
+              at the top clock state only: 4 of 6 runs, 952890 ns, spread 3594 ns
+         RP_LRZ_CASE=2 TU_DEBUG=nolrz        6 runs     986666 ns   spread   12760 ns
+              all 6 runs at the top clock state
+         * larger the noise floor of 12760 ns:
+         RP_LRZ_CASE=2 TU_DEBUG=nolrz is +33776 ns (+3.5%) against RP_LRZ_CASE=0 TU_DEBUG=nolrz
+         (clock-clean n=4 vs clock-clean n=6)
+
+      rev2c/lrz-on-0-vs-2
+         RP_LRZ_CASE=0                       6 runs     865885 ns   spread  345833 ns
+              at the top clock state only: 5 of 6 runs, 865833 ns, spread 5677 ns
+         RP_LRZ_CASE=2                       6 runs     896302 ns   spread    5781 ns
+              all 6 runs at the top clock state
+         * larger the noise floor of 5781 ns:
+         RP_LRZ_CASE=2 is +30468 ns (+3.5%) against RP_LRZ_CASE=0
+         (clock-clean n=5 vs clock-clean n=6)
+
+      shape/s0-default-vs-gmem
+         RP_SHAPE=0                          6 runs     862004 ns   spread   10000 ns
+              all 6 runs at the top clock state
+         RP_SHAPE=0 TU_AUTOTUNE_ALGO=prefer_gmem  6 runs     776484 ns   spread   10937 ns
+              all 6 runs at the top clock state
+         * larger the noise floor of 10937 ns:
+         RP_SHAPE=0 TU_AUTOTUNE_ALGO=prefer_gmem is -85520 ns (-9.9%) against RP_SHAPE=0
+         (clock-clean n=6 vs clock-clean n=6)
+
+      shape/s0-default-vs-sysmem
+         RP_SHAPE=0                          6 runs     861484 ns   spread   10208 ns
+              all 6 runs at the top clock state
+         RP_SHAPE=0 TU_AUTOTUNE_ALGO=prefer_sysmem  6 runs     653411 ns   spread  280156 ns
+              at the top clock state only: 4 of 6 runs, 652838 ns, spread 1250 ns
+         * larger the noise floor of 10208 ns:
+         RP_SHAPE=0 TU_AUTOTUNE_ALGO=prefer_sysmem is -208646 ns (-24.2%) against RP_SHAPE=0
+         (clock-clean n=6 vs clock-clean n=4)
+
+      shape/s1-default-vs-gmem
+         RP_SHAPE=1                          6 runs     858150 ns   spread    4636 ns
+              all 6 runs at the top clock state
+         RP_SHAPE=1 TU_AUTOTUNE_ALGO=prefer_gmem  6 runs     773124 ns   spread    3646 ns
+              all 6 runs at the top clock state
+         * larger the noise floor of 4636 ns:
+         RP_SHAPE=1 TU_AUTOTUNE_ALGO=prefer_gmem is -85026 ns (-9.9%) against RP_SHAPE=1
+         (clock-clean n=6 vs clock-clean n=6)
+
+      shape/s1-default-vs-sysmem
+         RP_SHAPE=1                          6 runs     859374 ns   spread   12032 ns
+              all 6 runs at the top clock state
+         RP_SHAPE=1 TU_AUTOTUNE_ALGO=prefer_sysmem  6 runs     653671 ns   spread  275885 ns
+              at the top clock state only: 4 of 6 runs, 651406 ns, spread 4843 ns
+         * larger the noise floor of 12032 ns:
+         RP_SHAPE=1 TU_AUTOTUNE_ALGO=prefer_sysmem is -207969 ns (-24.2%) against RP_SHAPE=1
+         (clock-clean n=6 vs clock-clean n=4)
+
+      shape/s2-default-vs-gmem
+         RP_SHAPE=2                          6 runs     224869 ns   spread    2395 ns
+              all 6 runs at the top clock state
+         RP_SHAPE=2 TU_AUTOTUNE_ALGO=prefer_gmem  6 runs     224765 ns   spread    2135 ns
+              all 6 runs at the top clock state
+           inside the noise floor of 2395 ns:
+         RP_SHAPE=2 TU_AUTOTUNE_ALGO=prefer_gmem is -104 ns (-0.0%) against RP_SHAPE=2
+         (clock-clean n=6 vs clock-clean n=6)
+
+      shape/s2-default-vs-nolrz
+         RP_SHAPE=2                          6 runs     225937 ns   spread   91927 ns
+              at the top clock state only: 5 of 6 runs, 225885 ns, spread 1041 ns
+         RP_SHAPE=2 TU_DEBUG=nolrz           6 runs     242447 ns   spread    4063 ns
+              all 6 runs at the top clock state
+         * larger the noise floor of 4063 ns:
+         RP_SHAPE=2 TU_DEBUG=nolrz is +16562 ns (+7.3%) against RP_SHAPE=2
+         (clock-clean n=5 vs clock-clean n=6)
+
+      shape/s2-default-vs-sysmem
+         RP_SHAPE=2                          6 runs     225755 ns   spread   93073 ns
+              at the top clock state only: 5 of 6 runs, 225677 ns, spread 1928 ns
+         RP_SHAPE=2 TU_AUTOTUNE_ALGO=prefer_sysmem  6 runs     158072 ns   spread     937 ns
+              all 6 runs at the top clock state
+         * larger the noise floor of 1928 ns:
+         RP_SHAPE=2 TU_AUTOTUNE_ALGO=prefer_sysmem is -67604 ns (-30.0%) against RP_SHAPE=2
+         (clock-clean n=5 vs clock-clean n=6)
+
+      shape/s2d24-default-vs-gmem
+         RP_SHAPE=2 RP_DRAWS=24              6 runs     356536 ns   spread     520 ns
+              all 6 runs at the top clock state
+         RP_SHAPE=2 RP_DRAWS=24 TU_AUTOTUNE_ALGO=prefer_gmem  6 runs     356328 ns   spread   15625 ns
+              all 6 runs at the top clock state
+           inside the noise floor of 15625 ns:
+         RP_SHAPE=2 RP_DRAWS=24 TU_AUTOTUNE_ALGO=prefer_gmem is -208 ns (-0.1%) against RP_SHAPE=2 RP_DRAWS=24
+         (clock-clean n=6 vs clock-clean n=6)
+
+      shape/s2d24-default-vs-sysmem
+         RP_SHAPE=2 RP_DRAWS=24              6 runs     356093 ns   spread    1458 ns
+              all 6 runs at the top clock state
+         RP_SHAPE=2 RP_DRAWS=24 TU_AUTOTUNE_ALGO=prefer_sysmem  6 runs     236484 ns   spread  100104 ns
+              at the top clock state only: 5 of 6 runs, 236458 ns, spread 417 ns
+         * larger the noise floor of 1458 ns:
+         RP_SHAPE=2 RP_DRAWS=24 TU_AUTOTUNE_ALGO=prefer_sysmem is -119635 ns (-33.6%) against RP_SHAPE=2 RP_DRAWS=24
+         (clock-clean n=6 vs clock-clean n=5)
+
+      '*' marks a delta larger than the widest spread inside either arm of
+      that pair, which is the only thing this may call a difference.  Where an
+      arm has runs whose GPU sat below its top frequency state (the devfreq
+      governor, not the driver), the delta uses only the clock-clean runs.
+
+[8] the estimator's own arithmetic, from the diagnostic build
+
+      out/autotune-log is the same source with the three compile-time logging
+      switches on (TU_AUTOTUNE_DEBUG_LOG_BASE/BANDWIDTH/PROFILED = 1); it is a
+      build for reading decisions, not for timing.  Every line below is printed
+      by bandwidth_algo::get_optimal_mode (tu_autotune.cc:1067-1079).
+
+      renderpass hash      draws  decisions in log order
+      9d431098d57d3cfc         8  SYS.SYS.SYS.GME.GME.GME.GME
+      0bc9d5cb64bf7368         8  SYS.SYS.SYS.SYS.SYS.SYS.SYS
+      a188c2e11c75b517         8  SYS.SYS.SYS.GME.GME.GME.GME
+
+      Which means: of the five renderpasses per cycle only these three are
+      decided at all.  The autotuner returns SYSMEM for renderpasses under five
+      draw calls (ignore_small_rp, tu_autotune.cc:1863, "Too few draws to tune")
+      and the lighting pass has four and the tonemap pass one.  Two of the three
+      flip from SYSMEM to GMEM partway through the run, and the log says why:
+      mean_samples is 0 for the first cycles, so the draw-call term is 0 and
+      SYSMEM wins; once the ZPASS_DONE counter reports samples, SYSMEM is
+      charged them in full while GMEM is charged a tenth.  For the hashes that
+      flip:
+
+        9d431098d57d3cfc: SYSMEM -> GMEM when mean_samples
+          went 0 -> 1440000 (frame is 1440000 pixels)
+          sysmem_bw   5760000 ->  17280000   gmem_bw   6336000 ->   7488000
+          per-pixel: sysmem 4 B, gmem 4 B; draw bandwidth 8 B/sample
+        a188c2e11c75b517: SYSMEM -> GMEM when mean_samples
+          went 0 -> 1440000 (frame is 1440000 pixels)
+          sysmem_bw  28800000 ->  63360000   gmem_bw  31680000 ->  35136000
+          per-pixel: sysmem 20 B, gmem 20 B; draw bandwidth 24 B/sample
+
+      mean_samples is samples_end - samples_start from a ZPASS_DONE sample
+      counter for the whole renderpass (tu_autotune.cc:584-589), and here it
+      lands on exactly one full frame.  So the estimator charges SYSMEM the
+      bandwidth of one full-frame write per draw-call-average and divides the
+      same term by ten for GMEM: the two hashes flip on that arithmetic alone.
+
+      The same build under the two forced algorithms prints which hashes
+      the early return takes over, and therefore which renderpasses an
+      algorithm can move at all:
+
+        diag-prefer_gmem.log
+          0bc9d5cb64bf7368  8 draws -> GMEM (early return)
+          9d431098d57d3cfc  8 draws -> GMEM (early return)
+          a188c2e11c75b517  8 draws -> GMEM (early return)
+        diag-prefer_sysmem.log
+          0bc9d5cb64bf7368  8 draws -> SYSMEM (early return)
+          9d431098d57d3cfc  8 draws -> SYSMEM (early return)
+          a188c2e11c75b517  8 draws -> SYSMEM (early return)
+
+        The passes that never appear are those with fewer than five draw
+        calls: they return before any algorithm is consulted, in the default
+        configuration and in the forced ones alike.  That is what makes the
+        default-versus-prefer_gmem pair of [7] a comparison over exactly one
+        renderpass rather than over a whole mode.
+      Section [7] measures what the flip costs.
+
+[9] what one LRZ-hostile draw costs the rest of the frame
+
+      tu_lrz_invalidate() (tu_lrz.cc:87-93) drops the LRZ grid for the whole
+      renderpass and also sets lrz_disable_for_next_rp, so the next pass starts
+      without LRZ too.  RP_LRZ_CASE 1 makes the shadow pass write depth with
+      ALWAYS (:1419), case 2 changes the compare direction mid-pass (:1462);
+      Both were confirmed to fire once per cycle from TU_DEBUG=perf:
+
+        Disabling LRZ because 'Depth write + ALWAYS/NOT_EQUAL' at draw 1
+        Disabling LRZ because 'Depth write + compare-op direction change' at draw 5
+
+      Arms pooled over every series of the same experiment (rev2, rev2b,
+      rev2c); the quoted value is the clock-clean subset where one exists:
+
+      experiment        case             runs    gpu_ns   spread   basis
+      lrz-off-0-vs-1    RP_LRZ_CASE=0       4    956536   379844   all runs
+      lrz-off-0-vs-1    RP_LRZ_CASE=1       4    981119    87761   all runs
+      lrz-off-0-vs-2    RP_LRZ_CASE=0       4    952890     3594   clock-clean
+      lrz-off-0-vs-2    RP_LRZ_CASE=2       6    986666    12760   clock-clean
+      lrz-on-0-vs-1     RP_LRZ_CASE=0       4    864922    13646   all runs
+      lrz-on-0-vs-1     RP_LRZ_CASE=1       4    886198     1511   all runs
+      lrz-on-0-vs-2     RP_LRZ_CASE=0       5    865833     5677   clock-clean
+      lrz-on-0-vs-2     RP_LRZ_CASE=2       6    896302     5781   clock-clean
+
+      ALWAYS and GREATER also let through fragments that LESS would reject, so
+      the raw difference is not an LRZ number.  Subtracting the same difference
+      measured with LRZ already off (TU_DEBUG=nolrz) leaves the invalidation:
+
+        case 1: the hostile pass costs +21276 ns with LRZ live and
+          +24583 ns with LRZ already off, so what the invalidation adds
+          on top of the extra depth rejection is -3307 ns; the four
+          arms' spreads add up to 482762 ns, so it is not separable from the spread of the arms.
+        case 2: the hostile pass costs +30468 ns with LRZ live and
+          +33776 ns with LRZ already off, so what the invalidation adds
+          on top of the extra depth rejection is -3308 ns; the four
+          arms' spreads add up to 27812 ns, so it is not separable from the spread of the arms.
+
+One GPU workload at a time: none of the above ran alongside CTS, a game, or a
+second instance of the runner.

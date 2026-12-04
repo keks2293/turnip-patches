@@ -1,0 +1,29 @@
+RD packet counts for 0038 query reset write coalescing
+=====================================================
+
+Method: FD_RD_DUMP=enable with one .rd stream per submit, decoded with the
+freedreno cffdump binary built from the Mesa 27 a740-opt worktree.  Counts are
+actual opcodes in the decoded command streams.  These are command-stream
+evidence only and are not FPS claims.
+
+Probe: tests/a740-query-reset-probe.c
+Run: QUERIES=16 timestamp queries; write timestamps in submit 0, reset them in
+submit 2.  The write submit is identical on both drivers (16 x 5-dword
+CP_MEM_WRITE) and is not part of the comparison below.
+base driver sha256: e09b0015c710c835fb540156e390edb599a9f7eae4e0ad3d8a3891b210630164
+cand driver sha256: 7aab312ff4d6809475de9827d54470db0ae92b5fa9a13726132cdcfa77ac15b6
+
+Reset submit (submit 2)
+-----------------------
+Counter                       base       cand
+CP_MEM_WRITE total              32         16
+CP_MEM_WRITE 5 dwords            32          0
+CP_MEM_WRITE 7 dwords             0         16
+
+The two 4-data-dword writes per query become one 8-data-dword write.  cffdump
+includes the opcode itself in its dword count, so the existing 4-dword packet
+is shown as 5 dwords and the new 6-dword packet as 7 dwords.
+
+Correctness: both drivers report nonzero_before=16, bad_results=0 and
+bad_available=0.  Raw .rd streams are regenerated from results/raw/ and are
+not committed.

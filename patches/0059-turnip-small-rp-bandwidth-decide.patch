@@ -1,0 +1,139 @@
+mode: let the bandwidth estimator decide a render pass of fewer than five draws
+
+get_optimal_mode returns SYSMEM for any pass with fewer than five draws before any
+algorithm runs (ignore_small_rp, reason string "Too few draws to tune"), so for those
+passes the mode is not decided, it is refused.  The comment justifies the refusal with
+the hash: a small pass is hard to identify across command buffers, so a balanced hash
+for it is hard to build.  That is a property of a tuner that learns, and the BANDWIDTH
+estimator learns nothing - it answers from the state of the pass in front of it.  This
+adds mod_flag::SMALL_RP_DECIDE, off by default, which lifts the refusal for that
+algorithm alone; TU_AUTOTUNE_FLAGS=tune_small still lifts it for every algorithm, and
+profiled and profiled_imm keep it, which is where the identity problem is real.
+
+What the refusal costs, measured before writing the code because tune_small is exactly
+the behaviour - one .so, the flag the only difference, driver deciding, gpu_ns medians
+per cycle, no FPS (scripts/rp-mode-flag-ab-report.py, results/rp-mode-small-rp.log):
+
+  * a blended pass with a loaded colour attachment and four draws is 5.5% to 22.0%
+    faster once it is allowed to be decided: -22.0% at 1280x720 (172 708 -> 134 687 on
+    an 11 406 ns floor), -12.1% at 2560x1440, -15.4% at 640x512, -5.5% at 1920x1080,
+    and it lands on its forced-GMEM time (the crossover map's 134 374 ns at 1280x720)
+  * a frame of sixteen renderpass identities, four of them below the cutoff:
+    -40 208 ns (-0.7%) gpu_ns and -36 562 ns (-0.6%) cpu_ns, with the new flag
+    reproducing it at -42 604 ns
+  * nothing moves in the d=8 controls, which the flag cannot reach
+
+The estimator is not being asked to guess: scored over the twelve d=4 cells of the
+crossover map whose own run-to-run spread decides the sign, the model as it ships
+answers SYSMEM in every depth-tested cell the map measures SYSMEM 31-56% faster and
+GMEM in every blended cell it measures GMEM 5-21% faster (scripts/rp-mode-rmw-rule.py).
+Inside the frame, identity by identity: the four small identities join the decision set,
+the two blended ones answer GMEM where the map measures it 21% and 5% faster, the two
+depth-tested ones answer SYSMEM where the map measures it 39% and 47% faster, none of the
+twelve already-decided identities changes answer, and each moving cell crosses once, at
+the cycle the samples counter arrives.
+
+The cost is bounded by the mechanism: a pass whose answer equals the refusal's can only
+pay the decision path.  Measured at seven rounds on the cells where the mode cannot
+change, that is +0.2% to +1.5% gpu_ns - at most +312 ns of a 33.4 us pass - and no CPU
+difference separable from the run-to-run spread, where a control the flag cannot reach
+moves by 3%.  The added work is one renderpass key computation and one history lookup
+per small pass, which is what the comment calls "far more expensive" than the early
+return: it is measurable on neither metric at this sample size.
+
+Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -112,6 +112,9 @@ enum class tu_autotune::mod_flag : uint8_t {
+    GMEM_RMW_COALESCE = BIT(5), /* Credit GMEM only for the destination reads it keeps
+                                 * off memory, instead of discounting all draw traffic.
+                                 */
++   SMALL_RP_DECIDE = BIT(6),   /* Decide a render pass of fewer than five draws with the
++                                * bandwidth estimator instead of refusing it.
++                                */
+ };
+ 
+ /* Metric flags, for internal tracking of enabled metrics. */
+@@ -222,6 +225,7 @@ struct PACKED tu_autotune::config_t {
+       MODF_STR(PREEMPT_OPTIMIZE);
+       MODF_STR(GMEM_TILE_REPLAY);
+       MODF_STR(GMEM_RMW_COALESCE);
++      MODF_STR(SMALL_RP_DECIDE);
+       str += ")";
+ 
+       str += ", Metric Flags: 0x" + std::to_string(metric_flags) + " (";
+@@ -320,8 +324,8 @@ tu_autotune::get_env_config()
+          mod_flags = parse_mod_flags(flags_env_str, mod_flags, supported_mod_flags, &unknown);
+          if (unknown) {
+             mesa_logw("Unrecognized name in TU_AUTOTUNE_FLAGS='%s'; supported: big_gmem, "
+-                      "tune_small, preempt_optimize, tile_replay, rmw_coalesce, each also "
+-                      "as no_<name>, plus all and none",
++                      "tune_small, preempt_optimize, tile_replay, rmw_coalesce, "
++                      "small_rp_decide, each also as no_<name>, plus all and none",
+                       flags_env_str);
+          }
+ 
+@@ -350,7 +354,8 @@ tu_autotune::get_supported_mod_flags(tu_device *device) const
+    uint32_t supported_mod_flags =
+       static_cast<uint32_t>(mod_flag::BIG_GMEM) | static_cast<uint32_t>(mod_flag::TUNE_SMALL) |
+       static_cast<uint32_t>(mod_flag::GMEM_TILE_REPLAY) |
+-      static_cast<uint32_t>(mod_flag::GMEM_RMW_COALESCE);
++      static_cast<uint32_t>(mod_flag::GMEM_RMW_COALESCE) |
++      static_cast<uint32_t>(mod_flag::SMALL_RP_DECIDE);
+    if (device->physical_device->info->props.max_draw_states > TU_DRAW_STATE_AT_WRITE_RP_HASH &&
+        device->physical_device->is_perf_cntr_selectable) {
+       supported_mod_flags |= static_cast<uint32_t>(mod_flag::PREEMPT_OPTIMIZE);
+@@ -418,6 +423,7 @@ tu_autotune::parse_mod_flags(const char *str, uint32_t defaults, uint32_t suppor
+       { "preempt_optimize", static_cast<uint32_t>(mod_flag::PREEMPT_OPTIMIZE) },
+       { "tile_replay", static_cast<uint32_t>(mod_flag::GMEM_TILE_REPLAY) },
+       { "rmw_coalesce", static_cast<uint32_t>(mod_flag::GMEM_RMW_COALESCE) },
++      { "small_rp_decide", static_cast<uint32_t>(mod_flag::SMALL_RP_DECIDE) },
+       { NULL, 0 }
+    };
+ 
+@@ -2104,9 +2110,42 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+     * edge cases yet, we just disable the autotuner for small RPs entirely for now unless TUNE_SMALL is specified.
+     *
+     * Note: If we detect a small RP to be latency sensitive, we enable the autotuner for it anyway.
++    *
++    * That reason belongs to the tuners that learn.  What the balanced-hash problem
++    * protects is a history carried from one command buffer to the next, and BANDWIDTH
++    * keeps no such history: get_optimal_mode answers from the state of the render pass in
++    * front of it, so a pass of four draws is as decidable as one of forty, and refusing it
++    * only guarantees the default answer.  Measured on an a740 with the cutoff lifted on one
++    * .so by TU_AUTOTUNE_FLAGS=tune_small (results/rp-mode-small-rp.log, gpu_ns medians,
++    * scored against results/rp-mode-map.log, no FPS): a blended pass with a loaded colour
++    * attachment and four draws is 5.5% to 22.0% faster in GMEM and the estimator answers
++    * GMEM for it (1280x720: 172 708 -> 134 687 ns, the map's forced-GMEM time there being
++    * 134 374 ns), while a forward depth-tested pass of four draws is decided and stays in
++    * SYSMEM, which is what the same map measures 31-56% faster - so the passes the cutoff
++    * holds in SYSMEM are not being saved from a wrong answer, they are only being kept out
++    * of the decision.  On a frame of sixteen renderpass identities, four of them below the
++    * cutoff, lifting it is -40 208 ns (-0.7%) gpu_ns and -36 562 ns (-0.6%) cpu_ns.
++    *
++    * The cost is bounded by what the estimator cannot change: a pass whose answer is the
++    * refusal's pays only the decision.  That decision is not free on the GPU either - the
++    * counter the model reads is emitted per pass, so deciding adds a pair of
++    * CP_EVENT_WRITE7 to a render pass that would not have carried it (an RD dump of the
++    * repeated-clear workload goes from 24 to 26 per pass), and a command buffer of 32 such
++    * tiny passes, every one answered SYSMEM before and after, measures +0.5% to +0.8%
++    * gpu_ns for it (results/rp-mode-small-rp.log sec. 6).  On single small passes that keep
++    * SYSMEM the same comparison gives +0.2% to +1.5% (at most +312 ns of a 33.4 us pass).
++    * The CPU side of the new path is inside the run-to-run spread at seven rounds, where a
++    * control the flag cannot reach moves by 3%, so the exchange is: two counter events per
++    * refused pass against the 5% to 22% a wrong mode costs.
++    *
++    * So the cutoff stays for the algorithms its reasoning describes and goes for the one it
++    * does not, behind SMALL_RP_DECIDE.  TUNE_SMALL still lifts it for every algorithm.
+     */
+-   bool ignore_small_rp = !config.test(mod_flag::TUNE_SMALL) && rp_state->drawcall_count < 5 &&
+-                          (!latency_info || !latency_info->seen_latency_spike);
++   bool small_rp = rp_state->drawcall_count < 5 &&
++                   (!latency_info || !latency_info->seen_latency_spike);
++   bool ignore_small_rp = !config.test(mod_flag::TUNE_SMALL) && small_rp &&
++                          !(config.test(mod_flag::SMALL_RP_DECIDE) &&
++                            config.is_enabled(algorithm::BANDWIDTH));
+ 
+    if (!enabled)
+       return forced("Autotuner is disabled", default_mode);

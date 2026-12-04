@@ -1,0 +1,195 @@
+Diagnostic-only submit instrumentation for A740.
+Adds TU_DEBUG=submit and TU_DBG_NO_VM_BIND for the turnip Vulkan submit path,
+and FD_DBG_SUBMIT for the freedreno DRM submit path.  No semantic change.
+Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
+
+diff --git a/src/freedreno/drm/msm/msm_ringbuffer_sp.c b/src/freedreno/drm/msm/msm_ringbuffer_sp.c
+index d2608a12288..fec4a317964 100644
+--- a/src/freedreno/drm/msm/msm_ringbuffer_sp.c
++++ b/src/freedreno/drm/msm/msm_ringbuffer_sp.c
+@@ -7,10 +7,13 @@
+  */
+
+ #include <assert.h>
++#include <errno.h>
+ #include <inttypes.h>
+ #include <pthread.h>
++#include <string.h>
+
+ #include "util/os_file.h"
++#include "util/os_misc.h"
+
+ #include "drm/freedreno_ringbuffer_sp.h"
+ #include "freedreno_rd_output.h"
+@@ -131,6 +134,35 @@ flush_submit_list(struct list_head *submit_list)
+
+    ret = drmCommandWriteRead(pipe->dev->fd, DRM_MSM_GEM_SUBMIT, &req,
+                              sizeof(req));
++   int submit_errno = errno;
++
++   /* Diagnostic-only: record the submit shape that produced a driver-side
++    * failure (or every submit with FD_DBG_SUBMIT) without changing behavior. */
++   if (ret || os_get_option("FD_DBG_SUBMIT")) {
++      uint64_t cmd_bytes = 0, mem_available = 0;
++
++      for (unsigned i = 0; i < nr_cmds; i++)
++         cmd_bytes += cmds[i].size;
++
++      bool have_mem = os_get_available_system_memory(&mem_available);
++
++      if (ret) {
++         mesa_loge("submit-diag: ret=%d errno=%d (%s) pipe=%u nr_bos=%u"
++                   " nr_cmds=%u cmd_bytes=%" PRIu64 " bo_array=%s"
++                   " bo_array_bytes=%llu mem_available=%" PRIu64 " (%s)",
++                   ret, submit_errno, strerror(submit_errno), msm_pipe->pipe,
++                   req.nr_bos, nr_cmds, cmd_bytes,
++                   bos_on_stack ? "stack" : "heap",
++                   (unsigned long long) req.nr_bos * sizeof(submit_bos[0]),
++                   mem_available, have_mem ? "valid" : "unavailable");
++      } else {
++         mesa_logi("submit-diag: ret=0 pipe=%u nr_bos=%u nr_cmds=%u"
++                   " cmd_bytes=%" PRIu64 " bo_array=%s",
++                   msm_pipe->pipe, req.nr_bos, nr_cmds, cmd_bytes,
++                   bos_on_stack ? "stack" : "heap");
++      }
++   }
++
+    if (ret) {
+       ERROR_MSG("submit failed: %d (%s)", ret, strerror(errno));
+       msm_dump_submit(&req);
+diff --git a/src/freedreno/vulkan/tu_knl_drm_msm.cc b/src/freedreno/vulkan/tu_knl_drm_msm.cc
+index 3b7226c1907..bc3aab42679 100644
+--- a/src/freedreno/vulkan/tu_knl_drm_msm.cc
++++ b/src/freedreno/vulkan/tu_knl_drm_msm.cc
+@@ -8,12 +8,15 @@
+
+ #include <errno.h>
+ #include <fcntl.h>
++#include <inttypes.h>
++#include <string.h>
+ #include <sys/ioctl.h>
+ #include <sys/mman.h>
+ #include <xf86drm.h>
+
+ #include "util/hash_table.h"
+ #include "util/libsync.h"
++#include "util/os_misc.h"
+ #include "util/u_debug.h"
+
+ #include "common/redump.h"
+@@ -972,6 +975,66 @@ compare_binds(const void *_a, const void *_b)
+       return 0;
+ }
+
++/* Diagnostic-only: capture the submit shape that led to an ioctl failure (or
++ * every submit with TU_DEBUG=submit) without changing submission semantics.
++ */
++static void
++msm_log_submit_state(struct tu_queue *queue,
++                     struct tu_msm_queue_submit *submit,
++                     uint32_t entry_count,
++                     uint32_t wait_count,
++                     uint32_t signal_count,
++                     bool has_vm_bind,
++                     int ret,
++                     bool error)
++{
++   uint64_t cmd_bytes = 0, mem_available = 0;
++   uint32_t max_cmd_bytes = 0;
++
++   util_dynarray_foreach (&submit->commands, struct drm_msm_gem_submit_cmd, cmd) {
++      cmd_bytes += cmd->size;
++      if (cmd->size > max_cmd_bytes)
++         max_cmd_bytes = cmd->size;
++   }
++
++   bool have_mem = os_get_available_system_memory(&mem_available);
++   uint32_t dump_bos =
++      util_dynarray_num_elements(&queue->device->dump_bo_list, struct tu_bo *);
++   uint32_t dump_submit_bos = 0;
++
++   /* Only the legacy path has a global submit BO list, and the caller already
++    * holds dev->bo_mutex there. */
++   if (!has_vm_bind) {
++      for (uint32_t i = 0; i < queue->device->submit_bo_count; i++) {
++         if (queue->device->submit_bo_list[i].flags & MSM_SUBMIT_BO_DUMP)
++            dump_submit_bos++;
++      }
++   }
++
++#define SUBMIT_LOG(...)                                       \
++   do {                                                       \
++      if (error)                                              \
++         mesa_loge(__VA_ARGS__);                              \
++      else                                                    \
++         mesa_logi(__VA_ARGS__);                              \
++   } while (0)
++
++   SUBMIT_LOG("submit-diag: ret=%d (%s) queue=%u submit=%" PRIu64
++              " bos=%u/%u cmds=%u cmd_bytes=%" PRIu64
++              " max_cmd_bytes=%u waits=%u signals=%u"
++              " implicit_bos=%u dump_bos=%u dump_submit_bos=%u vm_bind=%d"
++              " mem_available=%" PRIu64 " (%s)",
++              ret, strerror(ret < 0 ? -ret : ret), queue->msm_queue_id,
++              (uint64_t) queue->device->submit_count, queue->device->submit_bo_count,
++              queue->device->submit_bo_list_size, entry_count, cmd_bytes,
++              max_cmd_bytes, wait_count, signal_count,
++              queue->device->implicit_sync_bo_count, dump_bos,
++              dump_submit_bos, has_vm_bind, mem_available,
++              have_mem ? "valid" : "unavailable");
++
++#undef SUBMIT_LOG
++}
++
+ static VkResult
+ msm_queue_submit(struct tu_queue *queue, void *_submit,
+                  struct vk_sync_wait *waits, uint32_t wait_count,
+@@ -1266,6 +1329,10 @@ msm_queue_submit(struct tu_queue *queue, void *_submit,
+                                  &req, sizeof(req));
+       }
+
++      if (ret || TU_DEBUG(SUBMIT))
++         msm_log_submit_state(queue, submit, entry_count, wait_count,
++                              signal_count, has_vm_bind, ret, ret != 0);
++
+       if (has_vm_bind)
+          u_rwlock_rdunlock(&queue->device->vm_bind_fence_lock);
+       else
+@@ -1364,7 +1431,12 @@ tu_knl_drm_msm_load(struct tu_instance *instance,
+    device->instance = instance;
+    device->local_fd = fd;
+
+-   device->has_vm_bind = tu_try_enable_vm_bind(fd) == 0;
++   /* Diagnostic-only fallback to the legacy submit BO list path, which is
++    * the shape seen in the historical submit -12 report. */
++   device->has_vm_bind = os_get_option("TU_DBG_NO_VM_BIND") == NULL &&
++                         tu_try_enable_vm_bind(fd) == 0;
++   if (os_get_option("TU_DBG_NO_VM_BIND"))
++      mesa_logi("TU_DBG_NO_VM_BIND: forcing legacy non-vm-bind submit path");
+    device->has_sparse = device->has_vm_bind;
+
+    uint64_t val;
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 647ca600dae..bb4ec0de6c0 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -57,6 +57,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "forcecb", TU_DEBUG_FORCE_CONCURRENT_BINNING },
+    { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
++   { "submit", TU_DEBUG_SUBMIT },
+    { NULL, 0 }
+ };
+
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index 5e8c930f801..5f150b283a0 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -75,6 +75,7 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_FORCE_CONCURRENT_BINNING = BITFIELD64_BIT(36),
+    TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
+    TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
++   TU_DEBUG_SUBMIT                   = BITFIELD64_BIT(39),
+ };
+
+ struct tu_env {

@@ -1,0 +1,97 @@
+0015: clear A7XX CCU invalidates already performed by tu_init_hw() from pending.
+
+Status: candidate patch. Source change is in the a740-opt worktree and was
+built into out/a740-opt-no0009/. Targeted CTS passed with 0 failures; the
+cmdbuf benchmark shows no stable GPU/CPU difference. No game A/B was run. It
+is not part of the released 27.0.0-devel-p14 stack (0001-0014).
+
+Relations: standalone - one hunk in tu_init_hw()
+(src/freedreno/vulkan/tu_cmd_buffer.cc), no dependency on 0004-0014. It
+removes redundant pending cache-invalidation state emitted by the command
+buffer prologue.
+
+Why. tu_cache_init() starts a command buffer with:
+
+    cache->pending_flush_bits = TU_CMD_FLAG_ALL_INVALIDATE;
+
+For a primary general command buffer, tu_BeginCommandBuffer() then calls
+tu_init_hw(). On A6XX, tu_init_hw() emits:
+
+    FD_CACHE_INVALIDATE
+
+and the pre-existing cleanup clears only WAIT_FOR_IDLE and CACHE_INVALIDATE
+from pending_flush_bits.
+
+On A7XX and newer, tu_init_hw() emits a stronger prologue:
+
+    FD_CCU_INVALIDATE_COLOR
+    FD_CCU_INVALIDATE_DEPTH
+    FD_LRZ_INVALIDATE
+    FD_CACHE_INVALIDATE
+    CP_WAIT_FOR_IDLE
+
+The CCU invalidates are actually performed, but their pending bits remain in
+pending_flush_bits. The next later flush that touches CCU color/depth can
+therefore emit a second FD_CCU_INVALIDATE_COLOR / FD_CCU_INVALIDATE_DEPTH pair
+even though the same command-buffer prologue already performed the equivalent
+work.
+
+The patch makes the pending bookkeeping match the emitted prologue: A6XX keeps
+the old behavior, A7XX and newer additionally mark the two CCU invalidates as
+already done.
+
+Why this form. It is intentionally narrow:
+
+  - it does not touch secondary command buffers; tu_init_hw() is only used for
+    primary general command buffers;
+  - it does not remove the A7XX prologue invalidates;
+  - it does not weaken end-of-command-buffer CCU cleans;
+  - it does not clear CCHE or GMEM-specific pending bits;
+  - it does not change tu_flush_for_stage() ordering decisions;
+  - LRZ invalidation has no separate tu_cmd_flush_bits flag here, so nothing
+    is cleared for it.
+
+Expected effect. The first later flush that would have pulled the initial
+CCU_INVALIDATE_COLOR / CCU_INVALIDATE_DEPTH pending bits should no longer emit
+those two CP_EVENT_WRITE packets. Any later barrier that legitimately dirties
+or requires invalidation still sets those bits anew.
+
+Validation plan:
+
+  1. Build in the normal podman rig with build dir and ccache under /tmp, -j2.
+  2. Diff command streams before/after; around command-buffer start/first
+     barrier, expect only redundant FD_CCU_INVALIDATE_COLOR and
+     FD_CCU_INVALIDATE_DEPTH removal.
+  3. Run CTS command buffer, pipeline, and synchronization groups.
+  4. Run at least one vkd3d title A/B for visual regressions.
+
+Rollback:
+
+    git apply -R patches/0015-turnip-init-hw-clear-ccu-invalidates.patch
+
+Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -2556,8 +2556,19 @@ tu_init_hw(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+       tu_cs_emit_call(cs, dev->dbg_cmdbuf_stomp_cs);
+    }
+ 
+-   cmd->state.cache.pending_flush_bits &=
+-      ~(TU_CMD_FLAG_WAIT_FOR_IDLE | TU_CMD_FLAG_CACHE_INVALIDATE);
++   /* Clear pending flushes for the invalidates and wait that were just
++    * performed above. On A7XX+, the prologue also invalidates the CCU
++    * color/depth domains; on A6XX it only invalidates UCHE.
++    */
++   BITMASK_ENUM(tu_cmd_flush_bits) done_flushes =
++      TU_CMD_FLAG_WAIT_FOR_IDLE | TU_CMD_FLAG_CACHE_INVALIDATE;
++
++   if (CHIP >= A7XX) {
++      done_flushes |= TU_CMD_FLAG_CCU_INVALIDATE_COLOR |
++                      TU_CMD_FLAG_CCU_INVALIDATE_DEPTH;
++   }
++
++   cmd->state.cache.pending_flush_bits &= ~done_flushes;
+ 
+    tu6_init_static_regs<CHIP>(cmd->device, cs);
+    tu_init_hw_rp<CHIP>(cs);

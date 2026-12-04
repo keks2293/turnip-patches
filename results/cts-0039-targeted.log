@@ -1,0 +1,9 @@
+Targeted CTS for 0039 LRZ slow-clear setup hoist.
+cases_sha256: de3c38dc23cb4e6b170da3f69c3e0ff01c320df37884edd6ed79219ce0bc45f6
+base .so: e09b0015c710c835fb540156e390edb599a9f7eae4e0ad3d8a3891b210630164
+0039 .so: a00357e9ce68815073ab5697a7255d85c23b15c8b323be801334aafa6ca72690
+== /var/home/armada/opencode/turnip-patches/results/raw/cts-0039/cts-0039.qpa
+total 953
+  Pass                   553
+  NotSupported           400
+non-pass: none

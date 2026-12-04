@@ -1,0 +1,57 @@
+D32S8 common clear setup hoist A/B.
+base .so sha256: e09b0015c710c835fb540156e390edb599a9f7eae4e0ad3d8a3891b210630164
+cand .so sha256: a90eba09373659d5ef675d979db484043d47c6563414d268d7cce0ec91ee043f
+
+== default clear
+== d32s8-clear-default/clear round 1 candidate
+cpu_ns median=120520 p5=114532 p95=151666
+gpu_ns median=61041 p5=60572 p95=61093
+== d32s8-clear-default/clear round 1 baseline
+cpu_ns median=117032 p5=109115 p95=180052
+gpu_ns median=60937 p5=60572 p95=61145
+== d32s8-clear-default/clear round 2 baseline
+cpu_ns median=121250 p5=118438 p95=212760
+gpu_ns median=61041 p5=60624 p95=61145
+== d32s8-clear-default/clear round 2 candidate
+cpu_ns median=121979 p5=118750 p95=303281
+gpu_ns median=61041 p5=60624 p95=61145
+== d32s8-clear-default/clear round 3 candidate
+cpu_ns median=124844 p5=118334 p95=176511
+gpu_ns median=61041 p5=60624 p95=67499
+== d32s8-clear-default/clear round 3 baseline
+cpu_ns median=126250 p5=118125 p95=284375
+gpu_ns median=61041 p5=60624 p95=186979
+== d32s8-clear-default/clear round 4 baseline
+cpu_ns median=112188 p5=108490 p95=143542
+gpu_ns median=61041 p5=60572 p95=75364
+== d32s8-clear-default/clear round 4 candidate
+cpu_ns median=147812 p5=116718 p95=284480
+gpu_ns median=61093 p5=60624 p95=61302
+raw logs: /var/home/armada/opencode/turnip-patches/results/raw/bench/d32s8-clear-default-clear
+
+== forced gmem,fdm clear
+== d32s8-clear-fdm/clear round 1 candidate
+cpu_ns median=229844 p5=224167 p95=261719
+gpu_ns median=170677 p5=168697 p95=171770
+== d32s8-clear-fdm/clear round 1 baseline
+cpu_ns median=240052 p5=228802 p95=307344
+gpu_ns median=171093 p5=169010 p95=171770
+== d32s8-clear-fdm/clear round 2 baseline
+cpu_ns median=253385 p5=226875 p95=730833
+gpu_ns median=170677 p5=168802 p95=171718
+== d32s8-clear-fdm/clear round 2 candidate
+cpu_ns median=231510 p5=225834 p95=267812
+gpu_ns median=170781 p5=169062 p95=171354
+== d32s8-clear-fdm/clear round 3 candidate
+cpu_ns median=231614 p5=226094 p95=313333
+gpu_ns median=171041 p5=169062 p95=183229
+== d32s8-clear-fdm/clear round 3 baseline
+cpu_ns median=234375 p5=230156 p95=326875
+gpu_ns median=171302 p5=169114 p95=172395
+== d32s8-clear-fdm/clear round 4 baseline
+cpu_ns median=230469 p5=226250 p95=260573
+gpu_ns median=171354 p5=169114 p95=171979
+== d32s8-clear-fdm/clear round 4 candidate
+cpu_ns median=231719 p5=219427 p95=298177
+gpu_ns median=171510 p5=169374 p95=172187
+raw logs: /var/home/armada/opencode/turnip-patches/results/raw/bench/d32s8-clear-fdm-clear

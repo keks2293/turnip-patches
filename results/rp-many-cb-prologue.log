@@ -1,0 +1,287 @@
+# The per-command-buffer prologue priced on a many-command-buffer client
+#
+# Question: tu_init_hw() runs once per primary command buffer, at
+# vkBeginCommandBuffer() time, and emits the same device-constant setup every
+# time (~200 dwords: thread control, four cache/LRZ invalidates, two
+# CP_WAIT_FOR_IDLE, SP_UPDATE_CNTL, the static-register restore, CCU/VPC state,
+# draw-state disable, the vis-stream patchpoint and four CP_SET_AMBLE setups).
+# A client that records many small command buffers per frame pays all of it
+# many times per frame. What does it cost, which piece is it, and is any of it
+# removable without a correctness argument?
+#
+# Answer in one paragraph: on a client that records 64 command buffers into one
+# submit, the prologue is 5.25 us of the 7.03 us of GPU time per empty command
+# buffer (9.92 us per command buffer when each one carries a small clear+store
+# pass). Almost half of it - 2.00 us per buffer, and 2.04 us when the buffers
+# carry work - is the block of four CP_SET_AMBLE setups and their two
+# CP_THREAD_CONTROL thread switches, of which the two BIN_PREAMBLE payloads are
+# device constants and the PREAMBLE/POSTAMBLE pair is not (it follows the
+# autotune's per-buffer preemption-latency decision). Programming the two
+# device-constant bin ambles once per device instead of once per buffer
+# recovers 1.92-1.97 us per buffer, i.e. essentially the whole block. It is
+# not shipped: the registers are per-GPU-context state, a command buffer is
+# context-agnostic at record time, and this driver can own more than one
+# context, so the "once per device" flag is the wrong unit; the legal unit is
+# "once per queue, at its first submit", where the autotune already prepends a
+# per-submit command stream. And no gate available here can see the registers
+# at all - removing them entirely does not change a pixel in SYSMEM or GMEM
+# mode - so the correctness argument for hoisting them cannot be measured, only
+# argued. See "Verdict".
+#
+#   driver     out/prodiag/libvulkan_freedreno.so, release-27.0.0-p63
+#              (patches/RELEASE-STACK.txt, 34 patches) plus
+#              patches/diag/0034-prologue-arms.patch (applies clean to the p63
+#              tree). The arms were added over four builds; each rebuild only
+#              added arms and left the earlier arm code alone, so every row is
+#              its own library against itself, and a cross-row comparison is a
+#              comparison of deltas, not of baselines:
+#
+#                46ec59f6dea2  first build, inv/wfi1/wfi2/sp/all
+#                               -> section 2 rows 1-4
+#                2448caab1376  + noprol_regs, noprol_ambles
+#                               -> section 2 rows 5-7, section 3
+#                f496876b52c3  + noprol_amble_once
+#                               -> section 4 row 3, sections 5 and 6
+#                160304910e99  + noprol_bin_once
+#                               -> section 4 rows 1-2, section 8
+#   bench      tests/a740-many-cb-bench.c, binary out/bench/a740-many-cb-bench
+#              sha256 74eece41f644...; MCB_COUNT=64 command buffers per cycle,
+#              MCB_ITERS=200 after 40 warmups, one vkQueueSubmit per cycle unless
+#              stated; gpu_ns from timestamps that bracket the cycle
+#   runner     scripts/run-ab-bench.sh, 5 rounds, ABBA order, each arm's cluster
+#              kept at its fastest top-pstate run (CLUSTER_TOL=15%)
+#   date       2026-12-04
+#
+# Clock state: every run below reported gpu_clock dominant_mhz=680 top_mhz=680.
+# The floor in each row is the runner's "wider arm's spread" - the spread of the
+# arm whose per-round medians vary more. A delta inside its floor is not a
+# result.
+#
+# ---------------------------------------------------------------------------
+# 1. What the prologue is, in the stream
+#
+# 4 empty command buffers in one submit (MCB_EMPTY=1 MCB_COUNT=4), FD_RD_DUMP,
+# cffdump with the p63 register xml. Per command buffer:
+#
+#   CP_THREAD_CONTROL      5      (BOTH, BV, BOTH around the bin ambles, and the
+#                                  BR patchpoint's two)
+#   CP_SET_AMBLE           4      (bin preamble BR, bin preamble BV, switch-back,
+#                                  switch-away)
+#   CP_WAIT_FOR_IDLE       2      (invalidate barrier, and after SP_UPDATE_CNTL)
+#   CP_REG_TEST            1      (the vertex-stats predicate mask)
+#   register writes       ~217    (of which the bin-preamble body that cffdump
+#                                  expands from the AMBLE target: GRAS_LRZ_
+#                                  QUALITY_LOOKUP_TABLE, SP_UNKNOWN_0CE2/0CE4/
+#                                  0CE6, UCHE_UNKNOWN_0E10/11/12, TPL1_*)
+#   cmdstream size        208 dwords, four of them, one per buffer
+#
+# The prologue is emitted at record time, before the first recorded command, so
+# an empty buffer carries all of it and nothing else. That is what makes the
+# empty-buffer cell a clean measurement of the prologue.
+#
+# ---------------------------------------------------------------------------
+# 2. Price per piece (empty command buffers, N=64, 5 rounds, delta/64)
+#
+# arm              baseline   candidate    delta ns   per buffer   %      floor  ratio
+# noprol_inv         450520      401093     -49427        -772   -10.97    7763   6.37
+# noprol_wfi1        459166      426093     -33073        -517    -7.20   22513   1.47
+# noprol_wfi2        450937      428072     -22865        -357    -5.07    7406   3.09
+# noprol_sp          450052      449843       -209          -3    -0.05   25000   0.01  (inside floor)
+# noprol_regs        449947      413906     -36041        -563    -8.01    7396   4.87
+# noprol_ambles      450312      322395    -127917       -1999   -28.41   40625   3.15
+# noprol_all         449843      113593    -336250       -5254   -74.75    1250 269.25
+#
+# Baseline for the empty cell is 449800 ns / 64 = 7028 ns per command buffer of
+# GPU time (wait_ns ~= gpu_ns, so this is GPU-side, not CPU).
+#
+# The pieces do not add up to noprol_all: 772 + 517 + 357 + 0 + 563 + 1999 =
+# 4208 ns of 5254, leaving 1046 ns per buffer in what the arms leave behind
+# (the vis-stream patchpoint, the predicate mask, the BR thread patchpoint and
+# the command-stream boundary itself). noprol_all also removes the register
+# restore that the following buffer would otherwise inherit, so it is an upper
+# bound and only valid for buffers with nothing in them.
+#
+# SP_UPDATE_CNTL is free (ratio 0.01). The four invalidates are the largest
+# single non-AMBLE piece at 772 ns; WFI1 (the barrier for them) 517; the
+# register restore 563; WFI2 357.
+#
+# ---------------------------------------------------------------------------
+# 3. Control: the same arms on command buffers that carry a render pass
+#
+# MCB_EMPTY=0 (one small clear + store pass per buffer), N=64, 5 rounds:
+#
+# arm              baseline   candidate    delta ns   per buffer   %      floor  ratio
+# noprol_ambles      635468      505156    -130312       -2036   -20.51   10000  13.03
+# noprol_inv         636874      586510     -50364        -787    -7.91    9167   5.49
+#
+# Baseline 634583 ns / 64 = 9915 ns per buffer. Both pieces keep their price when
+# the buffer does real work (1999 -> 2036, 772 -> 787), so the prologue is not an
+# artifact of empty buffers: it is the same fixed cost paid by every recorded
+# buffer.
+#
+# ---------------------------------------------------------------------------
+# 4. The narrow form: only the two bin-preamble ambles hoisted
+#
+# The two BIN_PREAMBLE payloads come from device->bin_preamble{,_bv}_entry,
+# written once by tu_init_bin_preamble(), and tu_emit_bin_preamble()'s own
+# comment says the content "is always the same for GMEM render passes". The
+# PREAMBLE/POSTAMBLE payloads are not constant: they are the autotune's
+# preemption-latency tracking amble when track_preempt_latency is on, and a zero
+# payload when it is off, decided per command buffer.
+#
+# arm                  cell    baseline   candidate    delta ns   per buffer   %      floor  ratio
+# noprol_bin_once      empty     449791      326927    -122864       -1920   -27.32   11041  11.13
+# noprol_bin_once      work      638541      512812    -125729       -1965   -19.69   40156   3.13
+# noprol_amble_once    work      634114      508541    -125573       -1962   -19.80    3229  38.89
+#
+# Hoisting only the two device-constant bin ambles recovers the whole block: the
+# unsafe all-four form is -1962 ns per buffer, the narrow form -1965, the
+# difference inside the floor. So the PREAMBLE/POSTAMBLE half costs nothing and
+# can stay where it is, which removes the autotune hazard from the candidate.
+#
+# Stream check (4 empty buffers, TU_DEBUG=noprol_bin_once):
+#   CP_SET_AMBLE 8 (2 per buffer, the PREAMBLE/POSTAMBLE pair) instead of 16
+#   CP_THREAD_CONTROL 12 (3 per buffer) instead of 20 (5 per buffer)
+#   everything else unchanged (8 CP_WAIT_FOR_IDLE, 4 CP_REG_TEST)
+# The first submit of the process still programs the bin ambles; every later
+# submit does not. That is exactly the 2.0 us: two CP_SET_AMBLE writes to the
+# BV/BR thread register banks plus the two CP_THREAD_CONTROL switches that
+# address them.
+#
+# ---------------------------------------------------------------------------
+# 5. Can any gate see these registers? No.
+#
+# rp-bench RP_CHECK=1 hashes the attachments of the last cycle (three G-buffers
+# plus the depth/stencil image), in one process, with and without the arms:
+#
+#   TU_DEBUG=                  arm                     hashes vs reference
+#   (default, SYSMEM chosen)   none                    reference
+#   (default)                  noprol_amble_once       identical
+#   (default)                  noprol_ambles           identical   <- no ambles at all
+#   (default)                  noprol_all              DIFFER      (but also kills the
+#                                                                    invalidates and the
+#                                                                    register restore)
+#   gmem                       none                    reference
+#   gmem                       noprol_amble_once       identical
+#   gmem                       noprol_ambles           identical
+#   gmem                       noprol_all              DIFFER
+#
+# Removing the ambles entirely - never programming the bin preamble, so the
+# registers hold whatever the previous context left - changes no pixel in either
+# render mode. Two consequences: (a) the workload does not depend on the bin
+# preamble, so the pixel gate has zero power over this block; (b) every
+# "identical hashes" result for an AMBLE arm is worthless as a correctness
+# argument, including the preemption stress below.
+#
+# ---------------------------------------------------------------------------
+# 6. Preemption stress (recorded, but it cannot settle the question)
+#
+# scripts/amble-preempt-stress.sh: the probe runs RP_CHECK=1 while three
+# contexts of the *packaged* driver (a different Mesa) hammer the GPU, so
+# context switches land between our command buffers. Probe cycles=6000, 3
+# repeats per arm, 3 hogs x 5000 frames each per cell:
+#
+#   arm               cell  checks  hashes vs reference  probe cpu_ns (alone -> under)
+#   none              r1    6/6    identical            823282 -> 1891146
+#   none              r2    6/6    identical            823282 -> 2070260
+#   noprol_amble_once r1    6/6    identical            823282 -> 1906927
+#   noprol_amble_once r2    6/6    identical            823282 -> 1804271
+#   dmesg gpu-fault/hangcheck lines: before=23 after=23
+#
+# The cpu_ns inflation (2.3x) and the 15000 foreign frames per cell prove the
+# probe really ran under contention. The hashes cannot prove anything about the
+# AMBLE registers, per section 5: they are identical even when the registers are
+# never programmed. This test is evidence that the driver does not fall over
+# under a foreign context, nothing more.
+#
+# ---------------------------------------------------------------------------
+# 7. Why the record-time hoist is the wrong unit (architecture, from the source)
+#
+#  - CP_SET_AMBLE payloads are GPU-context state. The driver's own preemption
+#    latency tracking relies on that: switch_back/switch_away ambles are
+#    PREAMBLE/POSTAMBLE ambles that fire at a context switch, and they write
+#    per-context scratch registers. If the AMBLE registers were not per-context,
+#    a foreign context would run our switch-away amble and corrupt its scratch.
+#  - A GPU context is created per queue, not per device: msm_submitqueue_new()
+#    runs from tu_queue_init() for TU_QUEUE_GFX (with MSM_SUBMITQUEUE_ALLOW_PREEMPT
+#    on gen7 when the device has preemption), and the device can expose two
+#    queues in one family (emulate_second_queue, tu_device.cc:2248).
+#  - A command buffer is context-agnostic at record time: Vulkan lets the
+#    application submit it on any queue of the family, so vkBeginCommandBuffer
+#    cannot know which context it will run in.
+# Therefore "program the bin ambles once per device" is wrong when a device owns
+# two contexts - the second context's first buffer would run with an unprogrammed
+# AMBLE. The legal unit is per queue, programmed on that queue's first submit.
+# That injection point exists: queue_submit() already prepends a per-submit
+# command stream from device->autotune->on_submit() (tu_queue.cc:502), so the
+# bin-ambles-once stream has a place to live that is per context by construction.
+#
+# ---------------------------------------------------------------------------
+# 8. A second lever found on the way: the submit boundary
+#
+# Same driver both arms, same recorded command buffers, only the submit shape
+# differs: MCB_SUBMITS=1 (64 buffers in one submit) vs 64 (one submit each).
+#
+#   cell           submit_ns   wait_ns   gpu_ns    gpu per buffer   %      floor  ratio
+#   one submit         65312    650990   634583          9915      baseline
+#   64 submits        376562    624531   930312         14536     +46.60   45573   6.49
+#
+# +4621 ns of GPU time per command buffer for putting each buffer in its own
+# submit, against 5.88 us of CPU per submit ioctl (submit_ns 376562/64; the
+# batched arm pays 1.02 us per buffer). So a many-command-buffer client that
+# submits per buffer pays 4.6 us of GPU per buffer for the boundary alone -
+# larger than the whole prologue. Whether that boundary cost is driver-emitted
+# work (a re-invalidate at submit) or the kernel's context switch is not
+# measured: it needs the submit trace (FD_DBG_SUBMIT=1 TU_DEBUG=submit, and the
+# ioctl/driver split inside queue_submit()) which is currently blocked.
+#
+# ---------------------------------------------------------------------------
+# 9. Verdict
+#
+# - The prologue is 5.25 us of GPU per command buffer, of which the AMBLE block
+#   is 2.00 us (2.04 with work) and the four invalidates 0.77 us. Measured, above
+#   its floor in every cell, reproducible across two builds.
+# - The narrow, autotune-safe form (bin ambles once per context) is worth the
+#   same 1.92-1.97 us per buffer as the unsafe one. No patch is shipped for it:
+#     * the registers are per GPU context, a command buffer is context-agnostic
+#       at record time, and this device can own two contexts, so a record-time
+#       once-per-device flag is incorrect;
+#     * the only correct place is the per-queue first submit, i.e. a change in
+#       tu_queue.cc around the autotune's on_submit() hook, not in tu_init_hw();
+#     * and no gate here can see the registers (section 5), so "the pixels are
+#       identical" cannot be the argument for it. The argument would have to be
+#       the hardware/KMD statement that the CP register bank (including the
+#       AMBLE registers) is part of the preemption save/restore image - which
+#       the driver's own switch-back/switch-away design implies, but which no
+#       measurement on this machine confirms.
+# - Recorded as a characterization, not a shippable delta. The next honest step
+#   for it is an upstream-shaped patch at the submit hook plus a workload that
+#   actually depends on the bin preamble (none was found: GMEM render passes do
+#   not, because the driver also emits the same state inline in the prologue).
+# - The submit boundary is the bigger number (4.6 us per buffer for a per-buffer
+#   submit) and is the next lever worth attributing.
+#
+# ---------------------------------------------------------------------------
+# Reproduce
+#
+#   # build the diagnostic driver (applies 0034 on top of the p63 line)
+#   cd /var/home/armada/opencode/mesa27-p63
+#   git apply /var/home/armada/opencode/turnip-patches/patches/diag/0034-prologue-arms.patch
+#   # then scripts/build-turnip-mesa27.sh in the build container, as usual
+#
+#   # one arm, empty buffers
+#   BENCH=out/bench/a740-many-cb-bench BASE_ICD=$ICD CAND_ICD=$ICD ROUNDS=5 \
+#   OUTDIR=results/raw/bench/binonce-e1 \
+#   BASE_ENV="MCB_EMPTY=1 MCB_COUNT=64 MCB_ITERS=200 MCB_WARMUP=40 TU_DEBUG=none" \
+#   CAND_ENV="MCB_EMPTY=1 MCB_COUNT=64 MCB_ITERS=200 MCB_WARMUP=40 TU_DEBUG=noprol_bin_once" \
+#   scripts/run-ab-bench.sh
+#
+#   # the pixel gate (sensitivity experiment)
+#   VK_DRIVER_FILES=out/prodiag/freedreno_icd.hostout.json TU_DEBUG=gmem,noprol_ambles \
+#   RP_CHECK=1 RP_CYCLES=8 out/bench/a740-rp-bench
+#
+#   # the preemption stress
+#   REPS=2 HOG_COUNT=3 scripts/amble-preempt-stress.sh
+#
+# Raw: results/raw/bench/{prol-*,prol2-*,prolwork-*,ambleonce-*,binonce-*,submit-batch}
+# Stream dumps: /tmp/opencode/mcb-rd/{e4,e4once,e4binonce} (not committed)

@@ -1,0 +1,135 @@
+What a render-mode rule has to know: the feature matrix (RP_PIPE), and the discount it replaces
+====================================================================================================
+
+Question.  The bandwidth estimator (src/freedreno/vulkan/tu_autotune.cc,
+bandwidth_algo::get_optimal_mode) charges the draw-call traffic to SYSMEM whole and to
+GMEM at one tenth:
+
+    sysmem = sysmem_pp * pixels + D
+    gmem   = (gmem_pp * pixels * 11 + D) / 10        choose SYSMEM iff sysmem <= gmem
+    D      = mean_samples * drawcall_bandwidth_per_sample_sum / drawcall_count
+
+with the comment "Drawcalls access GMEM in GMEM rendering, but we do not want to ignore
+them completely.  The state changes between tiles also have an overhead.  The magic
+numbers of 11 and 10 are randomly chosen."  The crossover map (results/rp-mode-map.log)
+shows that discount answering GMEM in every cell where it decides, for both pass kinds;
+the tile-replay charge (0053/0056) fixed the multi-tile cells and left the 1-tile ones
+34-117% wrong.  This log asks what the discount is actually buying, by changing one
+pipeline state at a time and keeping everything else - attachment set, load/store flags,
+area, draw count, work per pixel - fixed.
+
+Vehicle.  tests/a740-rp-bench.c rev 4, RP_SHAPE=2 (a single forward pass, colour RGBA8 +
+D24S8, one full-frame quad per draw) with RP_PIPE selecting the pipeline:
+
+    RP_PIPE=0  colour+depth, depth test and write on, no blend          (the map's shape 2)
+    RP_PIPE=1  the same with the depth test off (everything passes)
+    RP_PIPE=2  RP_PIPE=0 with blending on (colour+depth+blend)
+    RP_PIPE=3  colour only, no depth attachment, no blend
+    RP_PIPE=4  blending on, depth test on, depth write off: nothing rejects, samples
+               survive and every one of them reads the destination
+    RP_PIPE=5  depth test on, depth write off, no blend: the same surviving overdraw as
+               RP_PIPE=4 without any read of the destination
+
+4 and 5 are the pair that separates "many samples land on each pixel" from "those samples
+read what is already there": they have the same per-pixel write traffic and the same
+samples-per-pixel, and differ only in the read.  2 vs 4 is the pair that separates
+blending from rejecting: both blend, in 2 the depth test throws the later samples away.
+
+Method.  Both arms force a pure mode (TU_AUTOTUNE_ALGO=prefer_sysmem / prefer_gmem) so
+the measurement says what the modes cost, not what the estimator thinks; the estimator's
+own inputs for the same pass are printed separately by the diagnostic build.  Same .so in
+both arms, ABBA alternation, ROUNDS=3 (6 runs per cell), RP_CYCLES=400, RP_DRAWS=8, every
+run naming its own VK_DRIVER_FILES and wrapped by gpu-clock-wrap.py.  gpu_ns is the
+per-cycle median in ns; floor is the widest spread between runs of the same arm, so a
+delta inside it is not an effect.  clk is the number of runs whose dominant clock was
+below the top clock (680 MHz here).
+
+  scripts/rp-mode-flag-ab-report.py --off prefer_sysmem --on prefer_gmem \
+      results/raw/rp-bench/feature/*
+  raw: results/raw/rp-bench/feature/          (20 cells, per-run logs)
+       results/raw/rp-bench/feature-decisions/ (the estimator's terms for the same passes)
+
+1. The matrix, forced modes, gpu_ns per cycle
+
+cell                              off         on       delta  delta %  floor  verdict   clk
+feat-p0-1280x720                95468     143489      +48021   +50.3%    885   EFFECT 0/6
+feat-p0-640x512                 34687      57291      +22604   +65.2%    156   EFFECT 0/6
+feat-p1-1280x720               431041     506302      +75261   +17.5%   2031   EFFECT 0/6
+feat-p1-640x512                168697     180729      +12032    +7.1%    677   EFFECT 0/6
+feat-p2-1280x720                93697     111510      +17813   +19.0%    625   EFFECT 0/6
+feat-p2-640x512                 30833      50989      +20156   +65.4%    104   EFFECT 0/6
+feat-p3-1280x720               429062     441093      +12031    +2.8%   1302   EFFECT 0/6
+feat-p3-640x512                166406     169843       +3437    +2.1%   7135     same 0/6
+feat-p4-1280x720               407968     306614     -101354   -24.8%  12083   EFFECT 0/6
+feat-p4-1920x1080              955052     691197     -263855   -27.6%  26822   EFFECT 0/6
+feat-p4-640x512                141093     108593      -32500   -23.0%   5469   EFFECT 0/6
+feat-p5-1280x720               432135     515729      +83594   +19.3%   2292   EFFECT 0/6
+feat-p5-1920x1080              956666    1157291     +200625   +21.0%   5052   EFFECT 0/6
+feat-p5-640x512                163385     180624      +17239   +10.6%    417   EFFECT 0/6
+
+off is SYSMEM, on is GMEM: a positive delta means GMEM is slower.  Every cell here is
+8 draws of a full-frame quad, so a rejecting pass has mean_samples = pixels and a
+surviving one mean_samples = 8 * pixels.
+
+2. The draw-count control on the blended shape
+
+Shape 3 (blended pass whose colour attachment is loaded and stored, no depth) at draw
+counts below 5, which need TU_AUTOTUNE_FLAGS=tune_small in both arms because
+ignore_small_rp (tu_autotune.cc) returns SYSMEM before the prefer_* early return:
+
+cell                              off         on       delta  delta %  floor  verdict   clk
+s3ts-blend-d1-1280x720          45156      51718       +6562   +14.5%   3281   EFFECT 1/6
+s3ts-blend-d1-1920x1080         88333     130677      +42344   +47.9%   3541   EFFECT 0/6
+s3ts-blend-d2-1280x720          84947      77291       -7656    -9.0%  18281     same 1/6
+s3ts-blend-d2-1920x1080        170312     194322      +24010   +14.1%  11145   EFFECT 0/6
+s3ts-blend-d4-1280x720         172968     134479      -38489   -22.3%  24583   EFFECT 0/6
+s3ts-blend-d4-1920x1080        360781     322187      -38594   -10.7%  25782   EFFECT 0/6
+
+One draw per pass: SYSMEM faster.  Four or more: GMEM faster, and the margin grows with
+the draw count in the map's shape-3 grid (d=8: GMEM 20-29% faster; d=16: 22-32%; d=32:
+25-35%; results/rp-mode-map.log, same two-term reading of its gmem/sysmem column).  So
+GMEM's advantage on the blended shape grows with samples
+per pixel above one, which is what a coalescing story predicts and what a fixed
+"blending means GMEM" rule would not show at one draw.
+
+3. What the one-feature-per-row reading gives
+
+    feature held fixed                       where GMEM wins            where SYSMEM wins
+    -------------------------------------    ------------------------   ------------------
+    reads of the destination (blend on)      samples survive (p4)       samples rejected (p2)
+    surviving samples per pixel              blended (s3 d>=4)          not read (p5, 8/px)
+    per-pixel attachment traffic             equal for the whole row    equal for the whole row
+
+Blending alone does not make the tiled path win: p2 blends and loses by 19-65%.  Overdraw
+alone does not make it win either: p5 has eight surviving samples per pixel and loses by
+10-21%.  Both at once - samples that survive *and* read what is there - is the case where
+GMEM wins (p4, by 23-28%; s3 at 4+ draws, by 10-55%), and it is the only thing a pixel
+kept on-chip removes from memory: a destination read k times per pixel is read and written
+k times, and keeping it on-chip saves k - 1 of those rounds, not the whole draw traffic.
+
+That also says the shipped discount is keyed on the wrong feature rather than missing a
+term.  With forced modes, the estimator's own steady-state inputs (the printouts in
+results/raw/rp-bench/feature-decisions/) select GMEM for *all six* RP_PIPE variants at
+both areas, while 4 of the 6 measure SYSMEM faster at 640x512 and 5 of 6 at 1280x720.
+Nothing has to be added to the model: the D term it is discounting is already there, and
+it is the discount itself that is wrong.
+
+4. The replacement, and what it is worth
+
+    coalesced      = 2 * (mean_samples - pixels) * rmw_bandwidth_per_sample
+    gmem_bandwidth = gmem_pp * pixels * 11/10 + D - coalesced
+
+where rmw_bandwidth_per_sample is the read-modify-write part of the per-sample colour
+traffic, which tu_calc_bandwidth (tu_pipeline.cc) already computes - it adds write_bpp a
+second time when the ROP reads the destination - and 2 * (...) counts the repeated read
+and the intermediate write it forces.  Scored, priced, and measured in
+results/rp-mode-rmw-rule.log; implemented as patches/0057-turnip-gmem-rmw-coalesce-cost.patch
+behind TU_AUTOTUNE_FLAGS=rmw_coalesce.
+
+Caveats that carry over to that scoring.  (a) mean_samples comes from the CP
+samples-passed counter, so it is a frame stale and 0 for the first frames: the credit is 0
+there, which is the conservative direction.  (b) The probe draws a full-framebuffer quad
+per draw, so per-pixel and per-draw*area terms are not separable in this vehicle
+(audit 12.16) and mean_samples is either pixels (rejecting) or draws * pixels (surviving):
+the matrix cannot express "8 samples on a tenth of the frame", and the credit for such a
+pass is credited nothing by (mean_samples - pixels), falling back to SYSMEM, the default.

@@ -1,0 +1,192 @@
+mode: turn the tile-replay charge on by default
+
+TU_AUTOTUNE_FLAGS=tile_replay charges the GMEM side of the bandwidth estimator
+for replaying every draw call once per tile after the first (previous commit).
+Measured, it is right more often than the estimator it replaces, so make it the
+default and give the environment a way to edit the set instead of replacing it.
+
+The evidence, all on an a740, gpu_ns medians of a synthetic vehicle, no FPS:
+
+  * results/rp-mode-map.log: over extents 320x256..2560x1440, draw counts 4..32
+    and two pass kinds, a forward depth-tested pass is 7% to 116% faster in
+    SYSMEM while the uncharged estimator answers GMEM everywhere; a blended pass
+    with a loaded colour attachment is 20% to 37% faster in GMEM and the
+    estimator is already right about it.
+  * results/rp-many-hash.log: a frame with 16 renderpass identities at once, so
+    that the decisions are per identity rather than per process.  The charge
+    moves five depth-tested cells to SYSMEM, breaks none of the six blended cells
+    that belong in GMEM, and no cell oscillates: each changes mode once, at the
+    frame the samples counter arrives.  The frame is 5.29% faster (6 051 536 ->
+    5 731 458 ns on a 5 104 ns floor), and the sum of the per-cell optimums
+    predicts -5.81% from the map.
+  * a five-pass chain: -24.7%.
+  * sensitivity: the boundary multipliers on the coefficient, read out of the
+    printed terms, put the closest blended cell at 2.14x the shipped value and
+    the loosest flipped cell at 0.06x.  The coefficient was fitted on one a740
+    inside 0.58x to 1.76x, so no decision in those thirty cells moves anywhere
+    inside the fitted window: the sign is not the sensitive part.
+
+TU_AUTOTUNE_FLAGS now adds to the default set and a name written as
+"no_<name>" removes one, because parse_debug_string() can only set bits: with a
+default-on modifier, a caller naming one flag would otherwise lose the defaults
+by silence, and a table of names to clear would turn "all" into "none".  "none"
+is accepted as the counterpart of "all", and an unrecognized name is reported by
+name rather than as an empty mask.
+
+The change moves no new code path: both render modes are ones the driver already
+selects, and TU_AUTOTUNE_FLAGS=no_tile_replay restores the previous default.
+
+Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -303,19 +303,24 @@ tu_autotune::get_env_config()
+             mesa_logi("TU_AUTOTUNE_ALGO=%u (%s)", static_cast<uint8_t>(algo), algo_strv.data());
+       }
+ 
+-      /* Parse the flags from the environment variable. */
++      /* Parse the flags from the environment variable.  The set starts from
++       * get_default_mod_flags() rather than from nothing, and the environment edits it:
++       * naming one modifier does not switch off the ones the caller did not mention, and
++       * "no_<name>" takes a default back off.
++       */
+       const char *flags_env_str = os_get_option("TU_AUTOTUNE_FLAGS");
+-      uint32_t mod_flags = 0;
++      uint32_t mod_flags = get_default_mod_flags();
+       if (flags_env_str) {
+-         static const struct debug_control tu_at_flags_control[] = {
+-            { "big_gmem", static_cast<uint32_t>(mod_flag::BIG_GMEM) },
+-            { "tune_small", static_cast<uint32_t>(mod_flag::TUNE_SMALL) },
+-            { "preempt_optimize", static_cast<uint32_t>(mod_flag::PREEMPT_OPTIMIZE) },
+-            { "tile_replay", static_cast<uint32_t>(mod_flag::GMEM_TILE_REPLAY) },
+-            { NULL, 0 }
+-         };
++         bool unknown = false;
++
++         mod_flags = parse_mod_flags(flags_env_str, mod_flags, supported_mod_flags, &unknown);
++         if (unknown) {
++            mesa_logw("Unrecognized name in TU_AUTOTUNE_FLAGS='%s'; supported: big_gmem, "
++                      "tune_small, preempt_optimize, tile_replay, each also as no_<name>, "
++                      "plus all and none",
++                      flags_env_str);
++         }
+ 
+-         mod_flags = parse_debug_string(flags_env_str, tu_at_flags_control);
+          if (TU_DEBUG(STARTUP))
+             mesa_logi("TU_AUTOTUNE_FLAGS=0x%x (%s)", mod_flags, flags_env_str);
+ 
+@@ -348,6 +353,102 @@ tu_autotune::get_supported_mod_flags(tu_device *device) const
+    return supported_mod_flags;
+ }
+ 
++/* Modifiers that are on unless the environment says otherwise.
++ *
++ * GMEM_TILE_REPLAY charges the GMEM side of the mode comparison for replaying every draw
++ * call once per tile after the first, which is what the hardware does and what the
++ * comparison left out.  It is on by default because of what it was measured to do:
++ *
++ *    - over a grid of extents, draw counts and pass kinds, the charge moves the
++ *      depth-tested passes to SYSMEM, where they measure 23% to 116% faster, and leaves
++ *      every blended pass in GMEM, where those measure 20% to 37% faster
++ *      (results/rp-mode-map.log, scripts/rp-mode-map.sh);
++ *    - on a frame carrying 16 renderpass identities at once, five of the twelve decided
++ *      cells move to the faster mode, none moves away from it, no cell oscillates, and
++ *      the frame is 5.29% faster (results/rp-many-hash.log);
++ *    - a five-pass chain is 24.7% faster with it (audit 12.14).
++ *
++ * The coefficient itself is fitted on one a740 inside a 3.0x window, and the same log
++ * shows the decisions above do not change anywhere inside that window: the closest
++ * blended cell survives the coefficient being 2.14x too large, so the sign of every
++ * decision here is not the part that is sensitive to it.
++ *
++ * TU_AUTOTUNE_FLAGS=no_tile_replay turns it off, which restores the behaviour of a
++ * driver without the term.
++ */
++uint32_t
++tu_autotune::get_default_mod_flags()
++{
++   return static_cast<uint32_t>(mod_flag::GMEM_TILE_REPLAY);
++}
++
++/* Parse a modifier list against the modifier table, starting from `defaults`.
++ *
++ * "name" turns a modifier on, "no_name" turns one off, "all" selects everything
++ * supported, "none" selects nothing, and an unrecognized name is reported through
++ * `unknown` and ignored.
++ *
++ * parse_debug_string() is not used because it can only set bits.  With a default-on
++ * modifier that has two consequences: a caller who names one flag would otherwise lose
++ * the defaults by silence, and a table of names to clear would make "all" clear them as
++ * well, since "all" matches every entry of whatever table it is handed.
++ */
++uint32_t
++tu_autotune::parse_mod_flags(const char *str, uint32_t defaults, uint32_t supported, bool *unknown)
++{
++   static const struct debug_control tu_at_flags_control[] = {
++      { "big_gmem", static_cast<uint32_t>(mod_flag::BIG_GMEM) },
++      { "tune_small", static_cast<uint32_t>(mod_flag::TUNE_SMALL) },
++      { "preempt_optimize", static_cast<uint32_t>(mod_flag::PREEMPT_OPTIMIZE) },
++      { "tile_replay", static_cast<uint32_t>(mod_flag::GMEM_TILE_REPLAY) },
++      { NULL, 0 }
++   };
++
++   uint32_t flags = defaults;
++
++   for (const char *s = str; *s;) {
++      size_t n = strcspn(s, ", \n");
++      const char *name = s;
++      s += MAX2(1, n);
++
++      if (n == 0)
++         continue;
++
++      if (n == 3 && !strncmp(name, "all", 3)) {
++         flags = supported;
++         continue;
++      }
++
++      if (n == 4 && !strncmp(name, "none", 4)) {
++         flags = 0;
++         continue;
++      }
++
++      bool negate = n > 3 && !strncmp(name, "no_", 3);
++      if (negate) {
++         name += 3;
++         n -= 3;
++      }
++
++      const struct debug_control *ctrl = tu_at_flags_control;
++      while (ctrl->string != NULL &&
++             !(strlen(ctrl->string) == n && !strncmp(ctrl->string, name, n)))
++         ctrl++;
++
++      if (ctrl->string == NULL) {
++         *unknown = true;
++         continue;
++      }
++
++      if (negate)
++         flags &= ~static_cast<uint32_t>(ctrl->flag);
++      else
++         flags |= static_cast<uint32_t>(ctrl->flag);
++   }
++
++   return flags;
++}
++
+ /** Global Fence and Internal CS Management **/
+ 
+ tu_autotune::submission_entry::submission_entry(tu_device *device): fence(0)
+--- a/src/freedreno/vulkan/tu_autotune.h
++++ b/src/freedreno/vulkan/tu_autotune.h
+@@ -53,6 +53,9 @@ struct tu_autotune {
+ 
+    config_t get_env_config();
+    uint32_t get_supported_mod_flags(tu_device *device) const;
++   static uint32_t get_default_mod_flags();
++   static uint32_t parse_mod_flags(const char *str, uint32_t defaults, uint32_t supported,
++                                   bool *unknown);
+ 
+    /** Global Fence and Internal CS Management **/
+ 

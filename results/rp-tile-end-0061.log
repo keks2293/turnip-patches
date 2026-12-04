@@ -1,0 +1,83 @@
+================================================================================
+Candidate 0061: the per-tile wait before RM6_BIN_RENDER_END is off by default.
+2026-12-03, A740, a740-rp-bench (shape 0, five-pass deferred chain).
+================================================================================
+
+Build: worktree /var/home/armada/opencode/mesa27-tile-end, branch tile-end-nowait,
+base dcb901a5bac (the 0059+0060 line), patch
+patches/0061-turnip-tile-end-wfi-default-off.patch.  .so sha256
+bf3a99f52bd654a0dad62c128513c0e9058d200a2a8df7f8e875e4758d8d6392.
+
+What changed: the `tu_cs_emit_wfi()` in `tu6_render_tile()` is now guarded by
+`TU_DEBUG(WAIT_TILE_END)`.  Default = no wait (the candidate);
+`TU_DEBUG=wait_tile_end` restores the old driver in this path.  That WFI is the one
+immediately before `CP_SET_MARKER(RM6_BIN_RENDER_END)`, one per tile per GMEM pass
+(audit 12.19: 16 of a 27-WFI chain frame).  In SYSMEM the line never ran and still does not.
+
+Why this is a candidate now: the marker is documented as a preemption-relevant point
+(`CP_SET_MARKER_0.USES_GMEM`), but on this unit a higher-ring submit does not enter even a
+chain of binned GMEM passes that carry the marker once per tile - 10/10 B-after-A at five
+rounds, 0 intrusions in a 200-round stress run, with the driver's render-mode histogram
+confirming 3336 passes all gmem/all binned (`results/rp-preempt.log`, audit 12.25).  The
+many-tile store->load gate also passes on the candidate (section 2).  The upstream contract
+is still open; this is a local candidate.
+
+Method: `gpu_ns` medians over 24 cycles per frame, ABBA order, the SAME .so in both arms,
+the arms differing only in `TU_DEBUG=wait_tile_end`; `TU_AUTOTUNE_ALGO=prefer_gmem` except
+in the SYSMEM control.  "floor" is the widest spread of the run medians of the same arm; a
+delta smaller than its floor is not a result.
+
+--------------------------------------------------------------------------------
+1. Price: -8.2% to -17.7%, and the SYSMEM control is inert
+--------------------------------------------------------------------------------
+
+workload                         rounds   wait -> no wait                 delta           floor
+chain 1600x900 GMEM              5        783 177 -> 708 749   -74 428 ns (-9.50%)   12 344
+chain 640x512 GMEM               3        207 343 -> 190 312   -17 031 ns (-8.21%)      417
+chain 2560x1440 GMEM             3      1 724 531 -> 1 419 322 -305 209 ns (-17.70%)  12 344
+chain 1600x900 SYSMEM (control)  3        652 499 -> 652 187      -312 ns (-0.05%)    1 407
+
+The shape of the result is the same as the diagnostic arm in results/rp-tile-end-wfi.log
+(-8.36% / -8.34% / -17.99%, there against a different build), so the effect is the wait and
+not the build: the same-build control here is 783 us against 708 us, and the same-build
+SYSMEM control moves by 0.05% on a 1.4 us floor.
+
+Per tile-end wait from the rows above (wait counts: 5 / 16 / 39):
+
+  640x512    -3.4 us per tile
+  1600x900   -4.7 us per tile
+  2560x1440  -7.8 us per tile
+
+The cost grows with the framebuffer, as in the diagnostic: a fixed bubble plus whatever
+pending resolve work the drain has left.
+
+Clock: every run reported top_mhz=680 and p05_mhz=220 (simple_ondemand sheds to 220 between
+the short batches).  Below-top fraction was 0-25% in 15 of the 16 runs; one 640x512 run
+reported 60% below top yet the same 207 291 ns as its neighbours at 0-20%, so no gpu_ns row
+above is a low-clock artefact.  The per-run `gpu_clock` lines are in
+results/raw/rp-bench/0061-*/.
+
+`cpu_ns` moves with the GPU on the two larger shapes but its same-arm spread is 0.5-0.7 ms,
+so it is not reported as an effect; only `gpu_ns` is.
+
+--------------------------------------------------------------------------------
+2. Correctness gate: many-tile store->load, baseline first
+--------------------------------------------------------------------------------
+
+Both arms pass all six cases (`gmem`, `gmem-split`, `gmem-big`, `gmem-small`, `gmem-passes8`,
+`sysmem`): 12 of 12 arms, 0 mismatches over **39 096 320 000 pixel checks** (2000 iterations, 5 or
+8 passes, 640x512 / 1600x900 / 2560x1440).  The baseline arm is clean first, so the probe is valid;
+the candidate is clean in both forced modes, so dropping the wait is inert in SYSMEM as well as
+correct in the tiled path.
+
+--------------------------------------------------------------------------------
+3. What this does not establish
+--------------------------------------------------------------------------------
+
+This is measured on one A740 with this kernel/firmware.  The upstream contract for
+`USES_GMEM` / `RM6_BIN_RENDER_END` is not answered by it, so the patch is local: default
+off upstream would need that contract.  The escape hatch `TU_DEBUG=wait_tile_end` restores
+the old wait exactly for bisecting a suspected tile-overlap corruption.
+
+Raw logs: results/raw/rp-bench/0061-1600x900, 0061-640x512, 0061-2560x1440,
+0061-sysmem-1600.

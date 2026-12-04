@@ -1,0 +1,42 @@
+RD packet counts for 0042 slow GMEM store layer setup hoist
+============================================================
+
+Method: FD_RD_DUMP=enable with one .rd stream per submit, decoded with the
+freedreno cffdump binary built from the Mesa 27 a740-opt worktree.  Counts are
+actual packet writes, events or opcodes in the render-pass submit; cffdump
+register-state annotations are excluded.  These are command-stream evidence
+only and are not FPS claims.
+
+Probe: tests/a740-gmem-store-layers-probe.c
+Run: TU_DEBUG=gmem forces the render pass through GMEM; the 13x11 render area
+forces the slow CP_BLIT store path.  Four layers are cleared to distinct
+colors.  The render-pass submit is submit 2; fill and readback are unchanged.
+base driver sha256: e09b0015c710c835fb540156e390edb599a9f7eae4e0ad3d8a3891b210630164
+cand driver sha256: 5500e36ecfc7c9e9a1b158716dc09877b234f778613f05f263dc1e26815b0975
+
+Render-pass submit (submit 2)
+-----------------------------
+Counter                        base       cand
+RB_A2D_PIXEL_CNTL                 4          1
+RB_A2D_BLT_CNTL                   4          1
+GRAS_A2D_BLT_CNTL                 4          1
+TPL1_A2D_BLT_CNTL                 4          1
+SP_A2D_OUTPUT_INFO                4          1
+TPL1_A2D_SRC_TEXTURE_INFO         4          1
+RB_A2D_DEST_BUFFER_INFO           4          4
+CP_BLIT                           4          4
+CCU_CLEAN_COLOR                   6          6
+CCU_INVALIDATE_COLOR              2          2
+CACHE_INVALIDATE7                 3          3
+CP_WAIT_FOR_IDLE                  9          9
+
+The six invariant setup registers drop from one write per layer to one write
+for the plane.  In base the per-layer TPL1_A2D_SRC_TEXTURE_BASE is folded into
+the same packet as INFO/SIZE/PITCH; in the candidate it is emitted as its own
+packet.  Both streams write the same four source bases (0, 0x3000, 0x6000,
+0x9000), so the per-layer source selection is unchanged.  Destination writes,
+CP_BLIT, CCU, cache and WFI counters are unchanged.
+
+Correctness: both drivers report layers=4 render_area=13x11 bad_bytes=0 and
+RESULT: PASS, with and without TU_DEBUG=gmem.  Raw .rd streams are regenerated
+from results/raw/ and are not committed.

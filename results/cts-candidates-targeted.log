@@ -1,0 +1,37 @@
+Targeted CTS for 0033/0034/0035 candidates.
+cases_sha256: de3c38dc23cb4e6b170da3f69c3e0ff01c320df37884edd6ed79219ce0bc45f6
+base .so: e09b0015c710c835fb540156e390edb599a9f7eae4e0ad3d8a3891b210630164
+0033 .so: a90eba09373659d5ef675d979db484043d47c6563414d268d7cce0ec91ee043f
+0034 .so: dec550837175722571665ceb4c5b9039455a971d70c1ef5c317b172ef48b10e8
+0035 .so: 4a927d13f71847d4be712ae414506b18a01fa11c4e71979a9c51ae1903e9ddcb
+
+== base
+== /var/home/armada/opencode/turnip-patches/results/raw/cts-base/cts-base.qpa
+total 953
+  Pass                   553
+  NotSupported           400
+non-pass: none
+
+
+== 0033
+== /var/home/armada/opencode/turnip-patches/results/raw/cts-0033/cts-0033.qpa
+total 953
+  Pass                   553
+  NotSupported           400
+non-pass: none
+
+
+== 0034
+== /var/home/armada/opencode/turnip-patches/results/raw/cts-0034/cts-0034.qpa
+total 953
+  Pass                   553
+  NotSupported           400
+non-pass: none
+
+
+== 0035
+== /var/home/armada/opencode/turnip-patches/results/raw/cts-0035/cts-0035.qpa
+total 953
+  Pass                   572
+  NotSupported           381
+non-pass: none

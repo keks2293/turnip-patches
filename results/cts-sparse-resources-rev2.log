@@ -1,0 +1,58 @@
+dEQP-VK.sparse_resources.* with 0051 revision 2 (query + layout + create)
+=========================================================================
+
+Full sparse-consistency state: the format query, the layout code and the create
+path all agree, which is what the suite checks.  Shipped as
+patches/0051-turnip-sparse-consistency-combined.patch.
+
+Command:
+  ICD=/var/home/armada/opencode/turnip-patches/out/sparse-tiled-guard/freedreno_icd.hostout.json \
+  LABEL=sparse-resources-tiled \
+  CASES='dEQP-VK.sparse_resources.*' \
+  scripts/run-cts.sh
+
+deqp-vk case pattern: dEQP-VK.sparse_resources.* (19402 cases)
+Candidate ICD: out/sparse-tiled-guard/freedreno_icd.hostout.json
+Candidate .so sha256: 7712daee2bdb90509528bd5ba8598076254e344ed9b5ed865a88089860b94112
+Patch sha256 (0051 rev2): 65e14e75cde6e324ef619b09949ed86940d59212bd15c8a2fc9704081abe0026
+Base commit: dc235840b19deb87d6a718fe8625c11d6dec86b6
+Raw result: results/raw/cts-sparse-resources-tiled-20261201T100042Z/sparse-resources-tiled.qpa
+
+Test run totals:
+  Passed:        6332/19402 (32.6%)
+  Failed:        0/19402 (0.0%)
+  Not supported: 13070/19402 (67.4%)
+  Warnings:      0/19402 (0.0%)
+  Waived:        0/19402 (0.0%)
+
+  baseline                          2144 Pass /   0 Fail / 17258 NotSupported
+  query + create refusal (rev 1)    5370 Pass / 962 Fail / 13070 NotSupported
+  this run                          6332 Pass /   0 Fail / 13070 NotSupported
+
+NotSupported is identical to revision 1 (13070), so the layout half did not make
+anything skip that used to run; Pass went up by exactly the 962 failures of
+revision 1.  The remaining 13070 skips are capability-gated by the suite itself
+(sparse formats and tiling combinations the query legitimately refuses, e.g.
+VK_IMAGE_TILING_LINEAR with SPARSE_RESIDENCY per VUID-VkImageCreateInfo-
+tiling-04121, plus formats outside the sparse-residency set).
+
+Two earlier runs of the same suite on intermediate builds of the same fix are in
+results/raw/ and gave the same totals; they are not curated separately because
+the out/sparse-tiled-guard/.so was replaced in place as the layout half was
+narrowed:
+
+  sparse-resources-guard  .so 587dc8955fe7d36fd77df93bc229000384710b0b4045d7eb8048f14447221f56
+      (tile_mode guard only, no tile_all): 6332 / 0 / 13070.  TU_DEBUG=layout
+      showed level 0 tiled but per-level fdl_tile_mode() still answering linear
+      for narrow levels, i.e. an image whose tile mode depends on which accessor
+      asks; kept tiled at every level instead.
+  sparse-resources-final  .so 087485f05558a4676a4a91dd7643260aceba40cefbec41a4e464f99a275920bc
+      (same as above plus a comment-only edit in tu_image.cc): 6332 / 0 / 13070.
+      An objdump diff against 587dc895 is 42 lines, all __LINE__ immediates
+      (mov w3, #0x328 -> #0x32a), so the two builds differ only in assertion
+      line numbers.
+
+Targeted list for the same tree: results/cts-sparse-tiled-targeted.log
+Probe for the three states: results/probe-sparse-layout-gate-states.log
+
+No timing, no FPS claim.
