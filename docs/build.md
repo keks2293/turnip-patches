@@ -108,7 +108,20 @@ driconf path is baked in from the prefix; a `/out/usr` prefix means the driver n
 Output is `$WORK/out/libvulkan_freedreno.so` + `freedreno_icd.json` - copy both to
 `out/<name>/` and point the ICD's `library_path` there. Look for the result in `out/`, not
 in the build root: a stale copy is indistinguishable from "the patch was not applied"
-(`docs/analysis.md` §6).
+(`docs/analysis.md` §6). The json is six lines, and since 2026-12-04 a release zip carries
+no ICD json (`docs/release.md`), so for a manual install of one write it by hand, next to
+the `.so`:
+
+```json
+{
+    "file_format_version": "1.0.1",
+    "ICD": {
+        "library_path": "./libvulkan_freedreno.so",
+        "api_version": "1.4.368",
+        "library_arch": "64"
+    }
+}
+```
 
 A manual setup, when a build directory must be created from scratch:
 

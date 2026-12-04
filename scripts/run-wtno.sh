@@ -9,7 +9,10 @@
 # a filtered log without GUI actions.
 #
 # Rendering is OpenGL (id Tech 5): the path wine opengl32 → stock GL driver
-# (kgsl_dri), turnip does NOT take part, VK_DRIVER_FILES is not slipped in.
+# (kgsl_dri), so a Vulkan ICD does not take part in drawing. ICD= still works:
+# it slips a Vulkan driver to the loader via VK_DRIVER_FILES (run-game.sh has the
+# same mode) for runs asked "on build N", and the run log records it, so such a
+# run cannot be mistaken for a stock one - nor a stock run for an ICD one.
 # WINE_FULLSCREEN_FSR repeats the FSR hack of proton enabled in Heroic
 # (GamesConfig/Vw7qEkk2ogxTfZJfyx4ejA.json: enableFSR, maxSharpness=5).
 set -euo pipefail
@@ -17,7 +20,14 @@ set -euo pipefail
 TIMEOUT="${1:-180}"
 HUDLOG="${HUDLOG:-$TIMEOUT}"
 
-GAME_DIR="/run/media/armada/Z Slim/Games/Wolfenstein The New Order"
+# The exFAT label is currently mounted as /run/media/armada/Slim; older logs used
+# /run/media/armada/Z Slim. Accept both so a run does not fail after a remount
+# (the same fallback as the re4 entry in run-game.sh).
+GAME_DIR="/run/media/armada/Slim/Games/Wolfenstein The New Order"
+if [ ! -f "$GAME_DIR/WolfNewOrder_x64.exe" ] &&
+   [ -f "/run/media/armada/Z Slim/Games/Wolfenstein The New Order/WolfNewOrder_x64.exe" ]; then
+    GAME_DIR="/run/media/armada/Z Slim/Games/Wolfenstein The New Order"
+fi
 GAME_EXE="$GAME_DIR/WolfNewOrder_x64.exe"
 # The prefix name must contain a digit: protonfixes pulls the game number out of
 # STEAM_COMPAT_DATA_PATH (re.findall(r'\d+')) and fails without digits (wtno → IndexError).
@@ -33,6 +43,14 @@ CURATE="$REPO/scripts/curate-game-log.sh"
 
 [ -x "$PROTON" ] || { echo "no proton: $PROTON" >&2; exit 1; }
 [ -f "$GAME_EXE" ] || { echo "no game: $GAME_EXE" >&2; exit 1; }
+
+# ICD=/path/to/freedreno_icd.json — slip a Vulkan driver to the loader (run-game.sh
+# has the same mode). The game draws with OpenGL, so this changes what the loader
+# sees, not what draws; it is recorded in the run log to keep the runs tellable apart.
+if [ -n "${ICD:-}" ]; then
+    [ -r "$ICD" ] || { echo "no ICD $ICD" >&2; exit 1; }
+    export VK_DRIVER_FILES="$ICD"
+fi
 # proton puts pfx.lock into the compatdata root itself, but only if the directory
 # already exists (Steam/Heroic create it in advance) — otherwise FileNotFoundError.
 mkdir -p "$PREFIX"
@@ -59,7 +77,8 @@ mkdir -p /tmp/opencode/mangologs
 {
   echo "# date: $(date -Is)"
   echo "# exe: $GAME_EXE"
-  echo "# render: OpenGL (id Tech 5) — stock GL kgsl_dri, turnip does not take part"
+  echo "# render: OpenGL (id Tech 5) — stock GL kgsl_dri draws; a slipped Vulkan ICD does not"
+  echo "# VK_DRIVER_FILES=${VK_DRIVER_FILES:-<unset>}"
   echo "# WINE_FULLSCREEN_FSR=$WINE_FULLSCREEN_FSR strength=$WINE_FULLSCREEN_FSR_STRENGTH"
   echo "# MANGOHUD=${MANGOHUD:-<unset>}"
   echo "# MANGOHUD_CONFIG=$MANGOHUD_CONFIG"

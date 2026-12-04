@@ -4,8 +4,6 @@
 #   scripts/make-release.sh <so> <mesa-tree> <base-sha> <level> [options]
 #     --line <ref>     the ship line in <mesa-tree>; the re-applied tree must equal it
 #     --work <dir>     staging directory (default /tmp/opencode/release-p<level>)
-#     --sparse <text>  what the sparse/layout suite said, with the log path
-#     --cts <text>     what the targeted CTS run said, with the log path
 #     --vulkan <ver>   Vulkan version the built library reports (vulkaninfo --summary)
 #
 # It does what docs/release.md asks and nothing else:
@@ -33,16 +31,12 @@ die() { echo "make-release: $*" >&2; exit 1; }
 [[ $# -ge 4 ]] || die "usage: make-release.sh <so> <mesa-tree> <base-sha> <level> [options]"
 so="$1"; tree="$2"; base="$3"; level="$4"; shift 4
 
-LINE="" WORK="" SPARSE="not recorded for this release" CTS="not recorded for this release" VULKAN="1.4"
-APIVER="1.4.368"
+LINE="" WORK="" VULKAN="1.4"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --line) LINE="$2"; shift 2 ;;
         --work) WORK="$2"; shift 2 ;;
-        --sparse) SPARSE="$2"; shift 2 ;;
-        --cts) CTS="$2"; shift 2 ;;
         --vulkan) VULKAN="$2"; shift 2 ;;
-        --apiver) APIVER="$2"; shift 2 ;;
         *) die "unknown option $1" ;;
     esac
 done
@@ -102,18 +96,13 @@ if [[ -n "$LINE" ]]; then
 fi
 cleanup; trap - EXIT
 
-# 4. the driver zip.
+# 4. the driver zip: the library and the driver-manager metadata, nothing else.
+#
+# Releases through p65 also carried freedreno_icd.json, README.txt and SHA256SUMS; on
+# 2026-12-04 the zip was cut to the two files an installer reads (docs/release.md). A
+# manual VK_DRIVER_FILES install writes the six-line ICD json itself - the shape is in
+# docs/build.md - and checks the .so against the hash the release notes carry.
 cp "$so" "$work/driver/libvulkan_freedreno.so"
-cat > "$work/driver/freedreno_icd.json" <<ICD
-{
-    "file_format_version": "1.0.1",
-    "ICD": {
-        "library_path": "./libvulkan_freedreno.so",
-        "api_version": "${APIVER}",
-        "library_arch": "64"
-    }
-}
-ICD
 cat > "$work/driver/meta.json" <<META
 {
   "schemaVersion": 1,
@@ -130,50 +119,6 @@ META
 
 so_hash=$(sha256sum "$work/driver/libvulkan_freedreno.so" | cut -d' ' -f1)
 
-cat > "$work/driver/README.txt" <<TXT
-Turnip ${ver} + patch level ${level} for Adreno A7xx (Linux/glibc, MSM kernel driver)
-
-  library   libvulkan_freedreno.so   sha256 ${so_hash:0:12} (full: ${so_hash})
-  base      Mesa ${ver} @ ${base}
-  checks    sparse and layout suite: ${SPARSE}
-            targeted Vulkan CTS: ${CTS}
-  source    https://github.com/keks2293/turnip-patches  (tag ${ver}-p${level} -> the tag page)
-
-This is a desktop Linux build for aarch64 (glibc). It is not an Android build and
-it will not load under Bionic. The kernel driver it talks to is MSM (/dev/dri/renderD*),
-not KGSL.
-
-Install - point the Vulkan loader at this directory, nothing is written to /usr:
-
-  export VK_DRIVER_FILES=/path/to/this/directory/freedreno_icd.json
-  vulkaninfo --summary | grep -E 'deviceName|driverInfo'
-
-driverInfo should name Mesa ${ver} and the patched library must be the one listed by
-vulkaninfo under "deviceName ... Turnip". If vkEnumeratePhysicalDevices returns zero
-devices, the MSM node is missing or the loader is still reading the system ICD.
-vulkaninfo reports "driverVersion 26.99.99" for a 27.0.0-devel tree - that is Mesa's own
-numbering of a development branch, not a different driver.
-
-What the patches do, in one line each: the full list with the measurement behind each
-number is in the repository (patches/INDEX.md, and the header of every patch file in the
-source bundle). The stack covers image layout for mutable-format images, UBWC compatibility
-classes, the sparse-residency hole that let a linear image be addressed as tiled, a set of
-per-region and per-layer hoists in the clear/copy/store paths, and the render-mode
-estimator changes (tile-replay charge, read-modify-write credit, small-pass decision).
-
-Known limits, stated plainly:
-
-  - the estimator decides by a bandwidth model, not by measured device timings; on this
-    device it moved GPU time by single-digit percents on targeted workloads, and the frame
-    time of a real game is dominated by clock ramping (docs/fdperf-a7xx.md), so no game
-    FPS number is claimed here;
-  - a8xx (A830 and friends) is not supported by this build and not tested by it;
-  - VK_EXT_device_generated_commands is not in this stack.
-
-Verify: sha256sum -c SHA256SUMS
-TXT
-
-( cd "$work/driver" && sha256sum libvulkan_freedreno.so freedreno_icd.json meta.json README.txt > SHA256SUMS )
 # zip is not installed everywhere on this device's build hosts; python ships everywhere.
 python3 - "$work" "$zipname" <<'PY'
 import os, sys, zipfile

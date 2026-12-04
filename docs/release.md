@@ -8,7 +8,7 @@ exact binary that produced the log referenced in its notes.
 
 | asset | contents |
 |---|---|
-| `Turnip_<ver>.zip` | `libvulkan_freedreno.so` (unstripped, the tested bytes), `freedreno_icd.json` with `library_path` pointing at the same directory, `meta.json` (driver-manager metadata, `schemaVersion 1`), `README.txt` (install, what the patches do, how it was checked, known limits), `SHA256SUMS` |
+| `Turnip_<ver>.zip` | `libvulkan_freedreno.so` (unstripped, the tested bytes) and `meta.json` (driver-manager metadata, `schemaVersion 1`, `libraryName` naming the `.so`). Nothing else: releases through p65 also carried `freedreno_icd.json`, `README.txt` and `SHA256SUMS`, and on 2026-12-04 the zip was cut to the two files an installer reads. A manual install without a manager writes the six-line ICD json itself (the shape is in `build.md`) and checks the `.so` against the hash the release notes carry |
 | `turnip-<ver>-source-bundle.tar.gz` | the patch files of `patches/RELEASE-STACK.txt` (the set that is in the shipped line, written by `scripts/dump-patch-stack.py`) and that list itself, `patches/PATCHES.md`, `HOW-TO-APPLY.txt` (Mesa base commit, sha256 of the applied diff, build command, resulting `.so` hash), `SHA256SUMS-patches`. The list, not a glob over `patches/`: that directory also carries candidates that are not in the line (0030, 0033, 0034, 0036-0042, 0044-0047, 0052), and 0045/0046 are alternatives to each other, so a glob is not a set one can apply. Inside the bundle the set is contiguous enough that the sorted glob in `HOW-TO-APPLY.txt` reproduces it, and `scripts/make-release.sh` installs the bundle that way before publishing. The ArmadOS image trio lives in `patches/armada/` since 2026-12-03, so no release carries a device-image workaround (0001 stops the graphics/sparse cross-sync, 0002 adds an A830 id, 0003 changes ir3 const lowering - none of them belongs in a driver a stranger installs). |
 
 Naming follows the Vulkan driver releases people are used to comparing against
@@ -388,8 +388,8 @@ replace a verified artefact to change no code. The next release carries the refa
 The release is created over the API, so it needs a token; SSH alone can push
 the tag but cannot create a release or upload assets.
 
-`scripts/make-release.sh <so> <mesa-tree> <base-sha> <level> --line <branch> --sparse ...
---cts ... --vulkan ...` stages both assets, installs the bundle it just built (checklist 7)
+`scripts/make-release.sh <so> <mesa-tree> <base-sha> <level> --line <branch> --vulkan ...`
+stages both assets, installs the bundle it just built (checklist 7)
 and refuses to write anything if the tree still has measurement code or the re-applied tree
 is not the built one; it prints the commands below with its paths filled in.
 
