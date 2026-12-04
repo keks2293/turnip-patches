@@ -3098,3 +3098,52 @@ the classes the patch actually moves to tiled, the argument is the same one
 0005/0006 use for explicit lists: all members are `WZYX` with the same block,
 so there is nothing to disagree about; but the honest statement is that the
 tiled-no-list cross-view read has not been exercised.
+
+## 21.13. The image's own format is a member of its own format list (0064, 2026-12-04)
+
+`VkImageFormatListCreateInfo` bounds the *other* formats an image may be
+viewed as. The format the image was created with is always a legal view, and
+the app is not required to list it. The set whose storage the driver has to
+describe is therefore `{base} U pViewFormats`.
+
+The four predicates that decide the layout compared only the list members:
+
+* `tu6_mutable_format_list_ubwc_compatible()`
+* `tu6_format_list_has_swaps()`
+* `tu6_format_list_swaps_are_uniform()`
+* `tu6_format_list_reinterprets_r8g8_r16()`
+
+and the first one returned `true` for a one-member list before looking at
+anything. An image with base `R8G8_UNORM` and list `{R16_UNORM}` therefore
+kept tiled+UBWC although the same set written as `{R16_UNORM, R8G8_UNORM}`
+went linear. The layout, not just the UBWC decision, depended on how the app
+spelled the list.
+
+`tests/a740-format-list-base-probe.c` builds the two spellings of each set,
+compares the layout through `vkGetImageMemoryRequirements()` and the sampled
+words through a view in the other format (64x32):
+
+| pair | p64 | p64 + 0064 |
+|---|---|---|
+| `R8G8_UNORM+{R16_UNORM}` vs `{R16_UNORM,R8G8_UNORM}` | 0x2000 vs 0x1000, 1536/2048 words differ | 0x1000 vs 0x1000, 0/2048 |
+| `R16_UNORM+{R8G8_UNORM}` vs `{R8G8_UNORM,R16_UNORM}` | 0x3000 vs 0x1000, 512/2048 words differ | 0x1000 vs 0x1000, 0/2048 |
+
+The two spellings describe the same set, so equal memreq is the structural
+invariant; the readback is the content check. `results/fmt-list-base-0064.log`.
+
+0064 passes the base into the predicates. The UBWC rule compares the base's
+`fd6_ubwc_compat_mode()` type against every member and treats a member equal
+to the base as trivially compatible, so a list that names only the base keeps
+the base's own compression even when the format is outside every compat
+family (the probe's self-list rows: `R8G8+{R8G8}` 0x2000, `R16+{R16}` 0x3000,
+`BGRA8+{BGRA8}` 0x3000, same before and after). The one-member bypass goes
+away because the base is now always one of the two. `has_swaps()` counts the
+base's swap, `swaps_are_uniform()` takes the base as the channel-order
+reference (a single-channel base still defers to the first multi-channel
+member), and `reinterprets_r8g8_r16()` seeds its flags from the base.
+
+This is the pairwise model RADV uses: every list entry is checked against the
+base format, not against the other entries (`radv_image.c:165-180`). A list
+that already contains the base produces the same set and the same answer as
+before; the deterministic suite is unchanged at 94 EXACT / 0 MISMATCH
+(`results/test-0064-fmtfix.log`).

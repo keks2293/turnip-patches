@@ -1,0 +1,13 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D src;
+layout(std430, binding = 1) buffer Out { uint v[]; };
+
+void
+main()
+{
+   ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+   if (p.x >= 64 || p.y >= 32)
+      return;
+   v[p.y * 64 + p.x] = floatBitsToUint(texelFetch(src, p, 0).r);
+}

@@ -7,6 +7,10 @@ dnf -y install gcc vulkan-headers vulkan-loader-devel
 cd /work
 gcc -O2 -Wall -o /out/rp6-vkd3d-sparse-test rp6-vkd3d-sparse-test.c -lvulkan
 gcc -O2 -Wall -o /out/a740-copy-mutable-probe a740-copy-mutable-probe.c -lvulkan
+# The 0064 gate: an image's own format is a view even when the app left it out
+# of pViewFormats, so {base} U list must decide the layout.  Its shader comes
+# from a740-format-list-base-spv.h (scripts/gen-format-list-base-spv.sh).
+gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-format-list-base-probe a740-format-list-base-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-staged-copy-batch a740-staged-copy-batch.c -lvulkan
 gcc -O2 -Wall -o /out/a740-copy-buffer-regions-probe a740-copy-buffer-regions-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-buffer-image-regions-probe a740-buffer-image-regions-probe.c -lvulkan
@@ -40,6 +44,7 @@ gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-preempt-probe a740-pree
 # come from the a740-nv12-*-spv.h files (scripts/gen-nv12-spv.sh regenerates them).
 gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-nv12-bench a740-nv12-bench.c -lvulkan
 ls -l /out/rp6-vkd3d-sparse-test /out/a740-copy-mutable-probe \
+      /out/a740-format-list-base-probe \
       /out/a740-staged-copy-batch /out/a740-copy-buffer-regions-probe \
       /out/a740-buffer-image-regions-probe /out/a740-query-reset-probe \
       /out/a740-lrz-clear-probe /out/a740-image-copy-regions-probe \

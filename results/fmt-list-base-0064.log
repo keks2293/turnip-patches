@@ -1,0 +1,41 @@
+# tests/a740-format-list-base-probe.c against p64 and against p64 + patches/0064,
+# 2026-12-04. One GPU workload at a time; this probe performs no timing.
+#
+#   p64    library sha256 304b3e86fee311cd0bad475ec7b272be5e68f327fc853c8da85e509e70f3f164
+#   +0064  library sha256 40859994d9c1d559a5b3478167cf2c9ec3d529b9a6c3dd9adca484eafa7df7c0
+#
+# The probe creates two pairs of images that describe the same format set, once
+# with the image's own format omitted from VkImageFormatListCreateInfo and once
+# with it spelled out, then compares the driver's own memory requirement for the
+# layout and the words read back through the shared view:
+#
+#   A base R8G8_UNORM, list {R16_UNORM}              vs B {R16_UNORM, R8G8_UNORM}
+#   D base R16_UNORM,  list {R8G8_UNORM}             vs E {R8G8_UNORM, R16_UNORM}
+#
+# Layout must agree and readback must be EXACT for both pairs.  Exit code is
+# nonzero when either disagrees.  The self-list rows are informational: they
+# show that naming only the base still keeps the base's own tiled+UBWC layout.
+
+=== p64 (before) ===
+device: Turnip Adreno (TM) 740
+self-list R8G8_UNORM + {R8G8_UNORM}: memreq 0x2000
+self-list R16_UNORM  + {R16_UNORM}:  memreq 0x3000
+self-list BGRA8_UNORM + {BGRA8_UNORM}: memreq 0x3000
+A base-omitted vs B control: memreq 0x2000 vs 0x1000 - layout DIFFERS
+D base-omitted vs E control: memreq 0x3000 vs 0x1000 - layout DIFFERS
+  first diff at (16,0): 00000000 vs 3f004080
+A base-omitted vs B control: 1536 of 2048 words differ - MISMATCH
+  first diff at (0,4): 3dc0c0c1 vs 00000000
+D base-omitted vs E control: 512 of 2048 words differ - MISMATCH
+exit=1
+
+=== p64 + 0064 (after) ===
+device: Turnip Adreno (TM) 740
+self-list R8G8_UNORM + {R8G8_UNORM}: memreq 0x2000
+self-list R16_UNORM  + {R16_UNORM}:  memreq 0x3000
+self-list BGRA8_UNORM + {BGRA8_UNORM}: memreq 0x3000
+A base-omitted vs B control: memreq 0x1000 vs 0x1000 - layout AGREES
+D base-omitted vs E control: memreq 0x1000 vs 0x1000 - layout AGREES
+A base-omitted vs B control: 0 of 2048 words differ - EXACT
+D base-omitted vs E control: 0 of 2048 words differ - EXACT
+exit=0
