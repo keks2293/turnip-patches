@@ -1,0 +1,95 @@
+What one clear of one rectangle costs in the command stream, and why the
+upstream TODO about multi-rect clears is not a lever on this unit
+(2026-12-06)
+================================================================================
+
+The backlog carries `Clear attachment command-stream size` as P1 on the source
+note that `tu_clear_gmem_attachments()` re-emits its per-rect setup and says so
+itself (`TODO: Swap tu_clear_gmem_attachments() loop for smaller command
+stream`, `tu_clear_blit.cc`).  This is the census of what one rect actually
+costs, so the TODO can be closed on a number instead of on a guess.
+
+Source
+------
+  library   out/p65/libvulkan_freedreno.so (the shipped line, tag 27.0.0-devel-p65)
+  probe     tests/a740-clear-attachments-probe.c, RESULT: PASS on this build
+            (multiview/two-rects bad=0, d32s8/two-rects bad_depth=0 bad_stencil=0)
+  evidence  RD dumps taken with FD_RD_DUMP=enable FD_RD_DUMP_PATH=/tmp/opencode/clearrect,
+            decoded with the cffdump of the amble0065 build tree (recipe:
+            docs/a740-packet-count-evidence.md).  submit00000, 1905 decoded lines.
+
+The numbers
+-----------
+A single-rect colour clear is 40 dwords of CP work:
+
+  0x10062a338  write RB_A2D_PIXEL_CNTL            \
+  0x10062a33c  write RB_A2D_BLT_CNTL               |
+  0x10062a344  write GRAS_A2D_BLT_CNTL             |  31 dwords of A2D setup
+  0x10062a34c  write TPL1_A2D_BLT_CNTL             |  and the blit itself
+  0x10062a354  write SP_A2D_OUTPUT_INFO            |
+  0x10062a35c  write RB_A2D_DEST_BUFFER_INFO (+base, +pitch)
+  0x10062a364  write RB_A2D_DEST_FLAG_BUFFER_BASE (+pitch)
+  0x10062a388  write TPL1_A2D_SRC_TEXTURE_INFO (+size, +base, +pitch)
+  0x10062a390  write GRAS_A2D_DEST_TL (+BR)        <- the rectangle
+  0x10062a3a8  write GRAS_A2D_SRC_XMIN (+XMAX, +YMIN, +YMAX)  <- the rectangle
+  0x10062a3b4  opcode: CP_BLIT { OP = BLIT_OP_SCALE }        /
+  0x10062a3c8  opcode: CP_EVENT_WRITE7             \  the 9 dwords that close it
+  0x10062a3d0  opcode: CP_WAIT_FOR_IDLE            /
+
+The next clear block starts at 0x10062a3d8 and is 40 dwords again (0xa0 bytes
+end to end, twice).  Comparing the two block-by-block, 7 of the 10 register
+writes are byte-identical: RB_A2D_PIXEL_CNTL, RB_A2D_BLT_CNTL,
+GRAS_A2D_BLT_CNTL, TPL1_A2D_BLT_CNTL, SP_A2D_OUTPUT_INFO and the two rectangle
+groups.  Only the three buffer-address groups differ
+(RB_A2D_DEST_BUFFER_INFO, RB_A2D_DEST_FLAG_BUFFER_BASE,
+TPL1_A2D_SRC_TEXTURE_INFO) - in this pair because the two blits clear two
+different attachments (dest 0x100028000 then 0x10012a000, src 0x10022a000 then
+0x10032a000), and the rectangle groups match only because both rectangles cover
+the whole 512x512 image.
+
+Read the other way, which is the case the TODO is about: for two rectangles of
+the same attachment the three address groups are equal by construction, so
+roughly 25 of the 31 setup dwords are re-emitted unchanged for every extra
+rectangle, and a hoist of the invariant part would leave the rectangle itself
+(6 dwords) plus CP_BLIT plus the closing event and wait.
+
+Why that is not a lever
+-----------------------
+1. The prize is command-stream bytes, not GPU work.  24 dwords per extra
+   rectangle is a few hundred bytes for eight of them.  The two measurements
+   that price this class of thing on this unit are the per-tile draw-state
+   reload (+1 456 dwords, +24.5 KiB of state fetch, -0.0% gpu against a 677 ns
+   spread on a 711 us frame, `results/rp-drawstate-hoist.log`) and the AMBLE
+   hoist (626 dwords removed, +8 906 ns, `results/rp-many-cb-amble-hoist.log`).
+   One extra rectangle is already 26 times smaller than the smaller of those,
+   and the rectangle counts the API pattern produces here (two) are smaller
+   again, so no GPU A/B was run: the predicted delta is far under the floor the
+   same rule sets (`docs/measurements.md`).
+2. The remaining per-rect cost that is not bytes is the `CP_EVENT_WRITE7` +
+   `CP_WAIT_FOR_IDLE` pair, and that one is load-bearing: the A2D is one unit,
+   and its registers cannot be reprogrammed while a blit is in flight.  This is
+   the same answer the command-buffer prologue gave on measurement - the wait is
+   the work, and an arm that removes it measures the wait rather than a saving
+   (`results/rp-many-cb-amble-hoist.log`).
+3. Rectangles cannot be merged into one blit.  The union of two rectangles
+   clears pixels the client did not ask to clear, and the clear value is not
+   always equal (the API allows different clear values per attachment, and
+   `vkCmdClearAttachments` takes a list of (attachment, rect) pairs).
+
+What would reopen it
+--------------------
+A trace showing clears with many rectangles per call - tens, not three - on a
+workload whose frames are CP-bound.  Nothing measured here produces that shape,
+and the probe's own two-rectangles cases are the honest size of the pattern in
+this repository.
+
+Reproduce
+---------
+  VK_ICD_FILENAMES=$PWD/out/p65/freedreno_icd.hostout.json \
+      FD_RD_DUMP=enable FD_RD_DUMP_PATH=/tmp/opencode/clearrect \
+      ./out/bench/a740-clear-attachments-probe
+  podman run --rm -v /tmp/opencode/clearrect:/rd:z \
+      -v /tmp/opencode/mesa27-amble0065-build:/mesa:z \
+      -v $PWD/mesa27-amble0065:/src:z localhost/mesa-build-fedora44-wsi-glslang \
+      bash -c 'RNN_PATH=/src/src/freedreno/registers:/src/src/freedreno/registers/adreno \
+      /mesa/build/src/freedreno/decode/cffdump /rd/*submit00000.rd'
