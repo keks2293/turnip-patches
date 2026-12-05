@@ -18,6 +18,7 @@ with what a patch does and what it depends on, go to
 |---|---|
 | `measurements.md` | the index of every measurement: the rule that makes a number mean something, then one row per finding with its headline number and a pointer to the section and the log |
 | `build.md` | building and running on the device: why caches go in `/tmp`, which container image links, how a driver is handed to the loader, the ninja/PHONY build-that-did-not-happen, probes, games |
+| `android-device-ab.md` | how to change a `TU_DEBUG` flag inside a running Android app (`debug.mesa.tu.debug`), what has been verified about that path - key, imports, SELinux, the silent-typo trap, the `startup` mask that proves arrival - and what an on-device A/B still cannot prove |
 | `release.md` | how a release is made here - the tree that must be built, the hashes to record, the gates before publishing - and the provenance of every release since p14 |
 | `analysis.md` | the founding analysis, in numbered sections: why DX12 games did not reach feature level 12_0, the `sparseResidencyImage2D` gate, why `MUTABLEEN` does not work on gen2, the format-list rule. The format/UBWC/sparse patch headers cite it by section |
 | `a740-code-audit-2026-12-01.md` | the audit of current Turnip: candidate sites by subsystem (sections 1-11, each labelled verified / hypothesis / dismissed) and the many-tile measurements (section 12.x). Cited elsewhere as "audit N.NN" |

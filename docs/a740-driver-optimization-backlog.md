@@ -1094,6 +1094,20 @@ What is still open, in the order the evidence ranks it:
    preemption without re-issue (the kernel re-issues its own every submit, which is consistent
    with either answer), and KGSL, which is a different driver.  Those two are what a shipping
    decision still rests on, on top of the gates, which are blind to the registers.
+   **Where the hoist would go, read off the submit path 2026-12-06**: a turnip submit is a flat
+   list - `tu_queue_submit()` appends each command buffer's `cs->entries` in order with
+   `submit_add_entries()` (`tu_queue.cc:480-491`) into one `tu_submit_create()` object - so a
+   device-constant blob emitted once before that loop is exactly "once per submit at the head of
+   the chain" and needs no per-command-buffer bookkeeping.  What cannot ride along: the
+   `switch_back`/`switch_away` pair, gated per command buffer by
+   `emit_preempt_latency_tracking_setup(cmd, cs)` (`tu_cmd_buffer.cc:2675`), and the BV
+   registration's bracket of `tu7_thread_control` plus the `TU_PREDICATE_VTX_STATS` mask and the
+   `tu7_set_thread_br_patchpoint` after it, which record a per-command-buffer patchpoint in
+   `cmd->cb_control_points`.  So the shippable subset is the two `BIN_PREAMBLE_AMBLE_TYPE`
+   registrations, and the open risk is the one named above: a preemption landing between two
+   command buffers of one chain would have to leave the registration in place, and
+   `results/rp-preempt.log` shows only that a cross-ring submit does not get in, not what a
+   switch would do to the registers.
 3. **The two-frame-late samples counter** (open section above): every pass is decided as if draws
    were free until the counter arrives; the fix direction is a bound on the draw term, not a
    longer history.  **Closed 2026-12-05 in both directions** (`results/rp-mode-counter-skip.log`,
