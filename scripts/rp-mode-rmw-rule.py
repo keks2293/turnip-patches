@@ -52,7 +52,12 @@ a cell whose |sysmem - gmem| is within the largest same-arm spread is scored "ti
 excluded.  The price of a wrong decision is the regret, the difference between the mode
 the model picks and the faster of the two, in ns and as a share of the faster mode.
 
-Usage: scripts/rp-mode-rmw-rule.py [--cells substring]
+Usage: scripts/rp-mode-rmw-rule.py [--cells substring] [--markup N/M]
+
+--markup N/M replaces the per-pixel penalty on the tiled path (upstream's 11/10, the one
+constant of the estimator no measurement here has re-priced) in every model, so the penalty
+can be scored against the same cells the shipped rule was scored against.  Without the
+option the models are scored exactly as they ship.
 """
 import os
 import re
@@ -211,15 +216,24 @@ def collect():
     return list(cells.values())
 
 
-def choose(t, rmw_factor, replay_k):
-    """The mode a candidate model picks, from the cell's printed inputs."""
+def choose(t, rmw_factor, replay_k, markup=(11, 10)):
+    """The mode a candidate model picks, from the cell's printed inputs.
+
+    markup is the per-pixel penalty on the tiled path, the (11, 10) of upstream's comment
+    "the magic numbers of 11 and 10 are randomly chosen".  It is a parameter here because
+    it is the last constant in the estimator that no measurement of this repository has
+    touched: 0057 replaced the discount of the draw traffic (the /10 that used to apply to
+    D as well) with the coalesced credit, and left the penalty on the attachment term in
+    place.  See the "--markup" option.
+    """
+    num, den = markup
     sysmem = t["sp"] * t["pixels"] + t["D"]
     if rmw_factor is None:
-        gmem = (t["gp"] * t["pixels"] * 11 + t["D"]) // 10
+        gmem = (t["gp"] * t["pixels"] * num + t["D"]) // den
     else:
         repeated = max(t["mean_samples"] - t["pixels"], 0)
         coalesced = min(rmw_factor * repeated * t["rmw"], t["D"])
-        gmem = t["gp"] * t["pixels"] * 11 // 10 + t["D"] - coalesced
+        gmem = t["gp"] * t["pixels"] * num // den + t["D"] - coalesced
     if replay_k and t["tiles"] > 1:
         gmem += (t["tiles"] - 1) * t["draws"] * replay_k
     return ("SYSMEM" if sysmem <= gmem else "GMEM"), sysmem, gmem
@@ -239,6 +253,17 @@ def main():
     filt = None
     if "--cells" in sys.argv:
         filt = sys.argv[sys.argv.index("--cells") + 1]
+    # --markup N/M re-scores every model with a different per-pixel penalty on the tiled
+    # path, which is the one constant here that upstream picked by hand and nothing since
+    # has re-priced.  The default is upstream's 11/10, so a run without the option scores
+    # exactly the models as they ship.
+    models = MODELS
+    markup = (11, 10)
+    if "--markup" in sys.argv:
+        num, den = sys.argv[sys.argv.index("--markup") + 1].split("/")
+        markup = (int(num), int(den))
+        models = [(name, dict(kw, markup=markup)) for name, kw in MODELS]
+    print("per-pixel markup on the tiled path: %d/%d" % markup)
     cells = collect()
     rows = [c for c in cells if not c["skip"]]
     if filt:
@@ -258,14 +283,14 @@ def main():
     print("sign is left unmarked and out of the totals.\n")
     print("%-22s %5s %7s %6s %2s %2s %9s %9s %5s %5s %7s %4s %-6s | %s" % (
         "cell", "tiles", "samp/px", "B/samp", "sp", "gp", "sysmem", "gmem", "d%",
-        "cost", "spread", "clk", "meas", " ".join("%-8s" % name for name, _ in MODELS)))
-    totals = {name: [0, 0, 0, 0] for name, _ in MODELS}   # wrong, regret ns, base ns, n
+        "cost", "spread", "clk", "meas", " ".join("%-8s" % name for name, _ in models)))
+    totals = {name: [0, 0, 0, 0] for name, _ in models}   # wrong, regret ns, base ns, n
     for c in sorted(rows, key=lambda c: (c["terms"]["shape"], c["cell"])):
         t = c["terms"]
         faster = min(c["measured"]["SYSMEM"], c["measured"]["GMEM"])
         slower = max(c["measured"]["SYSMEM"], c["measured"]["GMEM"])
         marks = []
-        for name, kw in MODELS:
+        for name, kw in models:
             pick, _s, _g = choose(t, **kw)
             reg = abs(c["measured"][pick] - faster)
             if c["measured"]["verdict"] == "tie":
@@ -290,7 +315,7 @@ def main():
         print("Scoring the %d decidable cells of this subset." % len(subset))
         print("%-16s %6s %10s %10s   %s" % ("model", "wrong", "regret", "of base",
                                             "cells where it is wrong"))
-        for name, _kw in MODELS:
+        for name, _kw in models:
             wrong = reg = base = n = 0
             where = []
             for c in sorted(subset, key=lambda c: (c["terms"]["shape"], c["cell"])):
@@ -314,13 +339,15 @@ def main():
     summarize(clean, "%d cells whose runs held the top clock" % len(clean))
 
     # How much room the tile-replay charge has under each draw-term rule: the largest k
-    # that keeps every scored cell on the measured side.
+    # that keeps every scored cell on the measured side.  It is reported at the markup this
+    # run scored, because the two constants trade against each other: a bigger per-pixel
+    # penalty on the tiled path leaves less room for the per-tile charge.
     print()
     for label, factor in (("shipped /10", None), ("rmw1", 1), ("rmw2", 2)):
         best = None
         step = 1 << 17
         for k in range(0, 8 * (1 << 20), step):
-            ok = all(choose(c["terms"], rmw_factor=factor, replay_k=k)[0]
+            ok = all(choose(c["terms"], rmw_factor=factor, replay_k=k, markup=markup)[0]
                      == c["measured"]["verdict"] for c in scored)
             if ok:
                 best = k

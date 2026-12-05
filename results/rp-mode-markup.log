@@ -1,0 +1,124 @@
+Is the estimator's 11/10 per-pixel markup on the tiled path load-bearing? (2026-12-05, offline)
+
+Question.
+
+The shipped render-mode estimator (src/freedreno/vulkan/tu_autotune.cc,
+bandwidth_algo::get_optimal_mode) charges the tiled path's attachment traffic with a fixed
+10% penalty:
+
+    sysmem = sysmem_pp * pixels + D
+    gmem   = gmem_pp * pixels * 11/10 + D - coalesced  (+ tile-replay charge)
+    D      = mean_samples * drawcall_bandwidth_per_sample_sum / drawcall_count
+
+The penalty is upstream's.  It entered with 5c17a042826 (Chia-I Wu, 2022-05-26, "turnip:
+consider render pass costs in autotune") and its own comment still says "The magic numbers
+of 11 and 10 are randomly chosen."  0057 replaced the *discount of the draw traffic* - the
+form was (gmem_pp*pixels*11 + D)/10, so D reached GMEM at one tenth - with the coalesced
+credit, and left the penalty on the attachment term in place; results/rp-mode-rmw-rule.log
+sec. "No constant in it is tuned" records exactly that.
+
+Because D is added to both sides it cancels out of the comparison, which is worth writing
+down explicitly:
+
+    choose SYSMEM  iff  sysmem_pp*px  <=  markup * gmem_pp*px - coalesced + tile_charge
+
+so mean_samples enters the decision only through `coalesced`, and only ever pushes it toward
+GMEM.  That gives a bound no measurement of the counter can change: a pass with
+
+    sysmem_pp*px  >  markup * gmem_pp*px + tile_charge
+
+answers GMEM for every value of mean_samples, so the pair of CP_EVENT_WRITE7 that exists to
+measure mean_samples cannot change that pass's decision.  The markup is the only arbitrary
+number in that bound, so whether it is still load-bearing decides how wide the bound is.
+
+Method.
+
+  scripts/rp-mode-rmw-rule.py --markup N/M re-scores the same six models with a different
+  per-pixel penalty.  Nothing was run on the GPU for this: the cells are the crossover map
+  (results/rp-mode-map.log) and the feature matrix (results/rp-mode-feature.log), each
+  graded by its own measured sign, and a cell whose |sysmem - gmem| sits inside its own
+  same-arm run-to-run spread is left out of the totals.  57 decidable cells, 43 of them
+  measured while holding the top clock.
+
+Reproduce:
+  python3 scripts/rp-mode-rmw-rule.py                    # markup 11/10, the shipped state
+  python3 scripts/rp-mode-rmw-rule.py --markup 1/1       # penalty removed
+
+Run 1 - markup 11/10, the state that ships.  It reproduces section 1 of
+results/rp-mode-rmw-rule.log line for line, including the tile-replay headroom, which is what
+says the --markup parameter is inert at its default value.
+
+per-pixel markup on the tiled path: 11/10
+Scoring the 57 decidable cells of this subset.
+model             wrong     regret    of base   cells where it is wrong
+shipped           31/57    1748441 ns      7.34%   p0-1280x720-d8(50%), p0-640x512-d8(65%), p1-1280x720-d8(17%), p1-640x512-d8(7%), p2-1280x720-d8(19%), p2-640x512-d8(65%), p3-1280x720-d8(3%), p5-1280x720-d8(19%), p5-1920x1080-d8(21%), p5-640x512-d8(11%), s2-1280x720-d16(42%), s2-1280x720-d32(31%), s2-1280x720-d4-ts(56%), s2-1280x720-d8(51%), s2-1600x900-d16(45%), s2-1600x900-d32(55%), s2-1600x900-d4-ts(47%), s2-1920x1080-d16(30%), s2-1920x1080-d32(23%), s2-1920x1080-d8(36%), s2-2560x1440-d16(16%), s2-2560x1440-d4-ts(31%), s2-2560x1440-d8(25%), s2-320x256-d16(51%), s2-320x256-d32(44%), s2-320x256-d8(33%), s2-640x512-d16(93%), s2-640x512-d32(116%), s2-640x512-d4-ts(39%), s2-640x512-d8(64%), s3-1920x1080-d2-ts(14%)
+shipped+replay    15/57     554429 ns      2.33%   p0-640x512-d8(65%), p1-640x512-d8(7%), p2-640x512-d8(65%), p3-1280x720-d8(3%), p5-1280x720-d8(19%), p5-1920x1080-d8(21%), p5-640x512-d8(11%), s2-320x256-d16(51%), s2-320x256-d32(44%), s2-320x256-d8(33%), s2-640x512-d16(93%), s2-640x512-d32(116%), s2-640x512-d4-ts(39%), s2-640x512-d8(64%), s3-1920x1080-d2-ts(14%)
+rmw1               0/57          0 ns      0.00%   
+rmw1+replay        6/57     781461 ns      3.28%   p4-1280x720-d8(33%), p4-1920x1080-d8(38%), s3-1600x900-d4-ts(26%), s3-1920x1080-d4-ts(6%), s3-2560x1440-d4-ts(12%), s3-2560x1440-d8(26%)
+rmw2               0/57          0 ns      0.00%   
+rmw2+replay        0/57          0 ns      0.00%   
+Scoring the 43 decidable cells of this subset.
+model             wrong     regret    of base   cells where it is wrong
+shipped           24/43    1586303 ns      6.98%   p0-1280x720-d8(50%), p0-640x512-d8(65%), p1-1280x720-d8(17%), p1-640x512-d8(7%), p2-1280x720-d8(19%), p2-640x512-d8(65%), p3-1280x720-d8(3%), p5-1280x720-d8(19%), p5-1920x1080-d8(21%), p5-640x512-d8(11%), s2-1280x720-d16(42%), s2-1280x720-d32(31%), s2-1280x720-d4-ts(56%), s2-1280x720-d8(51%), s2-1600x900-d16(45%), s2-1600x900-d32(55%), s2-1600x900-d4-ts(47%), s2-1920x1080-d16(30%), s2-1920x1080-d32(23%), s2-1920x1080-d8(36%), s2-2560x1440-d16(16%), s2-2560x1440-d4-ts(31%), s2-2560x1440-d8(25%), s3-1920x1080-d2-ts(14%)
+shipped+replay     8/43     392291 ns      1.73%   p0-640x512-d8(65%), p1-640x512-d8(7%), p2-640x512-d8(65%), p3-1280x720-d8(3%), p5-1280x720-d8(19%), p5-1920x1080-d8(21%), p5-640x512-d8(11%), s3-1920x1080-d2-ts(14%)
+rmw1               0/43          0 ns      0.00%   
+rmw1+replay        6/43     781461 ns      3.44%   p4-1280x720-d8(33%), p4-1920x1080-d8(38%), s3-1600x900-d4-ts(26%), s3-1920x1080-d4-ts(6%), s3-2560x1440-d4-ts(12%), s3-2560x1440-d8(26%)
+rmw2               0/43          0 ns      0.00%   
+rmw2+replay        0/43          0 ns      0.00%   
+largest tile-replay charge that keeps every cell right, shipped /10: 0.00 MiB
+largest tile-replay charge that keeps every cell right, rmw1: 0.50 MiB
+largest tile-replay charge that keeps every cell right, rmw2: 2.62 MiB
+
+Run 2 - markup 1/1, the penalty removed from every model.
+
+per-pixel markup on the tiled path: 1/1
+Scoring the 57 decidable cells of this subset.
+model             wrong     regret    of base   cells where it is wrong
+shipped           24/57    5739327 ns     24.11%   p4-1280x720-d8(33%), p4-1920x1080-d8(38%), p4-640x512-d8(30%), s3-1280x720-d16(45%), s3-1280x720-d32(47%), s3-1280x720-d8(42%), s3-1600x900-d32(40%), s3-1600x900-d4-ts(26%), s3-1600x900-d8(35%), s3-1920x1080-d16(31%), s3-1920x1080-d32(34%), s3-1920x1080-d4-ts(6%), s3-1920x1080-d8(25%), s3-2560x1440-d16(28%), s3-2560x1440-d32(34%), s3-2560x1440-d4-ts(12%), s3-2560x1440-d8(26%), s3-320x256-d16(37%), s3-320x256-d32(55%), s3-320x256-d8(31%), s3-640x512-d16(48%), s3-640x512-d32(53%), s3-640x512-d4-ts(23%), s3-640x512-d8(39%)
+shipped+replay    24/57    5739327 ns     24.11%   p4-1280x720-d8(33%), p4-1920x1080-d8(38%), p4-640x512-d8(30%), s3-1280x720-d16(45%), s3-1280x720-d32(47%), s3-1280x720-d8(42%), s3-1600x900-d32(40%), s3-1600x900-d4-ts(26%), s3-1600x900-d8(35%), s3-1920x1080-d16(31%), s3-1920x1080-d32(34%), s3-1920x1080-d4-ts(6%), s3-1920x1080-d8(25%), s3-2560x1440-d16(28%), s3-2560x1440-d32(34%), s3-2560x1440-d4-ts(12%), s3-2560x1440-d8(26%), s3-320x256-d16(37%), s3-320x256-d32(55%), s3-320x256-d8(31%), s3-640x512-d16(48%), s3-640x512-d32(53%), s3-640x512-d4-ts(23%), s3-640x512-d8(39%)
+rmw1               0/57          0 ns      0.00%   
+rmw1+replay        6/57     781461 ns      3.28%   p4-1280x720-d8(33%), p4-1920x1080-d8(38%), s3-1600x900-d4-ts(26%), s3-1920x1080-d4-ts(6%), s3-2560x1440-d4-ts(12%), s3-2560x1440-d8(26%)
+rmw2               0/57          0 ns      0.00%   
+rmw2+replay        0/57          0 ns      0.00%   
+Scoring the 43 decidable cells of this subset.
+model             wrong     regret    of base   cells where it is wrong
+shipped           17/43    5331880 ns     23.47%   p4-1280x720-d8(33%), p4-1920x1080-d8(38%), p4-640x512-d8(30%), s3-1280x720-d16(45%), s3-1280x720-d32(47%), s3-1280x720-d8(42%), s3-1600x900-d32(40%), s3-1600x900-d4-ts(26%), s3-1600x900-d8(35%), s3-1920x1080-d16(31%), s3-1920x1080-d32(34%), s3-1920x1080-d4-ts(6%), s3-1920x1080-d8(25%), s3-2560x1440-d16(28%), s3-2560x1440-d32(34%), s3-2560x1440-d4-ts(12%), s3-2560x1440-d8(26%)
+shipped+replay    17/43    5331880 ns     23.47%   p4-1280x720-d8(33%), p4-1920x1080-d8(38%), p4-640x512-d8(30%), s3-1280x720-d16(45%), s3-1280x720-d32(47%), s3-1280x720-d8(42%), s3-1600x900-d32(40%), s3-1600x900-d4-ts(26%), s3-1600x900-d8(35%), s3-1920x1080-d16(31%), s3-1920x1080-d32(34%), s3-1920x1080-d4-ts(6%), s3-1920x1080-d8(25%), s3-2560x1440-d16(28%), s3-2560x1440-d32(34%), s3-2560x1440-d4-ts(12%), s3-2560x1440-d8(26%)
+rmw1               0/43          0 ns      0.00%   
+rmw1+replay        6/43     781461 ns      3.44%   p4-1280x720-d8(33%), p4-1920x1080-d8(38%), s3-1600x900-d4-ts(26%), s3-1920x1080-d4-ts(6%), s3-2560x1440-d4-ts(12%), s3-2560x1440-d8(26%)
+rmw2               0/43          0 ns      0.00%   
+rmw2+replay        0/43          0 ns      0.00%   
+largest tile-replay charge that keeps every cell right, shipped /10: 0.00 MiB
+largest tile-replay charge that keeps every cell right, rmw1: 0.62 MiB
+largest tile-replay charge that keeps every cell right, rmw2: 2.75 MiB
+
+Finding.
+
+1. rmw2+replay, which is exactly what ships (0057 + 0058 on top of 0056's tile charge),
+   scores 0/57 wrong and 0 ns regret in both runs.  rmw2 without the tile charge likewise
+   scores 0/57 both times.  The penalty decides none of the 57 decidable cells: every one of
+   them lands on the same mode with 11/10 and with 1.
+2. Removing it degrades nothing measurable and it widens the room the tile-replay charge has
+   (rmw2: 2.62 MiB -> 2.75 MiB, rmw1: 0.50 MiB -> 0.62 MiB), i.e. the two constants trade
+   against each other as the algebra above says they must - the penalty is 10% of the
+   attachment term, the charge is 2 MiB per draw per extra tile, and on these cells either of
+   them can absorb the other.
+3. So the markup is not a performance candidate.  By the rule this repository measures by, a
+   change has to be priced, and this one has no price in either direction on any measurement
+   that exists.  No patch: the constant stays, because removing it would be an unmeasured
+   change to a decision path, not a saving.
+
+What is still open, and what this run does not say.
+
+- That the penalty decides no cell is a statement about the grid, not about the constant.  A
+  cell that could decide it is one where the attachment term dominates, the tile charge is
+  zero or small (single-tile or few draws), and the measured sign sits within 10% of the
+  crossover.  Neither the map's grid nor the feature matrix contains one.
+- The bound above is what the constant is worth here: with the markup the counter-independent
+  GMEM answer needs sysmem_pp*px > 1.1 * gmem_pp*px + tile_charge, without it only
+  > gmem_pp*px + tile_charge.  How much of a real frame's pass stream that difference covers,
+  and what dropping the counter pair for those passes is worth, is a separate offline count
+  over per-pass decision streams; it is not answered by the tables above.
+- This says nothing about a *different* penalty value: 21/20 or 12/10 were not scored, and the
+  direction this run can support is only "smaller is not worse on these cells", which is
+  weaker than "1 is right".

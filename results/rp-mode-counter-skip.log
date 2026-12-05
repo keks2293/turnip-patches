@@ -1,0 +1,83 @@
+Can the samples counter be skipped statically in either direction? No, and the gap is one cache line (2026-12-05, offline)
+
+Question.
+
+results/rp-mode-feature.log closed the idea of a static pre-test towards SYSMEM: the shared
+draw term D sits on both sides of the comparison and coalesced <= D grows with the same
+counter the test would skip, so no class of passes provably answers SYSMEM without measuring.
+The other direction was never examined, and it is the sound-looking one.  With 0056's tile
+charge and 0057/0058's credit shipped, the estimator's comparison is
+
+    sysmem = sp*px + D
+    gmem   = markup * gp*px + D - coalesced + R
+    R      = (tiles - 1) * draws * 2 MiB
+    choose SYSMEM iff  sp*px  <=  markup * gp*px - coalesced + R
+
+D cancels and coalesced is non-negative, so a pass with
+
+    sp*px  >  markup * gp*px + R
+
+answers GMEM for every value mean_samples can take, and the pair of CP_EVENT_WRITE7 that
+measures mean_samples cannot change that decision.  If that class is large, skipping the pair
+for it is a saving of ~170 ns per decided pass (results/rp-mode-small-rp.log sec. 6) with no
+behaviour change at all.
+
+Method.
+
+  scripts/rp-mode-counter-skip.py  walks every diagnostic decision stream under
+  results/raw/rp-bench that carries vsc_tile_count, keeps the steady-state decisions
+  (mean_samples > 0), and classifies each against the bound at markup 11/10 and at 1/1.  No
+  GPU run: the streams are the crossover map, the tile-count runs and the feature matrix, all
+  taken with the bandwidth diagnostic compiled in.
+
+Result - 712 steady-state decisions.
+
+  mode       tiles>1   tiles==1
+  GMEM          266        216
+  SYSMEM        230          0
+
+  markup   class        passes         mean S         mean R
+  11/10    needs      712/712         6 261 242      64 010 263
+  1/1      needs      712/712         6 261 242      64 010 263
+
+  Class "needs" means the counter can change that pass's answer.  The provable class is empty:
+  not one of 712 decisions, at either markup.  The whole skippable saving is therefore 0 ns,
+  against the 121 us the 712 pairs would cost if every one of them could be dropped.
+
+Why it is empty, and it is not an accident of these cells.
+
+1. For a multi-tile pass the tile charge alone outweighs the entire attachment term.  Mean R
+   over the run is 64 M against a mean S of 6.3 M, a factor of ten, because R is charged per
+   draw per extra tile (2 MiB) while S is charged per pixel.  A 2560x1440 colour+depth pass
+   has S ~ 59 M and, at 39 tiles and 4 draws, R = 304 M.  So long as 0056's charge is in the
+   model, the bound cannot be met by any pass that renders in more than one tile, and 482 of
+   the 712 decisions here are GMEM ones that carry the charge.
+2. For a single-tile pass R is zero by definition, so the bound is sp > markup * gp, and the
+   closest any recorded pass comes to it is
+
+       s2-320x256-d8   tiles=1  draws=8   S=655 360  R=0   S - (11/10 * G) = -65 536
+
+   - short by 65 536 bytes, which is 10% of G, which is exactly the markup of
+   results/rp-mode-markup.log.  At markup 1/1 that pass sits on the boundary itself
+   (S == G), and the estimator's tie goes to SYSMEM, so it is still "needs".  The arbitrary
+   10% penalty is the only thing separating the best case here from a sound static answer,
+   and even removing it buys a single cell that then ties.
+
+Conclusion.
+
+- No patch.  The counter pair cannot be skipped statically in either direction: SYSMEM was
+  closed by results/rp-mode-feature.log, and the GMEM side is closed by the arithmetic of the
+  model this repository itself shipped in 0056 - the tile charge that made the decisions right
+  is what makes the static proof impossible.
+- The residual cost of deciding stays as 12.28 priced it, ~170 ns per decided pass and +0.8%
+  on a command buffer of 32 tiny passes.
+- What is left is the only thing this result does not rule out: make the pair itself cheaper
+  rather than decide not to emit it.  A single event per command buffer instead of one per
+  render pass, or a counter shared by the passes of a command buffer rather than one pair per
+  identity, are mechanisms the closure of 12.28 was not talking about, because they change
+  what is measured, not whether it is measured.  Neither is priced, and both cost the estimator
+  per-pass resolution, which is the thing 0057's credit reads.
+
+Reproduce:
+  scripts/rp-mode-counter-skip.py --quiet      # totals and the classification table
+  scripts/rp-mode-counter-skip.py              # one line per decision, both markups

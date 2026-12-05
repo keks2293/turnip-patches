@@ -992,6 +992,22 @@ buffer of 32 tiny clear passes that answer SYSMEM either way, -0.5% recovered by
 `no_small_rp_decide` - and only a new mechanism (a counter pair cheaper than the draw traffic it
 prices, or a decision cached across command buffers) changes it, not a static pre-test.
 
+**The other direction is closed too, by 0056 - 2026-12-05, `results/rp-mode-counter-skip.log`.**
+Because `T` cancels and `coalesced >= 0`, a pass with `sp*px > 11/10 * gp*px + tile_charge`
+answers GMEM whatever the counter says, so that half looked skippable.  It is not: over all 712
+steady-state decisions recorded under `results/raw/rp-bench` the class is **empty at both
+markups**, because the tile charge is per draw per extra tile (2 MiB) while `sp*px` is per pixel
+- mean R 64 M against mean S 6.3 M, a factor of ten, so no multi-tile pass can meet the bound
+while 0056 is in the model, and 482 of the 712 decisions are charged GMEM ones.  For the 216
+single-tile decisions the closest any pass comes is one cache line short
+(`s2-320x256-d8`: S = 655 360, `S - 11/10*G = -65 536`), and that shortfall is exactly the
+arbitrary 10% penalty; at markup 1/1 the same pass lands on `S == G`, where the estimator's tie
+still goes to SYSMEM.  So the pair cannot be skipped statically in either direction, the tile
+charge that made the decisions right is what makes the static proof impossible, and the only
+live route is the one 12.28 could not exclude: emit a cheaper measurement (one event per command
+buffer instead of one pair per render pass) rather than decide not to emit it - which costs the
+per-pass resolution 0057's credit reads, and is unpriced.
+
 What is still open, in the order the evidence ranks it:
 
 1. **Per-draw state traffic.**  The tiled frame re-binds `CP_SET_DRAW_STATE` **157 times** (120
@@ -1035,7 +1051,11 @@ What is still open, in the order the evidence ranks it:
    trace (`FD_DBG_SUBMIT=1 TU_DEBUG=submit`), which is still blocked.
 3. **The two-frame-late samples counter** (open section above): every pass is decided as if draws
    were free until the counter arrives; the fix direction is a bound on the draw term, not a
-   longer history.
+   longer history.  **Closed 2026-12-05 in both directions** (`results/rp-mode-counter-skip.log`,
+   with the markup scoring in `results/rp-mode-markup.log`): no static bound exists towards SYSMEM,
+   and the one towards GMEM (`sp*px > 11/10*gp*px + tile_charge`) is met by 0 of 712 recorded
+   decisions, because the per-tile charge outweighs the per-pixel attachment term by a factor of
+   ten.  The blind frames cost what 12.28 measured and nothing more.
 4. **Broken gates before new candidates**: 0052's functional gate (`a740-lrz-tile-probe` fails on
    the unpatched baseline, so it validates nothing - the probe that stranded 0052, now replaceable
    by `scripts/tile-resolve-gate.sh`, which passes baseline first); the 0044 probe baseline
