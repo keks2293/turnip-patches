@@ -136,6 +136,55 @@ nm -D --undefined-only /tmp/opencode/mesa27-build/src/freedreno/vulkan/libvulkan
   | grep -q drmGetVersion && echo "KMD=msm, ok"
 ```
 
+## Android build (a different artefact class)
+
+`scripts/build-turnip-android.sh` produces the library that an Android Vulkan loader opens.
+It is not a variant of the Linux build: the C library is Bionic, the kernel driver is KGSL
+(`-Dfreedreno-kmds=kgsl`, MSM is the Linux side, chosen at compile time), and
+`-Dplatforms=android -Dandroid-stub=true` is what pulls in the AHB/gralloc WSI. That last
+point is why `patches/android/*` cannot be tested by adding them to a Linux build: without
+those options the gralloc and AHB-usage hunks are not compiled at all.
+
+Toolchain, and the reason the compiler is not the NDK's: the host is aarch64 and the NDK
+ships its clang only as linux-x86_64 (`toolchains/llvm/prebuilt/linux-x86_64/bin/clang` is an
+x86-64 ELF). FEX is registered on the host, so the NDK clang runs there, but not inside a
+podman container: binfmt needs FEXServer plus its squashFS rootfs and fails with
+`Couldn't execute: FEXServer`. So the image `localhost/mesa-build-fedora44-android-cross`
+(`image-build/Containerfile.android-cross`) installs the distro aarch64 clang and points
+`--sysroot` at the NDK, which supplies the Bionic headers, libc++ and the android
+`libclang_rt.builtins` - that last one only by symlink into a copy of clang's resource
+directory, because clang has no option to add a search path for it. clang 22 against libc++
+headers from clang 21 works; the script proves the pair compiles and links a shared object
+before meson runs.
+
+```sh
+scripts/build-turnip-android.sh patches/stacks/android-both.txt both
+# tree android-both at <sha>, android api 35, ~8 min cold at -j2, out/android-both/
+```
+
+The API level is the highest one the NDK has a clang wrapper for (r29: 35 for aarch64) and is
+also `-Dplatform-sdk-version`. Flags otherwise match upstream's recipe (`-Degl=disabled`,
+`-Dandroid-libbacktrace=disabled`, `-Dvideo-codecs=`, `-Dvulkan-beta=true`), with one
+deliberate difference: `-Dstrip=false`, because docs/release.md keeps symbols so a crash
+report can become a stack trace.
+
+Three checks in `scripts/build-turnip-android-container.sh` decide whether the result is an
+Android driver rather than a `.so` with a plausible name, and each one encodes a fact:
+
+| check | fact |
+|---|---|
+| `readelf -h` says AArch64, `readelf --dyn-syms` has no `GLIBC_` | the cross file was honoured, not the container gcc |
+| `nm -D --undefined-only` has no `drmGetVersion` | KGSL, not MSM |
+| `strings` contains `kgsl-3d0` and `git-<sha10>` | the device node is the KGSL one, and the identity of the tree is baked in |
+| `nm -D --defined-only` has `HMI` | Mesa links an Android build with `src/vulkan/vulkan-android.sym`, which exports only `HMI` (a `struct hwvulkan_module_t`, `HAL_MODULE_INFO_SYM`). The three desktop ICD entry points (`vk_icdGetInstanceProcAddr` and friends, from `vulkan.sym`) are deliberately absent, so an Android driver must be opened as a hardware module; if this is missing no loader can open it |
+
+Every check reads a file rather than piping into `grep -q`: `grep -q` exits at the first
+match, `strings` then dies of SIGPIPE, and under `set -o pipefail` that 141 is reported as a
+failed test - it killed a round after a clean 691/691 link.
+
+The identity header rule of the next section applies here too, and the script deletes
+`<builddir>/build/src/git_sha1.h` before ninja for that reason.
+
 ## A build that did not happen (meson PHONY)
 
 `RC=0` and ninja's output are not proof of a build. On a clean tree ninja reports a 7-edge

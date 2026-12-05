@@ -1,0 +1,86 @@
+android: build fixes for the NDK r29 cross build
+
+Four edits the Bionic cross build needs, none of them driver behaviour. Taken from
+apply_android_ndk_fixes() of the same upstream recipe (tag v40) and kept as a diff rather than
+as a sed script, so the tree the shipped library came from is a tree this repository
+reproduces.
+
+  include/android_stub/cutils/native_handle.h  buffer_handle_t as void*: the stub header
+      and the NDK's own handle type disagree, and Mesa builds against both.
+  src/util/u_gralloc/u_gralloc_fallback.c  pass the handle where a void* is expected.
+  src/vulkan/runtime/vk_android.c  cast to const native_handle_t* at the ->handle-> uses.
+  meson.build  drop -Werror=gnu-empty-initializer: NDK clang r29 diagnoses it in Mesa
+      sources the glibc build does not compile.
+
+Each of the four is claimed for the NDK's clang 21, and this repository builds with the
+distro's clang (image-build/Containerfile.android-cross says why), so the set is what was
+tested: no round has been built with one of the four removed. Both 0901 and this file apply
+onto the base on their own - `scripts/patch-index.py` computes that - and
+patches/stacks/android-both.txt keeps 0901 first because that is the order upstream derives
+them in. They are useful together: without this file the cross build does not compile,
+without 0901 the imported Android work is not in the driver.
+
+
+diff --git a/include/android_stub/cutils/native_handle.h b/include/android_stub/cutils/native_handle.h
+index e46e7cdb54e..ef5d472f845 100644
+--- a/include/android_stub/cutils/native_handle.h
++++ b/include/android_stub/cutils/native_handle.h
+@@ -46,7 +46,7 @@ typedef struct native_handle
+ #endif
+ } native_handle_t;
+ 
+-typedef const native_handle_t* buffer_handle_t;
++typedef void* buffer_handle_t;
+ 
+ /*
+  * Closes the file descriptors contained in this native_handle_t, which may
+diff --git a/meson.build b/meson.build
+index a937c552454..684b131dc67 100644
+--- a/meson.build
++++ b/meson.build
+@@ -1511,7 +1511,6 @@ else
+   _trial_msvc = [
+     '-Werror=pointer-arith',
+     '-Werror=vla',
+-    '-Werror=gnu-empty-initializer',
+     '-Wgnu-pointer-arith',
+   ]
+   c_msvc_compat_args += cc.get_supported_arguments(_trial_msvc)
+diff --git a/src/util/u_gralloc/u_gralloc_fallback.c b/src/util/u_gralloc/u_gralloc_fallback.c
+index 943915e4957..5c3575b836f 100644
+--- a/src/util/u_gralloc/u_gralloc_fallback.c
++++ b/src/util/u_gralloc/u_gralloc_fallback.c
+@@ -62,7 +62,7 @@ fallback_gralloc_get_yuv_info(struct u_gralloc *gralloc,
+    }
+ 
+    memset(&ycbcr, 0, sizeof(ycbcr));
+-   ret = gr_mod->lock_ycbcr(gr_mod, hnd->handle, 0, 0, 0, 0, 0, &ycbcr);
++   ret = gr_mod->lock_ycbcr(gr_mod, (void *)hnd->handle, 0, 0, 0, 0, 0, &ycbcr);
+    if (ret) {
+       /* HACK: See native_window_buffer_get_buffer_info() and
+        * https://issuetracker.google.com/32077885.*/
+@@ -72,7 +72,7 @@ fallback_gralloc_get_yuv_info(struct u_gralloc *gralloc,
+       mesa_logw("gralloc->lock_ycbcr failed: %d", ret);
+       return -EINVAL;
+    }
+-   gr_mod->unlock(gr_mod, hnd->handle);
++   gr_mod->unlock(gr_mod, (void *)hnd->handle);
+ 
+    ret = bufferinfo_from_ycbcr(&ycbcr, hnd, out);
+    if (ret)
+diff --git a/src/vulkan/runtime/vk_android.c b/src/vulkan/runtime/vk_android.c
+index 4f1e0994cd6..14ea76227d2 100644
+--- a/src/vulkan/runtime/vk_android.c
++++ b/src/vulkan/runtime/vk_android.c
+@@ -214,9 +214,9 @@ vk_android_import_anb_memory(struct vk_device *device,
+                              const VkNativeBufferANDROID *anb,
+                              const VkAllocationCallbacks *alloc)
+ {
+-   assert(anb && anb->handle && anb->handle->numFds > 0);
++   assert(anb && anb->handle && ((const native_handle_t *)anb->handle)->numFds > 0);
+ 
+-   int dma_buf_fd = anb->handle->data[0];
++   int dma_buf_fd = ((const native_handle_t *)anb->handle)->data[0];
+ 
+    /* Query image memory requirements for size and supported memory types */
+    VkMemoryRequirements mem_reqs;

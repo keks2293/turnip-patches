@@ -1,0 +1,45 @@
+# Cross toolchain for the Android turnip build (scripts/build-turnip-android.sh).
+#
+# Why an image instead of the NDK's own clang: the host is aarch64 and the NDK ships its
+# compiler only as linux-x86_64 (toolchains/llvm/prebuilt/linux-x86_64/bin/clang is an x86-64
+# ELF). FEX is registered on the host, so the NDK clang runs there, but it does not run inside
+# a podman container (binfmt needs FEXServer and the squashFS rootfs, which fail without the
+# host's setup). So the compiler is this image's own aarch64 clang and the NDK contributes
+# exactly two things at build time: the Bionic sysroot and the target runtime libraries.
+#
+# That split is visible in the result: the library is checked for AArch64 machine type, for the
+# absence of GLIBC_* versioned symbols, and for the KGSL device path, in the build script.
+#
+# Build (needs network for dnf):
+#   podman build -t localhost/mesa-build-fedora44-android-cross \
+#       -f image-build/Containerfile.android-cross image-build/
+FROM localhost/mesa-build-fedora44-wsi-glslang-vulkan
+
+RUN dnf -y install clang lld && dnf clean all && rm -rf /var/cache/dnf
+
+# clang links libclang_rt.builtins from a path inside its own resource directory
+# (<resource-dir>/lib/<target-os>/libclang_rt.builtins.a) and has no option to add a search
+# path for it. The NDK's copy of that archive, built by its clang 21 for the android target,
+# is therefore linked into a copy of the resource dir, which is selected with -resource-dir.
+# The target-os directory name is what clang derives from --target=aarch64-linux-android<api>:
+# the vendor becomes "unknown". Mount the NDK at /ndk.
+RUN RT=/opt/rt-android && rm -rf $RT && cp -a "$(clang -print-resource-dir)" $RT \
+    && for api in 28 29 30 31 32 33 34 35 36; do \
+         mkdir -p $RT/lib/aarch64-unknown-linux-android$api; \
+         ln -sf /ndk/lib/clang/21/lib/linux/libclang_rt.builtins-aarch64-android.a \
+                $RT/lib/aarch64-unknown-linux-android$api/libclang_rt.builtins.a; \
+       done
+
+# The two compilers meson is pointed at. The API level comes from the environment so one image
+# covers every level the NDK has a wrapper for, and the sysroot path is the container's mount.
+RUN mkdir -p /opt/android-bin \
+    && printf '#!/bin/bash\nexec clang --target=aarch64-linux-android${ANDROID_API:-35} \\\n  --sysroot=/ndk/sysroot -resource-dir=/opt/rt-android "$@"\n' \
+       > /opt/android-bin/android-clang \
+    && printf '#!/bin/bash\nexec clang++ --target=aarch64-linux-android${ANDROID_API:-35} \\\n  --sysroot=/ndk/sysroot -resource-dir=/opt/rt-android "$@"\n' \
+       > /opt/android-bin/android-clang++ \
+    && chmod +x /opt/android-bin/android-clang /opt/android-bin/android-clang++
+
+# clang 22 against libc++ headers from clang 21: the headers are the NDK's (they come from the
+# sysroot mount), the compiler is newer. That pair is checked by scripts/build-turnip-android.sh
+# before meson runs, not here: the sysroot exists only as a runtime mount, so a probe at image
+# build time cannot find <android/*.h>.

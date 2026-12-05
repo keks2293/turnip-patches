@@ -225,7 +225,10 @@ def write_stacks(directory):
 
 
 def apply_facts(targets, prefixes, mesa, base):
-    """key -> (applies_standalone, how many patches of `prefixes` were needed)."""
+    """key -> (applies_standalone, the last patch of `prefixes_for_key` that was needed).
+
+    The name, not a count: `prefixes_for_key` is per target, because a file of one stack can
+    need a prefix from another (patches/android/0902 needs patches/android/0901)."""
     def git(*args, **kw):
         return subprocess.run(["git", *args], cwd=mesa, capture_output=True, text=True, **kw)
 
@@ -247,7 +250,7 @@ def apply_facts(targets, prefixes, mesa, base):
             if r.returncode != 0:
                 sys.exit(f"prefix broken: {prev} does not apply: {r.stderr[:200]}")
             if git("apply", "--check", patch).returncode == 0:
-                result = (False, j)
+                result = (False, os.path.basename(prev))
                 break
         facts[key] = result
         if result[1] is None:
@@ -361,6 +364,14 @@ def build(facts, lint, tested):
                   if f.endswith(".patch"))
     image = sorted(f for f in os.listdir(os.path.join(REPO, "patches", "armada"))
                    if f.endswith(".patch"))
+    android = sorted(f for f in os.listdir(os.path.join(REPO, "patches", "android"))
+                     if f.endswith(".patch"))
+    # Imports are counted here so that a reader can see the difference between the two kinds of
+    # file name under patches/: ours, and somebody else's kept for re-diffing.
+    external = sorted(os.path.relpath(os.path.join(root, f), os.path.join(REPO, "patches"))
+                      for root, dirs, files in
+                      os.walk(os.path.join(REPO, "patches", "external"))
+                      for f in files if f.endswith(".patch"))
 
     lines = []
     lines.append("# Patch index")
@@ -370,7 +381,7 @@ def build(facts, lint, tested):
                  + (f", base Mesa `{base[:11]}`, apply test run" if tested
                     else ", apply test not run (re-run with --mesa and --base)")
                  + ". Do not edit it by hand. It lists every"
-                 "\n`.patch` file in this repository, which set it belongs to, and what the file"
+                 "\n`.patch` file a recipe here applies, which set it belongs to, and what the file"
                  "\nitself says about its dependencies. The reasoning and the measured numbers are"
                  "\nin each patch header, and the record of a measurement is the log in the last"
                  "\ncolumn: this table is a map, not a summary.")
@@ -382,7 +393,16 @@ def build(facts, lint, tested):
                  "\n  price a mechanism. Index and verdicts: `patches/diag/README.md`."
                  f"\n- `patches/armada/` ({len(image)}) - device-image patches, substituted into the"
                  "\n  mesa spec by `image-build/build.sh`. Not driver work, never in a bundle:"
-                 "\n  `patches/PATCHES.md`.")
+                 "\n  `patches/PATCHES.md`."
+                 f"\n- `patches/android/` ({len(android)}) - the two files the Android artefact needs"
+                 "\n  and a Linux build cannot compile at all: `-Dplatforms=android` is what pulls in"
+                 "\n  the gralloc and AHB code. In `patches/stacks/android-both.txt`, built by"
+                 "\n  `scripts/build-turnip-android.sh`, never in a release: `docs/build.md`.")
+    lines.append(f"- `patches/external/` ({len(external)} `.patch` files, plus the python editors"
+                 "\n  that shipped with them) - verbatim copies of another project's patches, kept so"
+                 "\n  an import can be re-diffed against its source. No recipe here applies them:"
+                 "\n  `patches/external/adreno-tools-v40/FILES-SHA256.txt` is their identity, and what"
+                 "\n  we took from that set is `patches/android/0901`.")
     lines.append("")
     if tested:
         lines.append("`applies onto the base` is computed by `git apply --check` in a clean tree:"
@@ -417,11 +437,11 @@ def build(facts, lint, tested):
             files = files_of(text)
             number = name[:4]
             if facts:
-                standalone, prefix = facts.get(name, (None, None))
+                standalone, prev = facts.get(name, (None, None))
                 if standalone:
                     applies = "yes"
-                elif prefix:
-                    applies = f"after `{prefixes_used[prefix - 1][:4]}`"
+                elif prev:
+                    applies = f"after `{prev[:4]}`"
                 else:
                     applies = "not on this base"
             else:
@@ -439,8 +459,6 @@ def build(facts, lint, tested):
                          fourth(named, written, cell(relations_of(head), 160)),
                          " ".join(f"`{p}`" for p in ev[:4]) or "—"))
         return rows
-
-    prefixes_used = names
 
     by_group = groups_of(names)
     order = GROUP_ORDER + [g for g in by_group if g not in GROUP_ORDER]
@@ -463,6 +481,14 @@ def build(facts, lint, tested):
                  " of them need nothing beyond a prefix of the release set, and the one marked"
                  " `not on this base` needs its hunks redone.")
     lines.append("")
+    lines += table(rows_for(android, "android",
+                            lambda named, written, rel: written + (
+                                f"; {rel}" if rel else "")),
+                   "Android artefact (never in a Linux release)", CANDIDATE_COLS)
+    lines.append("The Android pair is all that artefact class has beyond the release set, so it is"
+                 " tabulated here rather than in a document of its own: the recipe, and the checks"
+                 " that decide whether a library is an Android driver, are in `docs/build.md`.")
+    lines.append("")
     lines.append("Diagnostic and image patches are indexed where they are explained:"
                  " `patches/diag/README.md` (what each probe isolates and what it answered)"
                  " and `patches/PATCHES.md` (where the four image patches come from).")
@@ -483,6 +509,12 @@ def build(facts, lint, tested):
               "`patches/diag/` numbers are a separate series and may repeat a release number -",
               "`0028-`, `0029-` and `0031-` each name two diagnostic files - because nothing orders",
               "them and no release contains them.",
+              "",
+              "`patches/android/` is a third series, numbered `09NN`: it belongs to the Android "
+              "artefact of `scripts/build-turnip-android.sh`, its order comes from "
+              "`patches/stacks/android-both.txt`, and no Linux release or source bundle contains "
+              "it. `0901` is the imported work, `0902` the cross-build fixes that file needs, so "
+              "the two travel together.",
               "",
               "## Applying the set", "",
               "Sorted file name order is the release order, and the release order is what a bundle"
@@ -534,6 +566,16 @@ def main():
                    for i, n in enumerate(names)]
         targets += [(os.path.basename(c), os.path.join(pdir, c),
                      [os.path.join(pdir, p) for p in names]) for c in cand]
+        andr = [os.path.join("android", f) for f in
+                sorted(os.listdir(os.path.join(pdir, "android")))
+                if f.endswith(".patch")]
+        # The android pair is a stack of its own, tested in that order: 0902 goes onto 0901,
+        # and the release set is behind both because patches/stacks/android-both.txt puts it
+        # there. Without these the column would say "not on this base" about files that do.
+        targets += [(os.path.basename(a), os.path.join(pdir, a),
+                     [os.path.join(pdir, b) for b in andr[:i]] +
+                     [os.path.join(pdir, p) for p in names])
+                    for i, a in enumerate(andr)]
         print(f"apply test in {args.mesa} at {args.base} ({len(targets)} patch files)")
         facts = apply_facts(targets, names, args.mesa, args.base)
 

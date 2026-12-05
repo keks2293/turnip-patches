@@ -1,0 +1,71 @@
+# Android artefact: our stack as a Bionic/KGSL library (2026-12-05)
+# Why this exists: patches/android/ is gralloc and AHB-usage code and a glibc build does not
+# compile that path at all (-Dplatforms=android is what pulls it in), so the imported work can
+# only be tested as a second artefact class. Recipe scripts/build-turnip-android.sh, container
+# half scripts/build-turnip-android-container.sh, toolchain
+# image-build/Containerfile.android-cross, background docs/build.md "Android build".
+# No timing in this file: nothing here is measured. It is the vehicle for the frame-skip A/B on
+# the Android side, where the clean Linux build already exonerated the 35 release patches.
+#
+# Stack, both rounds: adb5358d556acb53ac6891675b0dbc65a24d0fb7 +
+# patches/stacks/android-both.txt (35 release patches + android/0901 + android/0902).
+# git checkout -f the base, apply, commit - so the two rounds share one tree object:
+#   tree of both stack commits   785eba3065e6e9e541181b57dc4b9b903038a636
+# The commits differ in metadata only, which is why the baked identity string differs:
+# A second round of the sdk35 stack (same tree, new committer date) produced the
+# byte-identical 57ee21fcb39c, so that arm of the recipe is reproducible; sdk36 has been
+# built once, and its tree object is the same 785eba30 as sdk35's two rounds.
+#
+# round    stack commit         sdk  identity        so size    sha256 of libvulkan_freedreno.so
+# sdk35    4bb0dc0da53f5d9f0f   35   git-4bb0dc0da5   9815040    57ee21fcb39ced6b82ed9852c111b49bcad22f0c43d3af87527e0a246cabfc8f
+# sdk36    2414b1b621d4cf7b93   36   git-2414b1b621   9815040    10c4be473c71541694b904be058498c888614f916afc3755036e3acc742ec357
+#
+# The shipping artefact is sdk36, out/android-both-sdk36/. The compiler target is api 35 in
+# both: NDK r29 has no API 36 (ls of toolchains/llvm/prebuilt/linux-x86_64/bin stops at
+# aarch64-linux-android35-clang and the sysroot platform directories stop at 35), so the NDK
+# cannot target 36 at all. Only Mesa's -Dplatform-sdk-version differs, and 36 is what
+# StevenMXZ/Adreno-Tools-Drivers passes: v39 build_turnip.sh:227 and v40:163 both hardcode
+# -Dplatform-sdk-version=36, and its wrapper selection is "36, else 35, else 34" (v40:99-101,
+# v39:171-173), i.e. also 35 on r29. Matching that flag costs one 8-minute build and removes
+# one variable from a comparison against their published library.
+#
+# Their meta.json declares "minApi": 28 (v40 MIN_API=28 at line 13, v39 literal 28 at line 274)
+# and that is what our meta.json declares too: a field for the loader, not a compile target.
+#
+# Checks on both rounds, from the container script (nm/readelf/strings are in the image, not on
+# this host):
+#   readelf -h            Machine: AArch64
+#   readelf --dyn-syms    no GLIBC_* versioned symbols
+#   nm -D -u              no drmGetVersion, so KGSL rather than MSM
+#   strings               contains kgsl-3d0 and the round's git-<sha10>, so identity is baked
+#   nm -D                 exports HMI and nothing else: Mesa links an Android build with
+#                         src/vulkan/vulkan-android.sym, whose only global is HMI (a
+#                         struct hwvulkan_module_t). The three desktop ICD entry points that
+#                         the Linux libraries of out/bisect-* export (vk_icdGetInstanceProcAddr,
+#                         vk_icdGetPhysicalDeviceProcAddr,
+#                         vk_icdNegotiateLoaderICDInterfaceVersion) are absent by design.
+#   build                 691/691 edges, ~8 min cold at -j2, no ccache: one build of one
+#                         artefact, and a wrapper script in the cache key invites false misses
+#
+# Because the two rounds bake different identity strings they get different pipeline-cache
+# UUIDs, so the first frames after swapping either library warm the cache and are not a
+# measurement (docs/release.md, same note as the bisect libraries).
+#
+# Not claimed, and the reason it cannot be: the library has never been run. There is no Bionic
+# runtime here, so no vulkaninfo, no apiVersion, no frame time. Its controls for the A/B are
+# upstream's published Turnip_v27.0.0-R3.zip of the same tag (which already contains the three
+# imported items, built with the NDK's own clang 21) and the clean bisect library of
+# results/bisect-groups.log, where the reported frame skip is also present.
+#
+# What cost time in this round, so it is not paid again:
+#   the NDK's clang is linux-x86_64 and FEX does not start inside podman ("Couldn't execute:
+#     FEXServer"), hence the distro clang plus the NDK sysroot;
+#   clang finds libclang_rt.builtins only inside its own resource dir, so the NDK's android
+#     builtins are symlinked into a copy of it and selected with -resource-dir;
+#   meson turns c_ld into -fuse-ld=<value>, and clang rejects a bare name in PATH as an invalid
+#     flavor - absolute path of ld.lld only;
+#   an apostrophe in a comment inside podman run ... bash -c '...' truncates the script;
+#   strings "$SO" | grep -q X under set -o pipefail: grep -q exits at the match, strings dies
+#     of SIGPIPE, and 141 reads as a failed check - grep the dumped file instead;
+#   a claimed second round must actually have run: the first draft of this file named an sdk36
+#     sha from a launch that was lost, and the tree hash above is what caught it.
