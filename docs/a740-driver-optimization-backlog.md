@@ -1163,11 +1163,13 @@ What is still open, in the order the evidence ranks it:
    dirtied and the direction is `CUR_DIR_UNSET`, so every tile outside the area
    is untestable, while the direction the pass writes inside the area survives.
    Priced on the many-tile vehicle (1600x900, 8 draws, 24 cycles, ABBA, 680 MHz
-   only): a one-pixel-shorter area costs +40.6% gpu_ns (654 374 -> 920 156),
-   the candidate recovers 26.4% (out/p65 918 385 -> p66 build 676 249), and a
-   full area is inert (-0.2%, spread-limited).  Candidate
+   only): a one-pixel-shorter area costs +40.6% gpu_ns (654 374 -> 918 333),
+   the candidate recovers 29.8% (out/p65 918 333 -> p66 build 644 947), and a
+   full area is inert (-0.2%, spread-limited).  With every fast-clear flag
+   dirty no load reads LRZ memory, so the slow LRZ clear is skipped too
+   (same-build split: -4.7%, 676 145 -> 644 270), which takes the candidate
+   below the full-area arm.  Candidate
    `patches/candidate/0066-turnip-lrz-keep-after-partial-area-clear.patch`;
    `results/rp-lrz-area.log`.  Open next: no client was measured with this
    shape yet (per-view render areas, split-screen, viewport-clipped shared
-   depth), so the release note claims the shape and not a frame average; the
-   remaining +3.3% against the full-area arm is the fast clear the pass gives up.
+   depth), so the release note claims the shape and not a frame average.

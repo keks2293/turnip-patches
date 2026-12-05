@@ -1,6 +1,6 @@
 A depth clear with a render area smaller than the depth image drops LRZ for the
 next renderpass.  That is 40.6% of gpu_ns on the many-tile vehicle, the fix is
-worth 26.4% of it, and the fix is candidate 0066
+worth 29.8% of it, and the fix is candidate 0066
 ================================================================================
 
 2026-12-06.  gen7 (A740), Mesa 27.0.0-devel, base adb5358d556, p65 line
@@ -43,16 +43,25 @@ scripts/run-rp-bench-ab.sh, one library per table, 680 MHz runs only.
   the same A/B inside one build, arm on/off through the environment
                                                       (results/raw/rp-lrz-area/keepAB)
     flag on (today)  680 MHz  n=9   median 920 260 ns  (916 562 .. 922 812)
-    flag off (arm)   680 MHz  n=8   median 676 067 ns  (675 520 .. 678 593)
+    keep LRZ, slow clear still on
+                     680 MHz  n=8   median 676 067 ns  (675 520 .. 678 593)
     the arm recovers -244 193 ns (-26.5%)
     excluded: 1 arm run at 475 MHz (962 708).
 
-  the shipping pair, out/p65 vs the p66 build
-                                                       (results/raw/rp-lrz-area/relAB)
-    out/p65          680 MHz  n=9   median 918 385 ns  (916 510 .. 920 937)
-    out/p66-cand     680 MHz  n=7   median 676 249 ns  (674 947 .. 678 072)
-    -242 136 ns (-26.4%)
-    excluded: 1 candidate at 220 MHz (962 291) and 1 at 475 MHz (958 958).
+  the slow LRZ memory clear is not needed once every flag is dirty
+                                                      (results/raw/rp-lrz-area/noslow)
+    same build, same arm, one environment level apart, ABBA 9 rounds:
+    keep LRZ + slow clear  680 MHz  n=9  median 676 145 ns (674 791 .. 676 666)
+    keep LRZ, skip clear   680 MHz  n=8  median 644 270 ns (642 968 .. 645 208)
+    -31 875 ns (-4.7%)
+    excluded: 1 skip run at 475 MHz (914 062).
+
+  the shipping pair, out/p65 vs the final p66 build
+                                                      (results/raw/rp-lrz-area/relAB2)
+    out/p65          680 MHz  n=8   median 918 333 ns  (915 885 .. 920 781)
+    out/p66-cand     680 MHz  n=9   median 644 947 ns  (643 593 .. 646 302)
+    -273 386 ns (-29.8%)
+    excluded: 1 baseline at 475 MHz (1 276 718).
 
   and the candidate is inert where the bug cannot fire
                                                    (results/raw/rp-lrz-area/relAB-area0)
@@ -60,9 +69,13 @@ scripts/run-rp-bench-ab.sh, one library per table, 680 MHz runs only.
     no split between the arms.  A full render area and a partial one are the
     same code path until the test at :307 says otherwise.
 
-The residual: 676 249 against 654 374 with the area taken off both arms is
-+21 875 ns (+3.3%).  That is the fast clear the pass now forfeits, not a second
-effect of the change - see "Why it is sound" below.
+The first candidate (keep LRZ, still slow-clear LRZ memory) left a residual of
++21 875 ns (+3.3%) against the full-area arm: it gave up the fast clear.  That
+residual is gone, and the final arm is 9 427 ns (1.4%) *below* the full-area
+arm, because the slow clear it no longer needs costs more than the fast clear
+it forfeits.  The two arms differ in render area by one row (0.1% of the
+image), so the sign of that 1.4% is not in doubt.
+
 
 Why the next pass was slow without it
 -------------------------------------
@@ -70,27 +83,30 @@ Not the cross-pass *value* of the grid: the pass itself cleared depth, so the
 values it leaves inside the area are the ones it just wrote.  What the next pass
 loses is LRZ altogether, and with LRZ live its own 8 overlapping draws reject
 each other.  That is the whole table above: the same commands, the same tiles,
-40.6% apart.  It is also why the arm recovers 26.5% rather than 40.6% - the
-recovered part is the next pass's own rejection, and the rest is the fast clear
-this pass gives up.
+40.6% apart.  The first arm recovered 26.5% - the next pass's own rejection -
+and the rest was the fast clear the pass gave up plus the slow LRZ memory clear
+it took instead.  The second arm removes the slow clear, and with it the rest.
 
 Mechanism in the command stream
 -------------------------------
-RD dumps (FD_RD_DUMP=enable), decoded with cffdump, one cycle, RP_AREA=1:
+RD dumps (FD_RD_DUMP=enable), decoded with cffdump, one steady-state submit,
+RP_AREA=1:
 
-  flag on (today)                                   flag off (0066)
-    2x GRAS_LRZ_VIEW_INFO { BASE_LAYER = 2047,       no impossible view info
-      LAYER_COUNT = 2047, BASE_MIP_LEVEL = 15 }
-    4x FD_LRZ_CLEAR                                  2x FD_LRZ_CLEAR
-       (2 pass-start clears + 2 end-of-pass)            (the pass-start clears only)
-    8x CP_BLIT BLIT_OP_SCALE                         8x CP_BLIT BLIT_OP_SCALE
+  p65 (today)                    first arm (slow clear)     0066 final
+    2x impossible view info        no impossible view         no impossible view
+    4x FD_LRZ_CLEAR                2x FD_LRZ_CLEAR            2x FD_LRZ_CLEAR
+    0x CP_BLIT                     8x CP_BLIT                 4x CP_BLIT
+                                    4 of them FMT6_16_UNORM     4x FMT6_32_UINT
+                                    over the two LRZ buffers    (dirty fc1/fc2)
 
-The blits are the clear of the narrower area and are present in both forms, so
-they are not part of the delta; what differs is the impossible view and the two
-extra clears.  The pass-start clear is the one that makes the change sound: it
-sets every tile's direction to CUR_DIR_UNSET and, with fast clear forfeited,
-marks the whole fast-clear buffer dirty (tu6_dirty_lrz_fc writes 0xffffffff over
-fc1 and fc2), so the tiles outside the render area carry "no information, not
+The final arm keeps only the pass-start clears and the four 32-bit blits that
+write 0xffffffff over the two fast-clear words of each depth image.  The four
+16-bit blits the first arm still issued are `tu6_clear_lrz()` writing the clear
+value into the LRZ buffers of the two images; with every fast-clear flag dirty
+no load consults them, so they are gone.  The pass-start clear is the one that
+makes the change sound: it sets every tile's direction to CUR_DIR_UNSET and,
+with fast clear forfeited, the dirty blits make every load come from depth
+memory, so the tiles outside the render area carry "no information, not
 fast-cleared" while the tiles inside carry what the pass wrote.
 
 Why it is sound
@@ -107,6 +123,15 @@ and both are the driver's own:
 The only new thing the change does is stop throwing away the direction the pass
 wrote *inside* the area, which is exactly what a full-area clear already leaves
 for the next pass to reuse.
+
+Skipping the slow LRZ memory clear is the same argument one step further.  That
+clear exists to put the clear value where a tile without a fast-clear flag would
+look for it; here the flag RAM covers the image (`fdl6_lrz_fc_fully_covered`)
+and every flag is dirty, so every load comes from depth memory, where the area
+clear already put the value.  The direction, the only state left, is UNSET
+outside and set by the pass inside.  Both guards are in the code: the skip is
+taken only when the device has direction tracking, the image has a fast-clear
+buffer, and that buffer covers the whole image.
 
 Functional evidence
 -------------------
@@ -153,8 +178,9 @@ Candidate
 ---------
 patches/candidate/0066-turnip-lrz-keep-after-partial-area-clear.patch
   one hunk in tu_lrz_init_state(): fast clear off for the pass instead of
-  lrz_disable_for_next_rp.  Identity: p66 build out/p66-cand,
-  sha256 340a42aa149e, Mesa 27.0.0-devel (git-2020e5843a).
+  lrz_disable_for_next_rp, plus skipping the slow LRZ memory clear when the
+  fast-clear buffer covers the image.  Identity: p66 build out/p66-cand,
+  sha256 22a28c21553d, Mesa 27.0.0-devel (git-3ab0b37347).
 
 Reproduce
 ---------
