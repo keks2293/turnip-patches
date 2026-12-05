@@ -1170,6 +1170,15 @@ What is still open, in the order the evidence ranks it:
    (same-build split: -4.7%, 676 145 -> 644 270), which takes the candidate
    below the full-area arm.  Candidate
    `patches/candidate/0066-turnip-lrz-keep-after-partial-area-clear.patch`;
-   `results/rp-lrz-area.log`.  Open next: no client was measured with this
+   `results/rp-lrz-area.log`.  The price list behind it, measured on the same
+   candidate build (`results/rp-chain-mechanisms.log`): removing LRZ from every
+   pass of the chain costs +91.9% (653 854 -> 1 254 895 ns), the fast clear 2.8%,
+   and the mode decision has no headroom (forced SYSMEM equals the default to
+   0.04%); partial loss +40.6% and total loss +91.9% are the two ends of one
+   multiplier.  The same log re-prices concurrent binning on this build and gets
+   audit 12.31 again (forced-GMEM chain -10.9%, still 1.3% above the SYSMEM the
+   estimator chooses; the knob stays off), and it records why 0066 and CB cannot
+   interact in a shipping build: CB is off, so forfeiting fast clear costs 0066
+   no CB.  Open next: no client was measured with this
    shape yet (per-view render areas, split-screen, viewport-clipped shared
    depth), so the release note claims the shape and not a frame average.

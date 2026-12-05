@@ -1,0 +1,107 @@
+What the shipping build's frame is made of: a mechanism ablation, and 0066's share of it
+=======================================================================================
+
+2026-12-06.  gen7 (A740), Mesa 27.0.0-devel, build out/p66-cand (sha256 22a28c21553d,
+git-3ab0b37347: p65 + candidate 0066).  One GPU workload at a time, every run carries its
+clock state; only 680 MHz runs are compared, and a delta inside the widest same-arm spread
+is not called an effect.
+
+The lever hunt needs a price list: which mechanisms the shipping build actually uses on
+the many-tile / many-renderpass vehicle, so the next target is chosen from what the frame
+spends and not from what the code looks like.  This log is that list, measured on the
+candidate build itself, plus the cross-check it gives on candidate 0066's pricing.
+
+Vehicle.  tests/a740-rp-bench.c rev 5, RP_SHAPE=0 (the five-pass deferred chain),
+1600x900, 8 draws per pass, RP_CYCLES=24, RP_AREA=0 (full render area).  Arms alternate
+round by round inside one build; the probe binary is out/bench/a740-rp-bench, the ICD is
+out/p66-cand/freedreno_icd.hostout.json.  Raw logs: results/raw/rp-chain-mechanisms/
+(gitignored, as everywhere in results/raw/), reproduced by the loop at the end.
+
+The ablation
+------------
+
+  arm (TU_DEBUG)         680 MHz n   median gpu_ns      spread      delta
+  default                        5     653 854 ns       1 771       -
+  nocb                           5     653 958 ns       1 459    +104   (+0.0%)
+  sysmem                         5     653 593 ns       2 656    -261   (-0.0%)
+  nolrzfc                        5     672 291 ns       2 187   +18 437 (+2.8%)
+  gmem                           4     741 536 ns       5 260   +87 682 (+13.4%)
+  nolrz                          5   1 254 895 ns       7 865  +601 041 (+91.9%)
+  excluded: 1 gmem run at 220 MHz (743 697); every other run held the top state.
+
+Reading.  Three statements come out of this table.
+
+  - **LRZ is the frame.**  Switching it off costs +91.9% of gpu_ns; no other mechanism in
+    the driver comes near.  The chain is fragment-bound and LRZ is what keeps the depth
+    tests in the lighting and shadow passes cheap.
+  - **The mode decision has no headroom here.**  Forced SYSMEM is the default to within
+    0.04%, and forced GMEM is 13.4% worse.  `nocb` changes nothing, and that is not a
+    result about concurrent binning: it is the knob being off already (see below).
+  - **The fast-clear path is worth 2.8%** (`nolrzfc`), i.e. the thing 0066 forfeits for a
+    pass that clears a partial area costs less than the slow LRZ clear 0066 stops issuing.
+
+Cross-check on 0066, which is the reason this ablation was worth running.  In
+results/rp-lrz-area.log a render area one pixel short costs +40.6% on the p65 line, because
+that arm drops LRZ for the *next* renderpass only, and 0066 recovers 29.8% of it.  Here,
+removing LRZ from *every* pass costs +91.9%.  Partial loss and total loss are not additive,
+but the ordering is the one the 0066 mechanism predicts: the invalidation is a per-pass
+multiplier on the fragment work, and the two passes the partial-area arm loses are most of
+that multiplier's value while the other three passes still carry it.  Nothing in the table
+contradicts the 0066 record.
+
+Concurrent binning, reproduced on the shipping build (no new claim)
+-------------------------------------------------------------------
+
+`nocb` above is a no-op by construction: `tu_allow_concurrent_binning` is false by default
+(`tu_drirc_gen.py:31`), so the knob had already been priced in audit 12.31
+(`results/rp-concurrent-binning.log`: forced-GMEM chain -8.42%, single GMEM pass +1.30%,
+blended -0.03%, SYSMEM -0.04%, default tuner +0.04%, and the mode decision beats the whole
+prize).  The arm that turns it on is `TU_DEBUG=forcecb` (`tu_device.cc:2109`).  It was run
+again on the p66 build because the build differs from that log's p63 line:
+
+  cell                              without CB            with CB             delta
+  chain, TU_DEBUG=gmem              743 437 (1 823)    662 187 (5 104)    -81 250 (-10.9%)
+  chain, default mode               654 713 (364)      654 348 (8 125)      inside noise
+  shape 1, five passes, static      650 442 (2 344)    650 442 (1 927)       0
+  shape 2, forward pass             158 281 (313)      158 359 (468)        inside noise
+  shape 3, blended                  387 447 (208)      387 473 (209)        inside noise
+  shape 5, sixteen identities     5 593 281 (3 907)  5 554 713 (885)      -38 568 (-0.7%)
+  blended at 1920x1080, 8 draws     545 989 (208)      544 270 (573)        -1 719 (-0.3%)
+  blended at 2560x1440, 8 draws     959 062 (156)      957 239 (260)        -1 823 (-0.2%)
+
+  RP_CHECK hashes after the timing loop, RP_AREA=0, six attachments, identical in four
+  arms (default, forcecb, gmem, gmem+forcecb):
+  gbuf0 35a3d37fbdeffb83  gbuf1 69289b1c7aeb7903  gbuf2 be77608c76ae7683
+  gbuf3 bb398adb6b9fb383  light 0d302a846f81fd83  tonemap db72e70917320b83
+
+  The forced-GMEM number is 16x its spread and lands where audit 12.31 put it (that log
+  used TU_AUTOTUNE_ALGO=prefer_gmem and read -8.42% on a different build; here the whole
+  tuning machinery is held fixed and only the mode is forced).  It is still above the
+  SYSMEM arm the estimator chooses (662 187 against 653 854, +1.3%), so the prize remains
+  unrecoverable: no patch, the knob stays off.  Two numbers in this table were not in
+  audit 12.31 and change nothing - the sixteen-identity frame at -0.7%, and the blended
+  pass at large sizes at -0.2..-0.3%, both real against their spreads and both far below
+  anything worth a default.
+
+Interaction worth recording, because it is not obvious from either log: because CB is off
+by default, 0066's forfeited fast clear costs it no concurrent binning either - the
+"LRZ fast clear disabled" CB-disable reason in `tu7_emit_concurrent_binning_start()`
+(`tu_cmd_buffer.cc:3342`) cannot fire in a shipping build.  If CB is ever turned on by
+default, 0066 has to be re-priced, because the two depth-clearing passes would then be the
+only passes in the chain without CB.
+
+Reproduce
+---------
+
+  export BIN=/var/home/armada/opencode/out/bench/a740-rp-bench
+  export ICD=/var/home/armada/opencode/out/p66-cand/freedreno_icd.hostout.json
+  for arm in default nocb sysmem nolrzfc gmem nolrz; do
+    d=; [ "$arm" != default ] && d="TU_DEBUG=$arm"
+    for r in 1 2 3 4 5; do
+      python3 scripts/gpu-clock-wrap.py env $d VK_ICD_FILENAMES=$ICD \
+        RP_AREA=0 RP_CYCLES=24 "$BIN"
+    done
+  done
+  # CB reproduction: the same loop with the arm list "default forcecb", then
+  # RP_SHAPE=0 TU_DEBUG=gmem against TU_DEBUG=gmem,forcecb;
+  # RP_CHECK=1 RP_CYCLES=3 for the hash comparison.
