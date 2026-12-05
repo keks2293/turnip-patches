@@ -120,6 +120,12 @@ RP_CHECK (probe hashes six attachments after the timing loop, shape 0), 4 cycles
                         row the partial render area excludes (px_end=00000000
                         instead of the drawn value)
 
+The one-pixel area only exercises one boundary row, so the same gate was run
+with areas that cut through tile rows: RP_AREA=225 (a quarter of the image) and
+RP_AREA=899 (one row left).  out/p65 and out/p66-cand agree on all six
+attachments in both, and both agree with TU_DEBUG=nolrz on the same area, i.e.
+the colour result does not depend on whether LRZ was kept or dropped.
+
 scripts/tile-resolve-gate.sh on out/p65 vs out/p66-cand: every case PASS on
 both arms, 0 mismatches (gmembase/1600x900/5 passes 2 880 000 000 pixel checks,
 2560x1440 7 372 800 000, 640x512, 8 passes, and the sysmem control).
