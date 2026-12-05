@@ -1049,6 +1049,16 @@ What is still open, in the order the evidence ranks it:
    one submit per buffer costs +4 621 ns of GPU per buffer (634 583 -> 930 312, +46.6%), and
    whether that is driver-emitted re-invalidation or the kernel context switch needs the submit
    trace (`FD_DBG_SUBMIT=1 TU_DEBUG=submit`), which is still blocked.
+   **Attributed 2026-12-05 without the trace** (`scripts/mcb-submit-attribution.sh`,
+   `results/rp-many-cb-submit.log`): the 2x2 of `MCB_EMPTY` x `MCB_SUBMITS` on one library
+   gives 3 917 ns per submit for buffers recorded **empty** and 4 307 ns for buffers each
+   holding a clear-and-store render pass, a 390 ns difference against per-submit floors of
+   917 and 1 167 ns, and 3 506 ns at N=16 against 501 ns.  The cost does not depend on the
+   buffer's content, so it is not work the driver emits into the buffer: it is the submit
+   boundary itself (IB fetch and pipeline drain/refill, in the CP and the kernel's submit path),
+   and no change to the per-buffer stream can recover it.  What is left of this item is the
+   per-submit `CP_CONTEXT_SWITCH_YIELD` plus timestamp and fence events, which no knob can
+   suppress today; that is the only live piece, and it has to explain 3.9 us.
 3. **The two-frame-late samples counter** (open section above): every pass is decided as if draws
    were free until the counter arrives; the fix direction is a bound on the draw term, not a
    longer history.  **Closed 2026-12-05 in both directions** (`results/rp-mode-counter-skip.log`,

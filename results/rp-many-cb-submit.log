@@ -1,0 +1,75 @@
+The per-submit boundary is not driver-emitted content: empty buffers cost the same as buffers with a render pass in them (2026-12-05)
+
+Question.
+
+results/rp-many-cb-prologue.log sec. 8 measured it and stopped at the number: 64 command
+buffers cost 634 583 ns of GPU time inside one submit and 930 312 ns spread over 64 submits,
++4 621 ns of GPU per buffer for the submit boundary, against 5.88 us of CPU per submit ioctl.
+It left two hypotheses open - driver-emitted work at submit (a re-invalidate, which would be
+ours to delete) versus the kernel's per-IB submission and the CP's drain/refill at the IB
+boundary (which is not) - and said the submit trace was needed. The trace was not needed:
+tests/a740-many-cb-bench.c can hold the submit shape fixed and vary only whether the buffers
+contain anything.
+
+Design.
+
+  scripts/mcb-submit-attribution.sh - three ABBA pairs, one library
+  (out/p65/freedreno_icd.hostout.json), so the only difference inside a pair is
+  MCB_SUBMITS=1 versus MCB_SUBMITS=N.
+
+    extra_per_submit(content) = (gpu_ns(N submits) - gpu_ns(one submit)) / N
+
+    empty64   MCB_COUNT=64 MCB_EMPTY=1   the buffers are begin/end only
+    work64    MCB_COUNT=64 MCB_EMPTY=0   each buffer holds one clear-and-store render pass
+    empty16   MCB_COUNT=16 MCB_EMPTY=1   the same row at another N
+
+  If the extra is the same with and without content, it cannot be content the driver emitted
+  for that buffer. ROUNDS=5, MCB_ITERS=200 MCB_WARMUP=40, TOP_MHZ=680.
+
+Result.
+
+  pair      baseline (one submit)  candidate (N submits)  delta        floor    ratio   extra/submit
+  empty64          448 958              699 635         +250 677     58 698     4.27        3 917 ns
+  work64           633 281              908 958         +275 677     74 687     3.69        4 307 ns
+  empty16          125 468              181 562          +56 094      8 020     6.99        3 506 ns
+
+  Every pair is above its floor (the wider arm's own run-to-run spread), and the clock rule
+  held: dominant pstate 680 MHz in all fifteen scored runs, below_top_pct between 0 and 30.
+
+1. Content does not matter.  Per submit, empty buffers cost 3 917 ns and buffers each holding a
+   render pass cost 4 307 ns.  The difference, 390 ns, is below the per-submit floor of either
+   pair (917 ns and 1 167 ns), so the two are not distinguishable on this machine.  A buffer
+   with a clear, a store, a render pass and a mode decision in it pays the same boundary price
+   as a buffer with nothing in it.
+2. It is roughly constant in N: 3 917 ns at N=64 against 3 506 ns at N=16, a 411 ns difference
+   against a per-submit floor of 501 ns - also not resolvable.  (The empty16 candidate arm was
+   bimodal: three of its five rounds were dropped as a second GPU-time mode 35-39% above the
+   fastest run, so read that row as an order of magnitude.)
+3. The number reproduces: this run's work64 extra is 4 307 ns per buffer against the 4 621 ns
+   of sec. 8, on the same shape, a different library and inside the candidate arm's own spread.
+
+Verdict.
+
+- The +4.6 us per buffer is not work the driver puts in the command buffer, because deleting
+  the command buffer's content does not remove it.  It belongs to the submit boundary: the IB
+  fetch and the pipeline drain/refill at the boundary, in the CP and the kernel's submit path.
+  There is no per-buffer packet sequence to hoist here, which is the opposite conclusion from
+  the prologue's (5.25 us per buffer, of which 2.00 us is the AMBLE block, and that one IS
+  driver-emitted and per buffer).
+- That closes the part of backlog open item 2 that was waiting for a trace.  The trace would
+  still say which of the two owns it, and it is still blocked, but the decision the trace was
+  asked to inform does not need the answer: no driver-side change to the per-buffer stream can
+  recover this cost, so nothing ships for it and nothing waits on the trace.
+- What remains true for a many-command-buffer client (vkd3d-proton submits one command buffer
+  per D3D12 command list) is a batching statement, not a driver patch: N buffers in one submit
+  cost 3 917 ns of GPU less each than N buffers in N submits, and the driver cannot batch for
+  the client.
+- One driver-emitted thing is per submit and unmeasured: the per-submit
+  `CP_CONTEXT_SWITCH_YIELD` plus the timestamp and fence events.  This run cannot separate it,
+  because it is inside the boundary both hypotheses share.  Pricing it needs a knob that
+  suppresses the yield in a build, which does not exist; that is the only live piece of this
+  item, and it is small compared with the 3.9 us it would have to explain.
+
+Reproduce:
+  ICD=$PWD/../out/p65/freedreno_icd.hostout.json scripts/mcb-submit-attribution.sh
+Raw: results/raw/bench/mcbattr-{empty64,work64,empty16}

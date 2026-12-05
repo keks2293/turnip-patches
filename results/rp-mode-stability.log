@@ -1,0 +1,62 @@
+The mode decision converges and stays: hysteresis on it has nothing to damp (2026-12-05, offline)
+
+Question.
+
+The estimator answers per render pass identity from a history that lives across command
+buffers, so two things could be true and neither had been measured:
+
+  - the answer moves between frames of the same pass, in which case the client pays both modes
+    plus whatever a flip costs (re-binning, attachment re-load), and a hysteresis - keep the
+    previous mode unless the margin exceeds X% - is worth measuring;
+  - or the answer converges once the samples counter arrives, in which case the two-frame
+    blindness is the whole timing story and hysteresis has no prize.
+
+Method.
+
+  scripts/rp-mode-stability-census.py groups every diagnostic decision in
+  results/raw/rp-bench by (file, render pass hash) and counts mode changes in the part of each
+  stream after mean_samples first arrives.  Keying matters: keying by hash alone merges the
+  same identity from different runs into one sequence and manufactures flips that never
+  happened - the first pass of this script did exactly that and reported 30 thrashing streams
+  that the correct key shows do not exist.
+
+  It also counts decisions within 1% of the model's own crossover, since sitting near the sign
+  boundary is the precondition for a noisy counter to move an answer.
+
+Result.
+
+  render pass streams with a steady state: 176
+  mode changes inside the steady part:      {0: 174, 2: 2}
+  steady-state decisions:                   830 (plus 528 blind warm-up decisions)
+  decisions within 1.0% of the crossover:   0
+
+The two streams with changes are one workload phase change, not oscillation:
+
+  diag/diag-default-c6.log  9d431098d57d3cfc   GM GM GM GM SY SY SY GM GM GM GM
+
+  The terms printed with the decisions change underneath them: sysmem_bandwidth is 5 760 000 for
+  the first frames (sysmem_bandwidth_per_pixel = 4 at 1600x900) and 17 280 000 for the later
+  ones (12 per pixel), with mean_samples arriving at 1 440 000 in between.  The identity is the
+  same but the pass being hashed is not the pass that was hashed before, so the estimator
+  changed its answer because its inputs changed.  Nothing oscillates on its own.
+
+Finding.
+
+1. 174 of 176 identities decide once and keep it.  The estimator converges, so hysteresis on
+   the decision would be a mechanism with nothing to damp: no patch, and the idea is closed
+   here rather than argued away.
+2. No decision sits within 1% of the shipped crossover.  That is the 11/10 penalty doing it:
+   where the attachment terms dominate, the penalty holds the two sides at least 10% apart
+   (results/rp-mode-markup.log prices the penalty itself; results/rp-mode-counter-skip.log
+   shows the tile charge does the same job on the multi-tile side).  With the penalty removed
+   the picture inverts - 168 of 712 decisions come within 1% of the crossover - so the penalty
+   is currently what keeps the estimator off its own sign boundary.  That is a second, and
+   better, reason not to touch the constant without the grid designed to decide it: dropping it
+   would put 24% of decisions within 1% of a boundary that the counter's own noise can cross.
+3. The only decision-timing cost that remains is the one already priced: the counter arrives
+   two frames late (results/rp-mode-small-rp.log and the open section of the backlog), and
+   during those frames the answer is computed with the draw term at zero.
+
+Reproduce:
+  scripts/rp-mode-stability-census.py            # default 1% band
+  scripts/rp-mode-stability-census.py --margin 5 # widen the band
