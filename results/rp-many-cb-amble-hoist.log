@@ -1,0 +1,259 @@
+# The per-submit AMBLE hoist: the packets go away, the price does not
+#
+# Question: results/rp-many-cb-prologue.log measured the block of four
+# CP_SET_AMBLE setups in tu_init_hw() at 1.92-1.97 us per command buffer, and
+# said the two BIN_PREAMBLE ones are device constants whose legal unit is
+# "once per queue, at its first submit". This is that change, implemented and
+# priced: the two registrations are recorded once at device init
+# (tu_init_bin_preamble) and added to the head of every submit
+# (tu_queue_submit), so each command buffer stops carrying a copy. Does the
+# measured 1.9 us per buffer show up, and is the change correct?
+#
+# Answer in one paragraph: the mechanism is real and the packets are gone - a
+# 64-command-buffer submit drops from 256 CP_SET_AMBLE to 130 and from 320
+# CP_THREAD_CONTROL to 259, 626 fewer dwords - and it buys nothing. The two
+# cells that could be priced disagree in sign and are small: +8 906 ns (+1.98%)
+# on 64 empty command buffers in one submit, -7 343 ns (-1.16%) when the same
+# buffers carry a clear+store pass, against a predicted -125 729 ns. The reason
+# is that the 1.9 us per buffer was never the price of issuing a registration.
+# Three probe arms on the same library separate the two remaining differences,
+# and only one of them moves the clock: deleting the per-buffer
+# CP_THREAD_CONTROL(BOTH) - which stops the prologue addressing the BV thread's
+# register bank at all - recovers 120 521 ns, while deleting the head entry
+# (+7 396 ns) or the predicate mask (+6 771 ns) costs a little. Programming the
+# BV bank one thread at a time instead of with BOTH, which is what a shippable
+# version would have to do, recovers 2 865 ns out of 120 521. The cost is a
+# wait for the binning thread, not work the CP issues: it scales with chained
+# *short* command buffers per submit (1.9 us per buffer at 4, at 8 and at 64
+# buffers per submit, and 240 ns per buffer for one command buffer per submit,
+# where the arm recovers nothing), and on the realistic vehicle - five full
+# renderpasses per submit, 130 us each - the same arm is +0.1% GPU. So the
+# prize lives in a shape no real client produces, the shippable form of the
+# hoist is worth nothing measurable, and the change adds an indirect branch per
+# submit, which is paid in exactly the one-command-buffer-per-submit shape
+# where no win exists. Not shipped. See "Verdict".
+#
+# ---------------------------------------------------------------------------
+# Setup
+#
+#   worktree   /var/home/armada/opencode/mesa27-amble0065, branch amble-0065,
+#              base Mesa 27.0.0-devel @ adb5358d556 + the release stack
+#   library    out/amble0065/libvulkan_freedreno.so
+#              sha256 bdc0155816ec852c1132b52bd6f37b1f353e26078b50789fb3968f71ac6ef1dd
+#              identity read back from the .so: Mesa 27.0.0-devel (git-ac5ebd99ef)
+#              Two earlier builds of the same branch were used by the rows that
+#              predate the last two probe arms; both carry their own sha:
+#                a44b510c2e17 (git-b309946833) - the hoist alone, section 3
+#                d4936f696a70 (git-f7cfe2c1da) - + probe_no_head/no_both/no_mask
+#   arms       every row is one library against itself through the environment:
+#              TU_DEBUG=amble_per_cb (bit 40) restores the per-command-buffer
+#              registration, so the baseline arm is the old shape and the
+#              candidate arm is the new one. The probe bits are 41..45:
+#
+#                probe_no_head          do not add the entry to the submit
+#                probe_no_both          do not emit CP_THREAD_CONTROL(BOTH) in
+#                                       tu_init_hw(), so the BV bank is not
+#                                       addressed by the prologue
+#                probe_no_mask          do not emit the vertex-stats CP_REG_TEST
+#                probe_mask_threads     program the mask on the current thread
+#                                       and then on BV, with one thread switch,
+#                                       instead of once with BOTH
+#                probe_block_threads    same, for the PREAMBLE/POSTAMBLE pair too
+#                                       (extracted into tu_emit_switch_ambles())
+#
+#              The probe bits are diagnostics and are not in a release tree; the
+#              candidate itself is guarded by the absence of bit 40 only.
+#   bench      tests/a740-many-cb-bench.c, binary out/bench/a740-many-cb-bench
+#              MCB_COUNT command buffers, MCB_SUBMITS vkQueueSubmit calls,
+#              MCB_EMPTY=1 for buffers with nothing in them, MCB_ITERS=200
+#   runner     scripts/run-ab-bench.sh, 5 rounds, ABBA order, each arm's cluster
+#              kept at its fastest top-pstate run (CLUSTER_TOL=15%)
+#   date       2026-12-05 and 2026-12-06
+#
+# Clock state: every run reported gpu_clock dominant_mhz=680 top_mhz=680. The
+# floor in each row is the runner's "wider arm's spread"; a delta inside its
+# floor is not a result. Raw runs: results/raw/mcb-0065/.
+#
+# ---------------------------------------------------------------------------
+# 1. The packets really go away
+#
+# FD_RD_DUMP plus cffdump (-Dtools=freedreno), whole submit, decoded from the
+# middle submit of the run (results/raw/mcb-census/amble/, the last .rd is the
+# end-bracket command buffer alone):
+#
+#   shape                    cmdstreams  dwords   CP_SET_AMBLE  CP_THREAD_CONTROL
+#   4 CBs, amble_per_cb                4      832            16                20
+#   4 CBs, hoist                       5      806            10                19
+#   64 CBs, amble_per_cb              64   13 312           256               320
+#   64 CBs, hoist                     65   12 686           130               259
+#
+# 64 CBs: 4N -> 2N+2 registrations (2N+2 thread controls -> N+3), 626 fewer
+# dwords, 126 fewer CP_SET_AMBLE and 61 fewer CP_THREAD_CONTROL per cycle, as
+# predicted. CP_REG_TEST stays at 64: the predicate mask belongs to the command
+# buffer and is not part of the hoist. The head entry is what makes the stream
+# count 64 -> 65: a submit adds each command buffer's entries as its own
+# indirect branch, so the hoisted pair is one extra branch per submit.
+#
+# ---------------------------------------------------------------------------
+# 2. The hoist, priced
+#
+# baseline arm TU_DEBUG=amble_per_cb, candidate arm TU_DEBUG=<as named>.
+#
+#   cell                                        baseline     candidate        delta            floor   ratio  verdict
+#   64 CBs, 1 submit, empty                     449 583        458 489    +8 906  (+1.98%)    3 958    2.25  priced, a cost
+#   64 CBs, 1 submit, empty (rerun)             449 687        454 947    +5 260  (+1.17%)    7 656    0.69  not a result
+#   64 CBs, 1 submit, clear+store pass          633 124        625 781    -7 343  (-1.16%)    1 979    3.71  priced, a win
+#   8 CBs, 1 submit, empty                       67 708         69 713    +2 005  (+2.96%)    4 375    0.46  not a result
+#   64 CBs, 64 submits, empty                   702 187        710 052    +7 864  (+1.12%)   81 302    0.10  not a result
+#
+# The 64-submits cell is weak on its own: the runner reported "only 2 comparable
+# runs" for the first attempt, so the floor there is unreliable. The same shape
+# with the probe_no_both arm (section 3) ran clean at a floor of 69 791 and gave
+# -2 396 ns, -0.31%, so the region is flat.
+#
+# Two priced cells, opposite signs, both under 1.2%, against a predicted
+# -125 729 ns (-28%) for this cell. The prediction is what is wrong, not the
+# baseline: this library's baseline reproduces the diagnostic build's numbers
+# (449 583 vs 449 800 empty, 633 124 vs 634 583 with work), so the disagreement
+# is in the delta.
+#
+# ---------------------------------------------------------------------------
+# 3. Which of the remaining differences costs anything
+#
+# Same library, 64 command buffers in one submit, all against
+# TU_DEBUG=amble_per_cb. The candidate always has the registrations hoisted; the
+# arms delete or re-address the pieces the hoist leaves behind.
+#
+#   arm                                       empty 64 CBs                          clear+store 64 CBs
+#   hoist alone                          +5 260  (+1.17%)  floor 7 656        -7 343  (-1.16%)  floor 1 979
+#   + probe_no_head                      +7 396  (+1.64%)  floor 7 136                   -                 -
+#   + probe_no_mask                      +6 771  (+1.51%)  floor 2 031                   -                 -
+#   + probe_no_both                   -120 521  (-26.80%)  floor 6 875      -121 615  (-19.21%)  floor 2 083
+#   + probe_no_both, probe_no_head    -121 406  (-27.00%)  floor 5 312                   -                 -
+#   + probe_no_both, no_head, no_mask -123 750  (-27.51%)  floor 6 718                   -                 -
+#   + probe_mask_threads                -3 490  (-0.78%)  floor 2 136  -3 386  (-0.53%)  floor 5 729  not a result
+#   + probe_mask_threads, block_threads +4 531  (+1.01%)  floor 1 719  +4 688  (+0.74%)  floor 5 573  not a result
+#
+# The two probe_mask_threads rows are from results/raw/mcb-0065/v3-*; an earlier
+# pair of the same arms gave -2 865 and +4 375 empty, and -2 761 and +4 323 with
+# work, so the four numbers agree to within the floors.
+#
+# Reading: removing the head entry, or the mask, or both bin registrations,
+# changes nothing outside a few thousand nanoseconds. One arm recovers 120 us,
+# and it is the one that stops the prologue from addressing the BV thread's
+# register bank. Addressing the same bank one thread at a time instead of with
+# BOTH (probe_mask_threads, which keeps BV's copy of the predicate mask
+# programmed, with one thread switch instead of one BOTH) recovers 2.9% of that,
+# and adding the PREAMBLE/POSTAMBLE pair on both threads that way costs 4.5 us
+# per 64 buffers back. So the cost is neither the packet count nor the thread
+# switch: baseline emits two thread controls per buffer, probe_mask_threads one,
+# and the difference between them is 3.5 us out of 120 us. The cliff is between
+# "the prologue writes a BV register" and "it does not".
+#
+# ---------------------------------------------------------------------------
+# 4. It is a wait for BV, and it only bites between short command buffers
+#
+# probe_no_both priced at different numbers of chained command buffers per
+# submit, and on a vehicle whose command buffers carry a real pass:
+#
+#   cell                                     baseline     candidate        delta        per CB
+#   16 CBs, 4 submits (4 per submit), empty  133 385        102 422   -30 964 (-23.2%)  -1 935 ns
+#   16 CBs, 1 submit, clear+store            168 177        137 604   -30 573 (-18.2%)  -1 911 ns
+#   64 CBs, 8 submits (8 per submit), work   656 718        536 145  -120 573 (-18.4%)  -1 884 ns
+#   64 CBs, 1 submit, empty                  449 791        328 124  -121 667 (-27.1%)  -1 899 ns
+#   64 CBs, 1 submit, work                   633 124        512 291  -120 833 (-19.1%)  -1 888 ns
+#   64 CBs, 64 submits (1 per submit), empty 778 333        775 937    -2 396  (-0.3%)     -37 ns
+#   5 passes, 1 submit each, 1600x900        653 593        654 479      +886  (+0.1%)   +177 ns
+#   the same, TU_AUTOTUNE_ALGO=prefer_gmem   712 031        710 572    -1 771  (-0.2%)   -354 ns
+#
+# The last two rows are a740-rp-bench shape 0 (the deferred five-pass chain,
+# RP_W=1600 RP_H=900, 24 cycles, one submit per cycle), run with
+# scripts/run-rp-bench-ab.sh, 3 rounds; gpu_ns is per cycle, so per command
+# buffer is a fifth of the delta. That vehicle is what a client that records
+# many command buffers actually looks like: each buffer holds a full-screen pass
+# of ~130 us.
+#
+# The pattern: about 1.9 us per command buffer whenever a submit chains two or
+# more buffers with nothing in them (the empty cell is 7 us per buffer total, so
+# the wait dominates), falling to nothing when each submit holds one command
+# buffer, and to +0.1% when each command buffer holds 130 us of rendering. A
+# registration directed at the BV thread makes BR wait for BV to reach that
+# point; if BV has work, it has already passed it and the wait is free, and if
+# there is nothing to chain, there is nothing to wait for either. This is the
+# same cost results/rp-many-cb-prologue.log attributed to issuing the
+# registrations, and it is the reason that arm was labelled an upper bound: it
+# does not remove work, it removes a synchronisation point.
+#
+# ---------------------------------------------------------------------------
+# 5. No gate sees this, in either direction
+#
+# RP_CHECK=1 (the pixel-exactness gate of a740-rp-bench, shape 0, 1600x900, 4
+# cycles) gives identical hashes for all six attachments -
+# gbuf0 35a3d37fbdeffb83, gbuf1 69289b1c7aeb7903, gbuf2 be77608c76ae7683,
+# gbuf3 bb398adb6b9fb383, light 0d302a846f81fd83, tonemap db72e70917320b83 -
+# under amble_per_cb, under the hoist, under probe_no_both and under
+# probe_mask_threads. That is the expected result for state the pixel path
+# cannot read, and it cuts both ways: it shows the probes do not corrupt the
+# frame, and it shows no measurement available here can establish that BV's
+# copy of the predicate mask and of the PREAMBLE/POSTAMBLE pair is still the one
+# the command buffer needs. tu_init_hw() is the only place
+# TU_PREDICATE_VTX_STATS_NOT_RUNNING is programmed (ea24dce5e37 "tu/a7xx:
+# Support concurrent binning" added it together with the BOTH), and the only
+# writer of the RUNNING bit is the vertex-stats query start path
+# (tu_query_pool.cc:1200), which sets it on both threads. A chain in which an
+# earlier buffer started such a query therefore depends on the prologue resetting
+# BV's copy; deleting that reset is not a change any pixel gate can reject, and
+# so not a change that can be shipped on this evidence.
+#
+# ---------------------------------------------------------------------------
+# 6. Verdict
+#
+# Not shipped, on three independent grounds:
+#
+# 1. Worth nothing. The two shippable cells price at +8 906 ns and -7 343 ns on
+#    64-command-buffer submits, and the hoist is not measurable on 8-buffer
+#    submits, on 1-buffer submits, or on five real renderpasses per submit
+#    (+0.1% GPU, -0.2% with prefer_gmem). The 120 us the earlier log predicted
+#    is reachable only by an arm that stops addressing the BV bank, which is not
+#    a version of this change.
+# 2. Not correct by argument. The registrations are per-context CP state; the
+#    per-submit head entry makes the unit right, but the same argument that
+#    allows the bin ambles to be hoisted does not extend to the predicate mask
+#    and the PREAMBLE/POSTAMBLE pair, and those are where the cost is. Their
+#    correctness cannot be measured here (section 5).
+# 3. It is not free. One more indirect branch per submit, in the shape where the
+#    win is absent; 2 dwords of extra BO per context; and a device-constant
+#    blob that now has to stay in sync with tu_init_hw()'s thread state.
+#
+# Correction to results/rp-many-cb-prologue.log: its "2.00 us per buffer for the
+# block of four CP_SET_AMBLE setups" is a measurement of the BR->BV rendezvous at
+# the head of a chained command buffer, not of the cost of programming an AMBLE
+# register. A change that keeps BV's banks programmed does not recover it. Do not
+# size future prologue work from that number; size it from a shape with the CBs a
+# real client submits, where this log shows the whole class of prologue hoisting
+# is at or below 1%.
+#
+# ---------------------------------------------------------------------------
+# 7. Reproduce
+#
+#   # census (needs the candidate's cffdump, built with -Dtools=freedreno)
+#   MCB_COUNT=64 MCB_SUBMITS=1 scripts/mcb-amble-census.sh
+#
+#   # one cell, both arms, same .so
+#   BENCH=../out/bench/a740-many-cb-bench \
+#   BASE_ICD=../out/amble0065/freedreno_icd.hostout.json \
+#   CAND_ICD=../out/amble0065/freedreno_icd.hostout.json \
+#   BASE_ENV='TU_DEBUG=amble_per_cb' CAND_ENV='TU_DEBUG=probe_no_both' \
+#   MCB_COUNT=64 MCB_SUBMITS=1 MCB_EMPTY=0 MCB_ITERS=200 ROUNDS=5 \
+#   OUTDIR=results/raw/mcb-0065/v2-work64 bash scripts/run-ab-bench.sh
+#
+#   # the realistic vehicle
+#   BASE_ENV='TU_DEBUG=amble_per_cb' CAND_ENV='TU_DEBUG=probe_no_both' \
+#   RP_W=1600 RP_H=900 ROUNDS=3 scripts/run-rp-bench-ab.sh
+#
+#   # pixel gate, four arms
+#   for arm in amble_per_cb "" probe_no_both probe_mask_threads; do
+#     VK_ICD_FILENAMES=../out/amble0065/freedreno_icd.hostout.json TU_DEBUG=$arm \
+#       RP_SHAPE=0 RP_W=1600 RP_H=900 RP_DRAWS=8 RP_CYCLES=4 RP_CHECK=1 \
+#       ../out/bench/a740-rp-bench | grep '^check'
+#   done

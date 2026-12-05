@@ -28,6 +28,19 @@
 # mode - so the correctness argument for hoisting them cannot be measured, only
 # argued. See "Verdict".
 #
+# Correction, added 2026-12-06: the two sentences that price the AMBLE block at
+# 1.92-1.97 us per buffer and call "once per submit" the recoverable unit are
+# wrong, and the change was implemented and measured. Hoisting the two
+# device-constant BIN_PREAMBLE registrations to the head of the submit removes
+# 126 CP_SET_AMBLE and 61 CP_THREAD_CONTROL from a 64-buffer submit and changes
+# gpu_ns by +1.98% (empty buffers) or -1.16% (buffers carrying a pass). What
+# recovers the 120 us is the arm that stops the prologue writing any BV-thread
+# register at all, so the number measured a wait for the binning thread, not the
+# price of programming an AMBLE: addressing the same bank one thread at a time
+# recovers 2.9% of it, and the whole category is +0.1% on five real renderpasses
+# per submit. Sections 2, 4 and 8 stand as measurements of the arms they ran;
+# the attribution does not. See results/rp-many-cb-amble-hoist.log.
+#
 #   driver     out/prodiag/libvulkan_freedreno.so, release-27.0.0-p63
 #              (patches/RELEASE-STACK.txt, 34 patches) plus
 #              patches/diag/0034-prologue-arms.patch (applies clean to the p63

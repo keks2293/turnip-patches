@@ -1089,7 +1089,8 @@ What is still open, in the order the evidence ranks it:
    per command buffer inside `tu_init_hw()` (`tu_cmd_buffer.cc:2677-2718`, the two device BOs
    `bin_preamble_entry`/`bin_preamble_bv_entry` plus the switch-back/switch-away pair), and the
    priced prize is 1.92-1.97 us times (command buffers per submit - 1) - ~120 us on the
-   64-buffers-in-one-submit arm (633 281 ns), which is the vkd3d-proton shape.  What upstream
+   64-buffers-in-one-submit arm (633 281 ns), which is the vkd3d-proton shape.  (That arithmetic
+    is falsified four paragraphs below.)  What upstream
    does *not* settle: whether a userspace PREAMBLE registration survives a skipsaverestore
    preemption without re-issue (the kernel re-issues its own every submit, which is consistent
    with either answer), and KGSL, which is a different driver.  Those two are what a shipping
@@ -1108,6 +1109,27 @@ What is still open, in the order the evidence ranks it:
    command buffers of one chain would have to leave the registration in place, and
    `results/rp-preempt.log` shows only that a cross-ring submit does not get in, not what a
    switch would do to the registers.
+   **Implemented and priced 2026-12-06: the prize does not exist** (`results/rp-many-cb-amble-hoist.log`,
+   candidate `patches/candidate/0065-turnip-bin-ambles-per-submit.patch`, arms
+   `patches/diag/0035-amble-hoist-probe-arms.patch`).  The hoist went in as described - one
+   device-constant blob added at the head of `tu_queue_submit()`'s flat entry list - and the
+   packets really disappear (256 -> 130 `CP_SET_AMBLE`, 320 -> 259 `CP_THREAD_CONTROL`, 626 fewer
+   dwords on a 64-buffer submit).  The time does not: +8 906 ns (+1.98%, floor 3 958) on empty
+   buffers, -7 343 ns (-1.16%, floor 1 979) when they carry a pass, nothing at 8 buffers per
+   submit, nothing at one buffer per submit, and +0.1% on five real renderpasses per submit.
+   The 1.92-1.97 us per buffer of `0034`'s `noprol_bin_once` was never the price of issuing a
+   registration: probe arms on one library show that only `probe_no_both` - deleting the
+   `CP_SET_THREAD_BOTH` so the prologue stops addressing the BV thread's banks - moves the clock
+   (-120 521 ns), that the head entry and the predicate mask each cost a little (+7 396, +6 771),
+   and that programming the same banks one thread at a time recovers 3 490 of the 120 521.  So the
+   cost is BR waiting for BV at the head of a chained buffer, visible only while the chained
+   buffers are short (1 935 ns per buffer at 4 per submit, 1 884 at 8, 1 899 at 64, 37 ns at one
+   per submit), and a client whose buffers each hold a frame's work never waits.  Closed as a
+   driver-side lever: the rest of the per-submit boundary is the kernel and CP IB boundary
+   (`results/rp-many-cb-submit.log`), and no prologue editing reaches it.  What it adds to the
+   method: an arm that removes a synchronisation point prices the *wait*, while a hoist that keeps
+   it prices nothing, so any future "skip this per-buffer packet" number has to be re-measured as
+   a hoist before anything is sized from it.
 3. **The two-frame-late samples counter** (open section above): every pass is decided as if draws
    were free until the counter arrives; the fix direction is a bound on the draw term, not a
    longer history.  **Closed 2026-12-05 in both directions** (`results/rp-mode-counter-skip.log`,

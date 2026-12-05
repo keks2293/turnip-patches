@@ -1,0 +1,240 @@
+cmd: register the bin-preamble ambles once per submit instead of per command buffer
+
+tu_init_hw() registers the two BIN_PREAMBLE_AMBLE_TYPE ambles at
+vkBeginCommandBuffer() time.  Both operands are device constants - the two
+blobs written once by tu_init_bin_preamble() and their sizes - so a client that
+records many small command buffers re-issues an identical 3-packet pair every
+time.  results/rp-many-cb-prologue.log priced that block at 1.99 us of GPU per
+empty command buffer and 2.04 us when the buffers carry a render pass, and said
+hoisting only these two recovers the whole four-registration block.
+
+Move them to the head of the submit, which is the unit the hardware state is
+actually keyed to.  CP_SET_AMBLE payloads are per-GPU-context state, a context
+is created per queue (msm_submitqueue_new() from tu_queue_init(), and a device
+can own two of them), and a command buffer is context-agnostic at record time,
+so "once per device" is the wrong unit and "once per queue" would need
+bookkeeping to survive a reset.  tu_queue_submit() is per context by
+construction and already prepends a sub-stream entry to the command buffers (the
+perf-counter pass index), so the pair becomes one device-recorded tu_cs_entry
+added before the loop over the command buffers.  That is also the kernel's own
+convention: a6xx_gpu.c registers its ambles once per submit, from a7xx_submit().
+
+What stays in tu_init_hw(): the CP_SET_THREAD_BOTH and the vertex-stats
+predicate mask, because the mask belongs to the command buffer's own state, and
+the PREAMBLE/POSTAMBLE pair, because it follows the autotune's per-command
+buffer preemption-latency decision (emit_preempt_latency_tracking_setup).  The
+hoisted blob keeps the thread controls that addressed the two register banks, so
+the packet sequence a submit carries is the old one minus (N-1) copies.
+
+TU_DEBUG=amble_per_cb (bit 40) restores the per-command-buffer registration; it
+is the way back, and it makes the two arms one library.
+
+NOT SHIPPED, and the premise it was built on is false.  Measured on this tree
+(dominant_mhz=680, 5 rounds ABBA against the same .so through bit 40) the
+packets do disappear - a 64-buffer submit drops 256 -> 130 CP_SET_AMBLE,
+320 -> 259 CP_THREAD_CONTROL and 626 dwords - and the time does not: +8 906 ns
+(+1.98%, floor 3 958) on 64 empty buffers in one submit, -7 343 ns (-1.16%,
+floor 1 979) when they carry a clear+store pass, nothing at 8 buffers per
+submit, nothing at one buffer per submit, and +0.1% on the five-renderpass
+chain.  The 1.9-2.0 us per buffer that motivated it was measured by an arm that
+also stops the prologue addressing the BV thread's register banks: it was a wait
+for the binning thread, not the price of programming an AMBLE, and probes that
+keep BV's banks programmed recover 2.9% of it
+(patches/diag/0035-amble-hoist-probe-arms.patch).  Kept because the census is
+real, because this is the shape a future per-submit hoist has to take, and
+because the question that stopped it shipping is unchanged: whether a userspace
+PREAMBLE registration survives a skipsaverestore preemption landing between two
+command buffers of one chain.  No gate here can see the registers - removing the
+ambles entirely changes no pixel in either render mode - and Android runs KGSL,
+which is a different driver from the mainline msm read.
+
+Evidence: results/rp-many-cb-amble-hoist.log (census, priced cells, probe arms,
+pixel gate), results/rp-many-cb-prologue.log (the number this corrects),
+patches/diag/0035-amble-hoist-probe-arms.patch (the arms),
+docs/a740-driver-optimization-backlog.md (closed lever 2)
+
+Source base: adb5358d556 plus the release set through 0064; applies after 0061.
+Built as git-b309946833, sha256
+a44b510c2e17e0fbda8bdd7b64ca01238172cbfb7ec3038b68ba36b134a71d34.
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 01cd7978df5..8580141cb64 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -2520,6 +2520,47 @@ tu_emit_bin_preamble(struct tu_device *dev, struct tu_cs *cs, bool bv)
+    }
+ }
+ 
++/* 0065: the two BIN_PREAMBLE_AMBLE_TYPE registrations, in the order and thread state
++ * tu_init_hw() used to issue them in.  Both operands are device-constant - the two preamble
++ * BOs and their sizes - so the whole pair can be recorded once here and replayed once per
++ * submit instead of once per command buffer.  The thread controls around the BV registration
++ * stay inside the blob so that it leaves the CP on both threads, exactly as the per-command
++ * buffer sequence did; the predicate mask is deliberately not part of it, because that one
++ * belongs to the command buffer's own state and not to the registration.
++ */
++static void
++tu_emit_bin_preamble_ambles(struct tu_device *dev, struct tu_cs *cs)
++{
++   const bool a7xx = dev->physical_device->info->chip >= 7;
++
++   /* The thread the BR registration belongs to is set by the command buffer's own
++    * tu7_set_thread_br_patchpoint() where the block used to sit; at the head of a submit the
++    * CP's thread is whatever the previous submit left, so state it. A6XX has no thread
++    * control at all, which is why the three controls are inside the gen7 test.
++    */
++   if (a7xx)
++      tu7_thread_control(cs, CP_SET_THREAD_BR);
++
++   tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
++   tu_cs_emit_qw(cs, dev->bin_preamble_entry.bo->iova + dev->bin_preamble_entry.offset);
++   tu_cs_emit(cs, CP_SET_AMBLE_2_DWORDS(dev->bin_preamble_entry.size / sizeof(uint32_t)) |
++                  CP_SET_AMBLE_2_TYPE(BIN_PREAMBLE_AMBLE_TYPE));
++
++   if (a7xx) {
++      tu7_thread_control(cs, CP_SET_THREAD_BV);
++
++      tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
++      tu_cs_emit_qw(cs, dev->bin_preamble_bv_entry.bo->iova +
++                        dev->bin_preamble_bv_entry.offset);
++      tu_cs_emit(cs, CP_SET_AMBLE_2_DWORDS(dev->bin_preamble_bv_entry.size /
++                                           sizeof(uint32_t)) |
++                     CP_SET_AMBLE_2_TYPE(BIN_PREAMBLE_AMBLE_TYPE));
++
++      /* leave the CP on both threads, as the per-command-buffer block did */
++      tu7_thread_control(cs, CP_SET_THREAD_BOTH);
++   }
++}
++
+ VkResult
+ tu_init_bin_preamble(struct tu_device *device)
+ {
+@@ -2542,6 +2583,16 @@ tu_init_bin_preamble(struct tu_device *device)
+       device->bin_preamble_bv_entry = tu_cs_end_sub_stream(&device->sub_cs, &preamble_cs);
+    }
+ 
++   /* 0065: record the registrations themselves once, so a submit can carry them at its head
++    * instead of every command buffer carrying a copy (tu_queue_submit() adds the entry).
++    */
++   result = tu_cs_begin_sub_stream(&device->sub_cs, 64, &preamble_cs);
++   if (result != VK_SUCCESS)
++      return vk_startup_errorf(device->instance, result, "amble setup");
++
++   tu_emit_bin_preamble_ambles(device, &preamble_cs);
++   device->amble_setup_entry = tu_cs_end_sub_stream(&device->sub_cs, &preamble_cs);
++
+    uint32_t switch_away_size = device->autotune->get_switch_away_amble_size();
+    if (switch_away_size > 0) {
+       result = tu_cs_begin_sub_stream(&device->sub_cs, switch_away_size, &preamble_cs);
+@@ -2674,22 +2725,35 @@ tu_init_hw(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+ 
+    bool track_preempt_latency = dev->autotune->emit_preempt_latency_tracking_setup(cmd, cs);
+ 
+-   tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
+-   tu_cs_emit_qw(cs, cmd->device->bin_preamble_entry.bo->iova +
+-                     cmd->device->bin_preamble_entry.offset);
+-   tu_cs_emit(cs, CP_SET_AMBLE_2_DWORDS(cmd->device->bin_preamble_entry.size /
+-                                        sizeof(uint32_t)) |
+-                  CP_SET_AMBLE_2_TYPE(BIN_PREAMBLE_AMBLE_TYPE));
+-
+-   if (CHIP >= A7XX) {
+-      tu7_thread_control(cs, CP_SET_THREAD_BV);
++   /* 0065: the BIN_PREAMBLE registrations name device-constant blobs, so they are recorded
++    * once at device init (tu_init_bin_preamble) and carried by the submit itself
++    * (tu_queue_submit).  What has to stay here is the state the block used to leave behind:
++    * the CP on both threads, and the predicate mask, which belongs to the command buffer.
++    * TU_DEBUG=amble_per_cb restores the old per-command-buffer registration.
++    */
++   const bool amble_per_cb =
++      TU_DEBUG(AMBLE_PER_CB) || dev->amble_setup_entry.size == 0;
+ 
++   if (amble_per_cb) {
+       tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
+-      tu_cs_emit_qw(cs, cmd->device->bin_preamble_bv_entry.bo->iova +
+-                        cmd->device->bin_preamble_bv_entry.offset);
+-      tu_cs_emit(cs, CP_SET_AMBLE_2_DWORDS(cmd->device->bin_preamble_bv_entry.size /
++      tu_cs_emit_qw(cs, cmd->device->bin_preamble_entry.bo->iova +
++                        cmd->device->bin_preamble_entry.offset);
++      tu_cs_emit(cs, CP_SET_AMBLE_2_DWORDS(cmd->device->bin_preamble_entry.size /
+                                            sizeof(uint32_t)) |
+                      CP_SET_AMBLE_2_TYPE(BIN_PREAMBLE_AMBLE_TYPE));
++   }
++
++   if (CHIP >= A7XX) {
++      if (amble_per_cb) {
++         tu7_thread_control(cs, CP_SET_THREAD_BV);
++
++         tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
++         tu_cs_emit_qw(cs, cmd->device->bin_preamble_bv_entry.bo->iova +
++                           cmd->device->bin_preamble_bv_entry.offset);
++         tu_cs_emit(cs, CP_SET_AMBLE_2_DWORDS(cmd->device->bin_preamble_bv_entry.size /
++                                              sizeof(uint32_t)) |
++                        CP_SET_AMBLE_2_TYPE(BIN_PREAMBLE_AMBLE_TYPE));
++      }
+ 
+       tu7_thread_control(cs, CP_SET_THREAD_BOTH);
+ 
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+index 4df89f14920..4ce12553892 100644
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -441,6 +441,13 @@ struct tu_device
+ 
+    struct tu_cs_entry bin_preamble_entry, bin_preamble_bv_entry;
+ 
++   /* 0065: the two BIN_PREAMBLE_AMBLE_TYPE registrations above, as one device-constant
++    * stream that tu_queue_submit() puts at the head of every submit.  Empty (size 0) means
++    * "not available", and tu_init_hw() then registers them per command buffer, which is also
++    * what TU_DEBUG=amble_per_cb forces.
++    */
++   struct tu_cs_entry amble_setup_entry;
++
+    struct tu_cs_entry switch_away_amble_entry, switch_back_amble_entry;
+ 
+    struct tu_bo *vis_stream_bo;
+diff --git a/src/freedreno/vulkan/tu_queue.cc b/src/freedreno/vulkan/tu_queue.cc
+index 87f9195356d..57f5caa701a 100644
+--- a/src/freedreno/vulkan/tu_queue.cc
++++ b/src/freedreno/vulkan/tu_queue.cc
+@@ -477,6 +477,14 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+          device, cmd_buffers, cmdbuf_count, &u_trace_submission_data);
+    }
+ 
++   /* 0065: the BIN_PREAMBLE amble registrations used to be repeated by every command buffer
++    * in the submit (tu_init_hw at vkBeginCommandBuffer time), which for the vkd3d-proton
++    * shape - one command buffer per D3D12 command list - is one 8-dword pair per buffer.  They
++    * name device-constant state, so one copy at the head of the chain covers all of them.
++    */
++   if (device->amble_setup_entry.size > 0 && !TU_DEBUG(AMBLE_PER_CB))
++      submit_add_entries(device, submit, &dump_cmds, &device->amble_setup_entry, 1);
++
+    for (uint32_t i = 0; i < cmdbuf_count; i++) {
+       struct tu_cmd_buffer *cmd_buffer = cmd_buffers[i];
+       struct tu_cs *cs = &cmd_buffer->cs;
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 12b7981e9e8..426c6ce014e 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -58,6 +58,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
+    { "wait_tile_end", TU_DEBUG_WAIT_TILE_END },
++   { "amble_per_cb", TU_DEBUG_AMBLE_PER_CB },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index acf4c28828d..b22cb42fb46 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -76,6 +76,7 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
+    TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
+    TU_DEBUG_WAIT_TILE_END            = BITFIELD64_BIT(39),
++   TU_DEBUG_AMBLE_PER_CB             = BITFIELD64_BIT(40),
+ };
+ 
+ struct tu_env {
+-- 
+2.56.0
+

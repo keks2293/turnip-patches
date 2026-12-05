@@ -217,6 +217,33 @@ The generator keeps the first ten characters (`" (git-adb5358d55)"`), so the che
 included by `tu_device.cc` and `freedreno_uuid.c` in this configuration, so the rebuild is
 small - and it gives every build its own pipeline-cache UUID.
 
+## A candidate build, and its incremental form
+
+A measurement needs a tree and a library that provably match, so
+`scripts/build-candidate.sh` is the host half of `scripts/build-turnip-mesa27.sh`: it decides
+the mounts once (build directory on tmpfs, ccache on disk, artefacts to `OUT`), passes
+`MESA_GIT_SHA1_OVERRIDE=<commit>`, and reads the identity back out of the copied `.so` before
+printing anything - in python, because this host has no `nm`, `strings`, `readelf` or `zip`
+(`scripts/elf-undefined-symbols.py` is the same trick for undefined symbols). It refuses when
+the baked identity is not the commit it passed: that is the failure above, and no other output
+distinguishes it from an edit that never compiled.
+
+```sh
+SRC=/var/home/armada/opencode/mesa27-amble0065 OUT=out/amble0065 \
+  scripts/build-candidate.sh                            # ~12 min cold at -j2
+SRC=... OUT=... EXTRA_MESON_OPTS='tools=freedreno' \
+  scripts/build-candidate.sh src/freedreno/decode/cffdump   # cffdump in the same run
+```
+
+Pass extra meson options through `EXTRA_MESON_OPTS` rather than running `meson configure`
+afterwards: a reconfigure runs without the override, and ninja then rewrites `git_sha1.h` from
+git and relinks, so the `.so` ends up carrying the tree's real sha instead of the pinned one.
+
+For a one-line edit `scripts/rebuild-candidate.sh` reruns ninja in the existing build directory
+(a minute rather than nine). It does the `touch -d @0 PHONY` and the `git_sha1.h` deletion
+itself, warns when the tree is dirty (then `git-<sha>` does not describe the bytes), prints the
+identity it found, and reports `unchanged` when the sha256 did not move.
+
 ## Probes and tests
 
 ```sh

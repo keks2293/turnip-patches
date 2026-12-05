@@ -54,9 +54,14 @@ meson setup /out/build /src \
     -Dllvm=disabled \
     -Dvalgrind=disabled \
     -Dlibunwind=disabled \
-    -Dbuild-tests=false
+    -Dbuild-tests=false \
+    ${EXTRA_MESON_OPTS:-}
 
-ninja -C /out/build -j"$JOBS" src/freedreno/vulkan/libvulkan_freedreno.so
+# EXTRA_TARGETS: anything else the caller needs out of the same build tree, e.g.
+# src/freedreno/decode/cffdump for an RD dump census. Asking for it in a second
+# container run would hit the git_sha1.h/PHONY skip (docs/build.md), so it rides
+# along here, where MESA_GIT_SHA1_OVERRIDE is still in the environment.
+ninja -C /out/build -j"$JOBS" src/freedreno/vulkan/libvulkan_freedreno.so ${EXTRA_TARGETS:-}
 
 SO=/out/build/src/freedreno/vulkan/libvulkan_freedreno.so
 # KMD diagnostics: an msm build imports drmGetVersion, a kgsl one has the

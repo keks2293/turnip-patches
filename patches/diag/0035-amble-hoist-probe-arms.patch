@@ -1,0 +1,195 @@
+Price the pieces the per-submit AMBLE hoist leaves in the prologue.
+
+patches/candidate/0065-turnip-bin-ambles-per-submit.patch moves the two
+BIN_PREAMBLE_AMBLE_TYPE registrations out of tu_init_hw() into one entry at the head of
+every submit. On a 64-command-buffer submit that removes 126 CP_SET_AMBLE and 61
+CP_THREAD_CONTROL and changes gpu_ns by +1.98% or -1.16%, depending on whether the buffers
+carry a pass - while patches/diag/0034-prologue-arms.patch's noprol_bin_once, which drops
+the same two registrations without adding an entry, measured -1.9 us per buffer. Three
+things differ between the two shapes, and each gets an arm so the discrepancy is settled by
+measurement rather than by argument:
+
+  probe_no_head       do not add the entry to the submit (the BV bank is then never
+                      programmed: a lower bound on the entry's cost, nothing more)
+  probe_no_both       do not emit CP_SET_THREAD_BOTH in tu_init_hw(), so the prologue stops
+                      addressing the BV thread's predicate and AMBLE banks at all
+  probe_no_mask       do not emit the vertex-stats CP_REG_TEST
+
+TU_DEBUG=amble_per_cb (bit 40, from 0065) restores the per-command-buffer registration, so
+one library carries both the old shape and the new one and every A/B is a library against
+itself through the environment.
+
+Two further arms ask the question a shippable change would have to answer - whether BV's
+banks can be programmed without a CP_SET_THREAD_BOTH, since the only arm that recovers the
+1.9 us is the one that stops programming them:
+
+  probe_mask_threads  program the vertex-stats mask on the current thread and then on BV,
+                      one thread switch, instead of once on both
+  probe_block_threads do the same for the PREAMBLE/POSTAMBLE pair, which needs the pair
+                      extracted into tu_emit_switch_ambles() so it can run once per thread
+
+Diagnostic only: never part of a release tree. Applies on top of
+patches/candidate/0065-turnip-bin-ambles-per-submit.patch; used by
+results/rp-many-cb-amble-hoist.log.
+---
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 8580141cb64..fe658b22188 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -2520,6 +2520,38 @@ tu_emit_bin_preamble(struct tu_device *dev, struct tu_cs *cs, bool bv)
+    }
+ }
+ 
++/* The PREAMBLE/POSTAMBLE pair of tu_init_hw(): the autotune's preemption-latency tracking
++ * ambles when it armed them for this command buffer, a null payload when it did not.  Those
++ * banks are per thread, so the caller decides which thread is programmed by having set the
++ * CP's thread beforehand.
++ */
++static void
++tu_emit_switch_ambles(struct tu_device *dev, struct tu_cs *cs,
++                      bool track_preempt_latency)
++{
++   if (dev->switch_back_amble_entry.size > 0 && track_preempt_latency) {
++      tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
++      tu_cs_emit_qw(cs, dev->switch_back_amble_entry.bo->iova + dev->switch_back_amble_entry.offset);
++      tu_cs_emit(cs, CP_SET_AMBLE_2_DWORDS(dev->switch_back_amble_entry.size / sizeof(uint32_t)) |
++                        CP_SET_AMBLE_2_TYPE(PREAMBLE_AMBLE_TYPE));
++   } else {
++      tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
++      tu_cs_emit_qw(cs, 0);
++      tu_cs_emit(cs, CP_SET_AMBLE_2_TYPE(PREAMBLE_AMBLE_TYPE));
++   }
++
++   if (dev->switch_away_amble_entry.size > 0 && track_preempt_latency) {
++      tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
++      tu_cs_emit_qw(cs, dev->switch_away_amble_entry.bo->iova + dev->switch_away_amble_entry.offset);
++      tu_cs_emit(cs, CP_SET_AMBLE_2_DWORDS(dev->switch_away_amble_entry.size / sizeof(uint32_t)) |
++                        CP_SET_AMBLE_2_TYPE(POSTAMBLE_AMBLE_TYPE));
++   } else {
++      tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
++      tu_cs_emit_qw(cs, 0);
++      tu_cs_emit(cs, CP_SET_AMBLE_2_TYPE(POSTAMBLE_AMBLE_TYPE));
++   }
++}
++
+ /* 0065: the two BIN_PREAMBLE_AMBLE_TYPE registrations, in the order and thread state
+  * tu_init_hw() used to issue them in.  Both operands are device-constant - the two preamble
+  * BOs and their sizes - so the whole pair can be recorded once here and replayed once per
+@@ -2755,35 +2787,42 @@ tu_init_hw(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+                         CP_SET_AMBLE_2_TYPE(BIN_PREAMBLE_AMBLE_TYPE));
+       }
+ 
+-      tu7_thread_control(cs, CP_SET_THREAD_BOTH);
++      /* DIAGNOSTIC ARMS, not for a release tree.  The candidate removes two CP_SET_AMBLE
++       * and one CP_SET_THREAD_BV per command buffer and buys nothing, while
++       * patches/diag/0034-prologue-arms.patch's noprol_bin_once - the same two
++       * registrations, minus the CP_SET_THREAD_BOTH below, and with no entry added to the
++       * submit - measured -1.9 us per buffer.  The two things left to blame are exactly the
++       * BOTH below (kept here because the predicate mask has to be programmed on both
++       * threads) and the per-submit head entry, so each gets an arm.
++       */
++      if (TU_DEBUG(PROBE_MASK_THREADS)) {
++         tu7_set_pred_mask(cs, (1u << TU_PREDICATE_VTX_STATS_RUNNING) |
++                               (1u << TU_PREDICATE_VTX_STATS_NOT_RUNNING),
++                               (1u << TU_PREDICATE_VTX_STATS_NOT_RUNNING));
+ 
+-      tu7_set_pred_mask(cs, (1u << TU_PREDICATE_VTX_STATS_RUNNING) |
+-                            (1u << TU_PREDICATE_VTX_STATS_NOT_RUNNING),
+-                            (1u << TU_PREDICATE_VTX_STATS_NOT_RUNNING));
+-   }
++         tu7_thread_control(cs, CP_SET_THREAD_BV);
+ 
+-   if (dev->switch_back_amble_entry.size > 0 && track_preempt_latency) {
+-      tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
+-      tu_cs_emit_qw(cs, dev->switch_back_amble_entry.bo->iova + dev->switch_back_amble_entry.offset);
+-      tu_cs_emit(cs, CP_SET_AMBLE_2_DWORDS(dev->switch_back_amble_entry.size / sizeof(uint32_t)) |
+-                        CP_SET_AMBLE_2_TYPE(PREAMBLE_AMBLE_TYPE));
+-   } else {
+-      tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
+-      tu_cs_emit_qw(cs, 0);
+-      tu_cs_emit(cs, CP_SET_AMBLE_2_TYPE(PREAMBLE_AMBLE_TYPE));
+-   }
+-   
+-   if (dev->switch_away_amble_entry.size > 0 && track_preempt_latency) {
+-      tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
+-      tu_cs_emit_qw(cs, dev->switch_away_amble_entry.bo->iova + dev->switch_away_amble_entry.offset);
+-      tu_cs_emit(cs, CP_SET_AMBLE_2_DWORDS(dev->switch_away_amble_entry.size / sizeof(uint32_t)) |
+-                        CP_SET_AMBLE_2_TYPE(POSTAMBLE_AMBLE_TYPE));
+-   } else {
+-      tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
+-      tu_cs_emit_qw(cs, 0);
+-      tu_cs_emit(cs, CP_SET_AMBLE_2_TYPE(POSTAMBLE_AMBLE_TYPE));
++         tu7_set_pred_mask(cs, (1u << TU_PREDICATE_VTX_STATS_RUNNING) |
++                               (1u << TU_PREDICATE_VTX_STATS_NOT_RUNNING),
++                               (1u << TU_PREDICATE_VTX_STATS_NOT_RUNNING));
++
++         if (TU_DEBUG(PROBE_BLOCK_THREADS)) {
++            tu_emit_switch_ambles(dev, cs, track_preempt_latency);
++            tu7_thread_control(cs, CP_SET_THREAD_BR);
++         }
++      } else {
++         if (!TU_DEBUG(PROBE_NO_BOTH))
++            tu7_thread_control(cs, CP_SET_THREAD_BOTH);
++
++         if (!TU_DEBUG(PROBE_NO_MASK))
++            tu7_set_pred_mask(cs, (1u << TU_PREDICATE_VTX_STATS_RUNNING) |
++                                  (1u << TU_PREDICATE_VTX_STATS_NOT_RUNNING),
++                                  (1u << TU_PREDICATE_VTX_STATS_NOT_RUNNING));
++      }
+    }
+ 
++   tu_emit_switch_ambles(dev, cs, track_preempt_latency);
++
+    if (CHIP >= A7XX) {
+       tu7_set_thread_br_patchpoint(cmd, cs, false);
+    }
+diff --git a/src/freedreno/vulkan/tu_queue.cc b/src/freedreno/vulkan/tu_queue.cc
+index 57f5caa701a..50a556e1349 100644
+--- a/src/freedreno/vulkan/tu_queue.cc
++++ b/src/freedreno/vulkan/tu_queue.cc
+@@ -482,7 +482,8 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+     * shape - one command buffer per D3D12 command list - is one 8-dword pair per buffer.  They
+     * name device-constant state, so one copy at the head of the chain covers all of them.
+     */
+-   if (device->amble_setup_entry.size > 0 && !TU_DEBUG(AMBLE_PER_CB))
++   if (device->amble_setup_entry.size > 0 && !TU_DEBUG(AMBLE_PER_CB) &&
++       !TU_DEBUG(PROBE_NO_HEAD))   /* DIAGNOSTIC, see tu_init_hw */
+       submit_add_entries(device, submit, &dump_cmds, &device->amble_setup_entry, 1);
+ 
+    for (uint32_t i = 0; i < cmdbuf_count; i++) {
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 426c6ce014e..5f6f4b458c3 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -59,6 +59,11 @@ static const struct debug_control tu_debug_options[] = {
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
+    { "wait_tile_end", TU_DEBUG_WAIT_TILE_END },
+    { "amble_per_cb", TU_DEBUG_AMBLE_PER_CB },
++   { "probe_no_head", TU_DEBUG_PROBE_NO_HEAD },
++   { "probe_no_both", TU_DEBUG_PROBE_NO_BOTH },
++   { "probe_no_mask", TU_DEBUG_PROBE_NO_MASK },
++   { "probe_mask_threads", TU_DEBUG_PROBE_MASK_THREADS },
++   { "probe_block_threads", TU_DEBUG_PROBE_BLOCK_THREADS },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index b22cb42fb46..00574b08c0e 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -77,6 +77,15 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
+    TU_DEBUG_WAIT_TILE_END            = BITFIELD64_BIT(39),
+    TU_DEBUG_AMBLE_PER_CB             = BITFIELD64_BIT(40),
++   /* DIAGNOSTIC, for results/rp-many-cb-amble-hoist.log only: the pieces the per-submit
++    * AMBLE hoist differs by from patches/diag/0034's noprol_bin_once, and the two forms of
++    * programming the BV banks without a CP_SET_THREAD_BOTH.
++    */
++   TU_DEBUG_PROBE_NO_HEAD            = BITFIELD64_BIT(41),
++   TU_DEBUG_PROBE_NO_BOTH            = BITFIELD64_BIT(42),
++   TU_DEBUG_PROBE_NO_MASK            = BITFIELD64_BIT(43),
++   TU_DEBUG_PROBE_MASK_THREADS       = BITFIELD64_BIT(44),
++   TU_DEBUG_PROBE_BLOCK_THREADS      = BITFIELD64_BIT(45),
+ };
+ 
+ struct tu_env {

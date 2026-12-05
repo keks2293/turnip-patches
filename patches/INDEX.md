@@ -8,8 +8,8 @@ column: this table is a map, not a summary.
 
 - `patches/*.patch` (35) - the release set, applied in the order of
   `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries.
-- `patches/candidate/` (14) - measured, not shipped, in no release.
-- `patches/diag/` (28) - instrumented builds that prove a hypothesis or
+- `patches/candidate/` (15) - measured, not shipped, in no release.
+- `patches/diag/` (29) - instrumented builds that prove a hypothesis or
   price a mechanism. Index and verdicts: `patches/diag/README.md`.
 - `patches/armada/` (4) - device-image patches, substituted into the
   mesa spec by `image-build/build.sh`. Not driver work, never in a bundle:
@@ -108,6 +108,7 @@ the `numbers its own header names` column points at them.
 | **0046-turnip-depth-clear-range-setup** | Hoist invariant generic depth/stencil image clear setup out of the range loop. | yes | `dc235840b19`; alternative to 0045 - both refactor clear_image_event_blit(), so apply one of them; 0047 is the combined form of the two. | `results/rd-0046-counts.log` |
 | **0047-turnip-clear-range-setup-combined** | Hoist invariant generic image and depth/stencil clear range setup. | yes | `dc235840b19`; — | `results/rd-0047-counts.log` |
 | **0052-turnip-lrz-flip-once-per-tile-loop** | Emit the LRZ buffer flip once per tile loop instead of once per tile. | yes | `dc235840b19`; — | `results/rp-bench-vehicle.log` `results/rp-lrz-flip-packet-census.log` `scripts/run-lrz-tile-census.sh` `scripts/tile-resolve-gate.sh` |
+| **0065-turnip-bin-ambles-per-submit** | cmd: register the bin-preamble ambles once per submit instead of per command buffer | after `0061` | `adb5358d556`; — | `results/rp-many-cb-amble-hoist.log` `results/rp-many-cb-prologue.log` `docs/a740-driver-optimization-backlog.md` `patches/diag/0035-amble-hoist-probe-arms.patch` |
 
 A candidate that names another line is a file kept as it was measured: that commit is the tree it was written against, so the `applies onto the base` column is the answer to "what has to happen before this can be measured again" - most of them need nothing beyond a prefix of the release set, and the one marked `not on this base` needs its hunks redone.
 
