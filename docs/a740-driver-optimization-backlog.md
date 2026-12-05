@@ -582,6 +582,22 @@ Status 2026-11-30: flush/copy audit was completed in `turnip-patches/docs/a740-f
   `USES_GMEM`/`RM6_BIN_RENDER_END` is still open, and the measurement is one A740 with one
   kernel/firmware.  MSAA, compute and games are unmeasured; the probe shapes are the five-pass chain and
   the many-tile store->load chain.
+- **What upstream says about that contract, read 2026-12-05** (`drivers/gpu/drm/msm/adreno` at
+  torvalds/linux `28a23309c8e4`, 2026-12-05): `a7xx_preempt_start()` sets `a6xx_gpu->uses_gmem = 1` once, when preemption is
+  enabled (`a6xx_preempt.c:378`), and every preemption then applies
+  `A6XX_CP_CONTEXT_SWITCH_CNTL_USES_GMEM` to the switch (`a6xx_preempt.c:217-218`), next to
+  `SKIP_SAVE_RESTORE` (`:214-215`) and `LEVEL(preempt_level = 1)` (`:377`).  The kernel never
+  consults the per-IB `CP_SET_MARKER(USES_GMEM)` payload to decide that: GMEM is declared in use
+  for the whole GPU at every switch.  So GMEM consistency across a preemption is arranged at the
+  switch by the CP, not by a packet sequence inside the frame - which is what the tile-end wait
+  was never able to do either.  Combined with the marker's documented job (BIN_PREAMBLE restore
+  on a skipsaverestore switch, `adreno_pm4.xml`), the residual risk of this candidate narrows to
+  *register state on the skipsaverestore path*, whose owner is the BIN_PREAMBLE and not the wait.
+  That strengthens 0061 but does not close it: this is mainline msm, and Android runs KGSL, a
+  different driver with its own preemption.  The decisive test is on the device and costs no
+  rebuild, because the flag is reachable through the Android property fallback in
+  `os_get_android_option()`: `adb shell setprop debug.mesa.tu.debug wait_tile_end` restores the
+  wait in the shipped `.so`, and setting it back to empty drops it again.
 - **MSAA caveat, narrowed 2026-12-03**: the 0061 line is the *baseline arm* of the 4-layer MSAA store
   probe (byte-identical `bad_bytes=0`, hash `7eccacea860c9703`) and of the MSAA-focused CTS set
   (492 cases, 76 Pass / 0 Fail, 0 differences against the +0048 arm: `results/raw/cts-msaa-base-0048/`),
@@ -1059,6 +1075,25 @@ What is still open, in the order the evidence ranks it:
    and no change to the per-buffer stream can recover it.  What is left of this item is the
    per-submit `CP_CONTEXT_SWITCH_YIELD` plus timestamp and fence events, which no knob can
    suppress today; that is the only live piece, and it has to explain 3.9 us.
+   **The missing KMD statement, read off upstream 2026-12-05** (`drivers/gpu/drm/msm/adreno` at
+   torvalds/linux `28a23309c8e4`): the kernel registers its own amble with `CP_SET_AMBLE` inside
+   `a6xx_emit_set_pseudo_reg()` (`a6xx_gpu.c:444-481`, KMD_AMBLE_TYPE), and that function is
+   called from the submit path (`a6xx_gpu.c:509`, guarded by `gpu->nr_rings > 1`) - i.e. the
+   kernel's own unit for an amble registration is **once per submit on the ring**, not once per
+   work item, and it is considered necessary only where contexts can actually be switched.
+   Preemption on these generations runs with `skip_save_restore = 1` (`a6xx_preempt.c:379`,
+   applied at `a6xx_preempt.c:215` as `A6XX_CP_CONTEXT_SWITCH_CNTL_SKIP_SAVE_RESTORE`), which is
+   why the amble IB has to exist at all.  So the upstream-shaped form of this hoist is **once
+   per submit at the head of the chain**, matching the kernel's convention, not the record-time
+   per-device flag that section 9 correctly rejected; turnip today emits all four registrations
+   per command buffer inside `tu_init_hw()` (`tu_cmd_buffer.cc:2677-2718`, the two device BOs
+   `bin_preamble_entry`/`bin_preamble_bv_entry` plus the switch-back/switch-away pair), and the
+   priced prize is 1.92-1.97 us times (command buffers per submit - 1) - ~120 us on the
+   64-buffers-in-one-submit arm (633 281 ns), which is the vkd3d-proton shape.  What upstream
+   does *not* settle: whether a userspace PREAMBLE registration survives a skipsaverestore
+   preemption without re-issue (the kernel re-issues its own every submit, which is consistent
+   with either answer), and KGSL, which is a different driver.  Those two are what a shipping
+   decision still rests on, on top of the gates, which are blind to the registers.
 3. **The two-frame-late samples counter** (open section above): every pass is decided as if draws
    were free until the counter arrives; the fix direction is a bound on the draw term, not a
    longer history.  **Closed 2026-12-05 in both directions** (`results/rp-mode-counter-skip.log`,
