@@ -463,7 +463,7 @@ Status 2026-11-30: flush/copy audit was completed in `turnip-patches/docs/a740-f
 - **Expected command-stream delta**: per gmem renderpass with an LRZ image and N emitted tiles, `CP_COND_REG_EXEC` −(2N−1), `CP_REG_TEST` −(N+1), `CP_EVENT_WRITE7` −(N−1), total −(12N−1) dwords; with `reuse_previous_state` only the predicate clears, −(N+1) `CP_REG_TEST` and −(4N+4) dwords; nothing changes on A6XX. `event LRZ_FLIP_BUFFER` count must not move.
 - **Gate, packet half (2026-12-02): run and confirmed.** `scripts/rp-cs-census.sh` + `scripts/rp-cs-census-report.py` (`results/rp-lrz-flip-packet-census.log`) decode one steady-state frame per arm with `cffdump` built from the same tree. The arms are `out/mode-replay-k2m` (base + 0051 + 0050 + 0053 with the flag off, which no forced mode consults) and `out/lrz-tile-flip`, so the difference between them is 0052 alone. One pass at `vsc_tile_count` = 5: `CP_COND_REG_EXEC` -9, `CP_REG_TEST` -6, `CP_EVENT_WRITE7` -4, total -59 dwords, i.e. `-(2N-1)`, `-(N+1)`, `-(N-1)`, `-(12N-1)` exactly. The chain frame: -26 / -19 / -12 and -178 dwords, which decomposes pass by pass into the two passes that flip (2 + 12 tiles) and the `LOAD_OP_LOAD` pass that only loses its predicate clears (2 tiles, -3 `CP_REG_TEST`, -12 dwords). Re-decoding a cell reproduces the decoded text byte for byte. The gate's own expectation that `event LRZ_FLIP_BUFFER` not change count was wrong - the base emits it per tile, 16 -> 4 in the chain frame - and is corrected in the audit.
 - **Gate, GPU half: null, as 12.4 of the audit already found.** ABBA on this pair (`results/raw/rp-bench/gmem-lrz-flip-0052-s{0,2}`, clock-clean medians): 225 729 -> 225 937 ns on the single pass (+0.1%, 0.2x the floor) and 776 979 -> 776 354 ns on the chain (-0.1%, 0.06x). `cpu_ns` is unreadable at this size on this host (baseline arm of the chain: 907, 1131, 1611 us over three rounds). No performance claim, and none is needed: the change is 19 packets and 59 dwords per frame of command stream that cannot execute.
-- **Gate, functional half: open, and the tool for it is broken.** `tests/a740-lrz-tile-probe.c` fails all four of its cases (`color_bad`/`depth_bad` at 100%) on the unpatched baseline driver, measured 2026-12-02, while `a740-clear-attachments-probe` passes on the same driver - so the probe was never validated and cannot have validated anything. Before 0052 can ship: fix the probe (its own readback expectations, not the driver), then the depth/LOS subsets of CTS. The runtime behaviour of the change is expected to be identical (the base's flip was already predicated to the first tile), which is exactly why a functional gate rather than a performance one is what decides it.
+- **Gate, functional half: closed as unreachable, 2026-12-06** (`results/lrz-tile-probe-diagnosis.log`). `tests/a740-lrz-tile-probe.c` failed all four cases on the unpatched baseline. Two causes, one in the probe and one not: its expected colour word for the blue draw was built in R8G8B8A8 order (0xffc08040) for a B8G8R8A8_UNORM attachment, so all four cases failed on colour before anything else could be seen - fixed, and the three single-pass cases are now exact on colour, including `reject-behind`, which shows depth testing itself works. The depth half cannot pass at all: after a render pass, a D32_SFLOAT attachment copies out as zero words on the release line and on stock 27.0.0-devel alike (0 of 65 536 non-zero, and none still holding the 0xa5 pre-fill, so the copy ran and read an empty surface), unchanged by `TU_DEBUG=sysmem`, `nolz`, `nolrz`, `noubwc`, with the RD dump showing the copy using the attachment's own base, pitch and TILE6_3 tile mode. The same copy recipe passes when the depth was written by `vkCmdClearDepthStencilImage` (`a740-lrz-clear-probe`, `a740-depth-clear-mips-probe`), so the probe cannot be repaired into a gate from its own side, and it says so in its header now. Nothing is blocked: 0052 stays not shipped on its GPU number, the resolve/depth-store hazard it was written against is what `scripts/tile-resolve-gate.sh` checks (colour of a five-pass chain, 78 192 640 000 pixel checks, baseline first), and a depth surface read through a second route is a Mesa correctness question, not a lever.
 - **Relations**: independent of 0050 and 0051 (disjoint files). Audit item L-1 in `docs/a740-code-audit-2026-12-01.md` section 8; the candidate now rests on the functional gate only: the packets are verified and the GPU does not care, so the question is whether the driver-side flag reproduces the CP predicate bit's lifetime (suspend/resume, `reuse_previous_state`, secondaries), not whether it is worth anything.
 
 ## 0054 Lock reachability for sub-millisecond renderpasses (A740, 2026-12-02) - built, measured, **rejected**
@@ -1137,8 +1137,20 @@ What is still open, in the order the evidence ranks it:
    and the one towards GMEM (`sp*px > 11/10*gp*px + tile_charge`) is met by 0 of 712 recorded
    decisions, because the per-tile charge outweighs the per-pixel attachment term by a factor of
    ten.  The blind frames cost what 12.28 measured and nothing more.
-4. **Broken gates before new candidates**: 0052's functional gate (`a740-lrz-tile-probe` fails on
-   the unpatched baseline, so it validates nothing - the probe that stranded 0052, now replaceable
-   by `scripts/tile-resolve-gate.sh`, which passes baseline first); the 0044 probe baseline
-   failure; 0043 still has no GPU number.
+4. **Broken gates before new candidates** - one of the three closed, 2026-12-06:
+   0052's functional gate was `a740-lrz-tile-probe`, which failed on the
+   unpatched baseline and so validated nothing.  Diagnosed
+   (`results/lrz-tile-probe-diagnosis.log`): part of the failure was the probe's
+   own colour expectation in the wrong byte order (fixed, three of four cases
+   now exact on colour), and the rest is that this driver copies a render-pass
+   D32_SFLOAT attachment out as zeros on stock Mesa too, which no change inside
+   the probe can fix.  The gate is therefore not repairable and not needed:
+   `scripts/tile-resolve-gate.sh` covers the same hazard and passes baseline
+   first.  Still open here: the 0044 probe baseline failure; 0043 still has no
+   GPU number.
+5. **A depth surface read by a second route** (new, from the same diagnosis):
+   prove whether the Z content a gen7 render pass leaves in memory is what an
+   A2D copy reads, by sampling the attachment in a shader instead of copying it.
+   Correctness, not performance, and it decides whether any future depth-correct
+   gate is possible here at all.
 

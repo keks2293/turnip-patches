@@ -24,6 +24,28 @@
  *
  * Packet counts are collected separately from RD dumps of this probe (see
  * docs/a740-packet-count-evidence.md for the cffdump recipe).
+ *
+ * STATUS (2026-12-06): this probe is not a gate, and what it fails on is not
+ * the driver change it was written for.  Two separate things:
+ *
+ *  - The expected colour word was built the wrong way round: R=64,G=128,B=192
+ *    in B8G8R8A8_UNORM reads back as the little-endian uint32 0xFF4080C0, and
+ *    the literal here was 0xFFC08040, which is the R8G8B8A8 order.  With that
+ *    fixed, the three single-renderpass cases match on colour.
+ *  - The depth half cannot pass on this driver at all.  After a render pass, a
+ *    D32_SFLOAT depth attachment copies out as zero words - every word, on the
+ *    release line and on stock 27.0.0-devel alike, with TU_DEBUG=sysmem, nolrz
+ *    and noubwc - while the RD dump shows the copy reading the attachment's own
+ *    base, pitch and TILE6_3 tile mode, and the same copy recipe passes when
+ *    the depth was written by vkCmdClearDepthStencilImage
+ *    (tests/a740-lrz-clear-probe.c).  A render pass that then LOADs that depth
+ *    behaves as if the surface held 0, which is why load-reuses-lrz loses its
+ *    colour too.  The diagnosis, with the dump excerpts and the toggles tried,
+ *    is results/lrz-tile-probe-diagnosis.log.
+ *
+ * Until that is understood, the LRZ hazard this probe was written for is gated
+ * by scripts/tile-resolve-gate.sh, which checks the colour a resolve produced
+ * and passes its own baseline first.
  */
 
 #include <stdbool.h>
@@ -80,7 +102,7 @@ struct case_desc {
 static const struct draw draw_c1 = {
    .z = 0.0f,
    .color = { 64.0f / 255.0f, 128.0f / 255.0f, 192.0f / 255.0f, 1.0f },
-   .rgba_bytes = 0xFFC08040u, /* B=192 G=128 R=64 A=255 */
+   .rgba_bytes = 0xFF4080C0u, /* R=64 G=128 B=192 A=255, little-endian over B8G8R8A8 */
 };
 static const struct draw draw_c2 = {
    .z = 0.5f, /* behind draw_c1 with COMPARE_OP_LESS -> must be rejected */
@@ -286,6 +308,10 @@ create_readback (struct fixture *fx, VkBuffer *buffer, VkDeviceMemory *memory,
    CHECK(vkAllocateMemory(fx->dev, &ai, NULL, memory));
    CHECK(vkBindBufferMemory(fx->dev, *buffer, *memory, 0));
    CHECK(vkMapMemory(fx->dev, *memory, 0, VK_WHOLE_SIZE, 0, map));
+   /* Fill with a pattern the render pass cannot produce. Without it, a copy that
+    * wrote nothing and a copy that wrote zeros look the same, and that difference
+    * is the whole question when a case reports 100% bad. */
+   memset(*map, 0xa5, (size_t) MAX_W * MAX_H * 4);
 }
 
 static VkRenderPass
@@ -588,6 +614,34 @@ run_case (struct fixture *fx, const struct case_desc *c)
 
    for (unsigned i = 0; i < c->nrps; i++)
       record_renderpass(fx, cb, c, &c->rps[i]);
+   CHECK(vkEndCommandBuffer(cb));
+
+   VkSubmitInfo render_submit = {
+      .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+      .commandBufferCount = 1,
+      .pCommandBuffers = &cb,
+   };
+   CHECK(vkQueueSubmit(fx->queue, 1, &render_submit, VK_NULL_HANDLE));
+   CHECK(vkQueueWaitIdle(fx->queue));
+
+   /* The readback is recorded in its own command buffer and submitted after the
+    * render passes have finished, the recipe of the two depth probes that pass
+    * on this device (a740-lrz-clear-probe, a740-depth-clear-mips-probe). It
+    * makes no difference here: with the copy in the same command buffer as the
+    * passes, and with it in a second submit, the depth aspect reads back as
+    * zeros either way, on the release line and on stock (see
+    * results/lrz-tile-probe-diagnosis.log). */
+   VkCommandBuffer rcb;
+   CHECK(vkAllocateCommandBuffers(fx->dev, &(VkCommandBufferAllocateInfo) {
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+      .commandPool = fx->pool,
+      .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+      .commandBufferCount = 1,
+   }, &rcb));
+   CHECK(vkBeginCommandBuffer(rcb, &(VkCommandBufferBeginInfo) {
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+   }));
 
    const VkImageMemoryBarrier to_transfer[2] = {
       [0] =
@@ -623,8 +677,8 @@ run_case (struct fixture *fx, const struct case_desc *c)
             },
          },
    };
-   vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                                VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+   vkCmdPipelineBarrier(rcb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                   VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 2,
                         to_transfer);
 
@@ -632,7 +686,7 @@ run_case (struct fixture *fx, const struct case_desc *c)
       .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
       .layerCount = 1,
    };
-   vkCmdCopyImageToBuffer(cb, fx->color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+   vkCmdCopyImageToBuffer(rcb, fx->color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                           fx->color_buf, 1,
                           &(VkBufferImageCopy){
                              .bufferRowLength = c->width,
@@ -640,7 +694,7 @@ run_case (struct fixture *fx, const struct case_desc *c)
                              .imageSubresource = sub,
                              .imageExtent = { c->width, c->height },
                           });
-   vkCmdCopyImageToBuffer(cb, fx->depth, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+   vkCmdCopyImageToBuffer(rcb, fx->depth, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                           fx->depth_buf, 1,
                           &(VkBufferImageCopy){
                              .bufferRowLength = c->width,
@@ -652,12 +706,12 @@ run_case (struct fixture *fx, const struct case_desc *c)
                                 },
                              .imageExtent = { c->width, c->height },
                           });
-   CHECK(vkEndCommandBuffer(cb));
+   CHECK(vkEndCommandBuffer(rcb));
 
    VkSubmitInfo submit = {
       .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
       .commandBufferCount = 1,
-      .pCommandBuffers = &cb,
+      .pCommandBuffers = &rcb,
    };
    CHECK(vkQueueSubmit(fx->queue, 1, &submit, VK_NULL_HANDLE));
    CHECK(vkQueueWaitIdle(fx->queue));
@@ -668,11 +722,51 @@ run_case (struct fixture *fx, const struct case_desc *c)
    const uint32_t want_depth = expected_depth_bits(c->want);
    const uint32_t *color = fx->color_map;
    const uint32_t *depth = fx->depth_map;
+   /* What was actually read is printed per aspect, because a probe that only
+    * says "100% bad" cannot tell a broken expectation from a broken readback:
+    * 100% of the pixels disagree in exactly the same way when the copy wrote
+    * nothing, when the surface is empty, and when the expectation itself has
+    * the wrong byte order. */
+   uint32_t got_color = 0, got_depth = 0, color_at = 0, depth_at = 0;
    for (uint32_t y = 0; y < c->height; y++) {
       for (uint32_t x = 0; x < c->width; x++) {
-         color_bad += color[y * c->width + x] != want_color;
-         depth_bad += depth[y * c->width + x] != want_depth;
+         const uint32_t i = y * c->width + x;
+         if (color[i] != want_color && !color_bad) {
+            got_color = color[i];
+            color_at = i;
+         }
+         if (depth[i] != want_depth && !depth_bad) {
+            got_depth = depth[i];
+            depth_at = i;
+         }
+         color_bad += color[i] != want_color;
+         depth_bad += depth[i] != want_depth;
       }
+   }
+   const uint32_t npix = c->width * c->height;
+   if (color_bad) {
+      printf("     color: first mismatch at px %u, got 0x%08x want 0x%08x\n",
+             color_at, got_color, want_color);
+   }
+   if (depth_bad) {
+      /* The shapes a failed depth readback comes in, told apart: a word still
+       * equal to 0xa5a5a5a5 is what create_readback() filled the buffer with
+       * before the first case, so the copy did not write that pixel; all words
+       * zero means the copy ran and read an empty surface; anything else means
+       * it read the right buffer with the wrong layout or scale.  Only the
+       * first case can show the sentinel, later cases see the previous copy. */
+      unsigned nz = 0, untouched = 0;
+      for (uint32_t i = 0; i < npix; i++) {
+         nz += depth[i] != 0;
+         untouched += depth[i] == 0xa5a5a5a5u;
+      }
+      printf("     depth: first mismatch at px %u, got 0x%08x want 0x%08x\n",
+             depth_at, got_depth, want_depth);
+      printf("     depth: nonzero %u/%u, still 0xa5a5a5a5 %u, first 8:", nz,
+             npix, untouched);
+      for (uint32_t i = 0; i < 8 && i < npix; i++)
+         printf(" 0x%08x", depth[i]);
+      printf("\n");
    }
 
    bool ok = color_bad == 0 && depth_bad == 0;

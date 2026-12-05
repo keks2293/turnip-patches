@@ -1,0 +1,162 @@
+Why tests/a740-lrz-tile-probe.c fails on an unpatched driver: one probe bug
+fixed, and one depth readback that returns zeros on stock Mesa too.  Not a
+gate; not evidence about LRZ.
+================================================================================
+
+2026-12-06.  Backlog item "broken gates before new candidates" names this probe
+first: it fails all four cases on the unpatched baseline, so it validates
+nothing, and it is the functional gate candidate 0052 (LRZ buffer flip once per
+tile loop) was stranded on.  This is what it takes to get to the bottom of
+that, and the answer is that the probe cannot be repaired into a gate by
+changes inside the probe.
+
+Library under test
+------------------
+  stock     out/stock27/libvulkan_freedreno.so   upstream 27.0.0-devel, no patches
+  release   out/p65/libvulkan_freedreno.so       the shipped line (tag 27.0.0-devel-p65)
+  Both give byte-identical verdicts for every case and every toggle below, so
+  nothing here is a property of our patches.
+
+Step 1 - the probe's own bug, colour
+-------------------------------------
+All four cases reported colour_bad = width*height, 100% of pixels.  With the
+readback buffer pre-filled with 0xa5 (so a copy that wrote nothing is
+distinguishable from a copy that wrote something wrong) and the first mismatch
+printed with the value that was read:
+
+  color: first mismatch at px 0, got 0x00000000 want 0xffc08040     (before)
+  color: got 0xff4080c0 want 0xffc08040                             (before, cases 1-3)
+
+The draw colour is R=64/255, G=128/255, B=192/255 and the attachment is
+VK_FORMAT_B8G8R8A8_UNORM, so the bytes in memory are B,G,R,A = c0,80,40,ff and
+the little-endian word is 0xff4080c0.  The probe's literal was 0xffc08040,
+which is the R8G8B8A8 reading of the same channels.  Fixed in
+tests/a740-lrz-tile-probe.c (draw_c1.rgba_bytes); the other two literals in
+that file were already right, which is why this went unnoticed.
+
+After the fix, the three single-renderpass cases are exact on colour on both
+libraries:
+
+  case clear-onetile      256x256  rps=1  color_bad=0/65536    depth_bad=65536/65536
+  case clear-multitile    1024x1024 rps=1 color_bad=0/1048576  depth_bad=1048576/1048576
+  case reject-behind      1024x1024 rps=1 color_bad=0/1048576  depth_bad=1048576/1048576
+
+`reject-behind` matters on its own: its second draw is behind the first with
+COMPARE_OP_LESS and it is rejected, so depth testing itself works.
+
+Step 2 - the depth aspect reads back empty
+------------------------------------------
+Every depth word is 0x00000000, in every case, on both libraries:
+
+  depth: first mismatch at px 0, got 0x00000000 want 0x3f000000
+  depth: nonzero 0/65536, still 0xa5a5a5a5 0, first 8: 0x00000000 (x8)
+
+`still 0xa5a5a5a5 0` is the load-bearing half: the pre-fill is gone from every
+word, so the copy did run and did write the whole surface.  What it wrote is
+zero.  The surface, as the copy sees it, is empty - not stale, not scrambled,
+not mis-scaled (a wrong tile layout or pitch would move data around, and px(0,0)
+is the first sample of the first tile in either interpretation).
+
+Toggles, each a fresh run, all identical (stock library):
+
+  TU_DEBUG=(default)  zeros   nolrz  zeros   nolz  zeros   sysmem  zeros
+  TU_DEBUG=noubwc     zeros   noubwc,nolrz zeros
+
+so it is not LRZ, not the render mode, and not depth compression.  The
+`noubwc` arm is confirmed in the command stream, not assumed: with the flag set
+the render pass writes
+`RB_DEPTH_BUFFER_INFO: { TILEMODE = TILE6_3 | DEPTH_FORMAT = DEPTH6_32 }`
+where without it the same write carries `| LOSSLESSCOMPEN`.
+
+Telling the two possible culprits apart in the command stream (FD_RD_DUMP,
+decoded with cffdump from the amble0065 build tree; recipe in
+docs/a740-packet-count-evidence.md):
+
+  render submit (submit00000)
+      RB_A2D_CLEAR_COLOR_DW0: 0x3f800000                (the 1.0 depth clear)
+      RB_A2D_DEST_BUFFER_INFO: FMT6_32_FLOAT | TILE_MODE = TILE6_3
+      RB_A2D_DEST_BUFFER_BASE: 0x10042e000
+      RB_DEPTH_BUFFER_BASE:    0x10042e000              (the pass's own Z surface)
+      RB_DEPTH_FLAG_BUFFER_BASE: 0x10042a000            (its Z metadata plane)
+      ... one CP_DRAW_INDX_OFFSET, then the pass's end events
+      (no clear after the draw - the driver does not wipe the surface itself)
+  readback submit (submit00002)
+      TPL1_A2D_SRC_TEXTURE_BASE: 0x10042e000            (same base, TILE6_3,
+                                                         FMT6_32_FLOAT, pitch 4096)
+      RB_A2D_DEST_BUFFER_BASE:  0x100c40000             (the host buffer)
+
+So the copy reads the attachment's own base, its own pitch, and the tile mode
+the RB was configured with.  There is no address or stride mismatch to find
+here.
+
+The same copy recipe does work when the depth was not written by a render pass:
+tests/a740-lrz-clear-probe.c (vkCmdClearDepthStencilImage into a D32_SFLOAT,
+GENERAL -> TRANSFER_SRC, copy, read the map) passes on both libraries
+(`depth_bits=0x3e800000 bad_words=0`), as does tests/a740-depth-clear-mips-probe.c
+(8 mips, `bad_bytes=0`).  No probe in this repository has ever read back depth
+that a render pass had written, and the one that tries now fails identically on
+stock Mesa 27.0.0-devel.
+
+Two things are consistent with an empty surface, and nothing contradicts them:
+  - `load-reuses-lrz` renders a second pass with depth LOAD_OP_LOAD and a nearer
+    draw, which must be accepted; it is rejected and the surface keeps its clear
+    colour (color_bad = 1048576/1048576, got 0x00000000).  A surface holding 0
+    rejects it.  With TU_DEBUG=nolz the rejection stays, so it is the loaded
+    value, not LRZ.
+  - within a single pass, depth tests behave correctly (`reject-behind`), i.e.
+    the hardware's own view of the depth during the pass is fine.
+
+What is NOT concluded
+---------------------
+This is not proof of a Mesa bug, though it is the shape of one.  What is proven
+is narrower and enough for our purposes: the probe cannot check depth on this
+driver as written, so it cannot gate anything, and no verdict about 0052 or
+about LRZ can come from it.  The two surviving explanations both live in the
+driver, not in the probe:
+  - the Z content a render pass leaves in memory is not what the A2D copy reads
+    (a store or Z-metadata problem on gen7), or
+  - the copy's texture read of a TILE6_3/FMT6_32_FLOAT surface that the RB has
+    written is wrong, and the passing probes never reach it because nothing in
+    them lets the RB touch the surface.
+Telling those apart needs the depth surface read by a second route (a sampled
+depth look-up instead of an A2D copy), which is a new probe, and it is a Mesa
+correctness question rather than a performance one.
+
+What is done about the gate
+---------------------------
+Nothing is blocked by this.  Candidate 0052 stays not shipped on its GPU number
+(+0.1% / -0.1%, under 0.2x the floor, results/rp-bench-vehicle.log [5]), and the
+hazard it was written against - losing a resolve or a depth store across tiles -
+is covered by scripts/tile-resolve-gate.sh, which checks the *colour* a chain of
+five passes wrote (78 192 640 000 pixel checks) and passes its own baseline
+first.  tests/a740-lrz-tile-probe.c keeps its cases and now says in its header
+what it can and cannot show.
+
+Probe changes made here (all diagnostics, no behaviour change for a passing run):
+  - draw_c1.rgba_bytes corrected to 0xff4080c0, with the byte order spelled out;
+  - both readback buffers pre-filled with 0xa5 in create_readback();
+  - the mismatch report split per aspect, printing what was read, how many depth
+    words are non-zero, how many still hold the 0xa5 fill, and the first eight
+    depth words;
+  - the readback split into its own command buffer and submit, the recipe of the
+    two probes that pass.  It changes nothing (zeros either way) and the probe
+    says so rather than claiming it was the fix.
+
+Reproduce
+---------
+  podman run --rm -v $PWD/turnip-patches/tests:/work:Z \
+      -v $PWD/out/bench:/out:Z localhost/mesa-build-fedora44-wsi-glslang \
+      bash -c "dnf -y install vulkan-headers vulkan-loader-devel; cd /work && \
+      gcc -O2 -Wall -o /out/a740-lrz-tile-probe a740-lrz-tile-probe.c -lvulkan"
+  VK_ICD_FILENAMES=$PWD/out/stock27/freedreno_icd.hostout.json ./out/bench/a740-lrz-tile-probe
+  for d in nolrz nolz sysmem noubwc "noubwc,nolrz"; do
+      VK_ICD_FILENAMES=$PWD/out/stock27/freedreno_icd.hostout.json TU_DEBUG=$d \
+          ./out/bench/a740-lrz-tile-probe; done
+  # command stream:
+  VK_ICD_FILENAMES=$PWD/out/stock27/freedreno_icd.hostout.json \
+      FD_RD_DUMP=enable FD_RD_DUMP_PATH=/tmp/opencode/lrzrd ./out/bench/a740-lrz-tile-probe
+  podman run --rm -v /tmp/opencode/lrzrd:/rd:z \
+      -v /tmp/opencode/mesa27-amble0065-build:/mesa:z \
+      -v $PWD/mesa27-amble0065:/src:z localhost/mesa-build-fedora44-wsi-glslang \
+      bash -c 'for f in /rd/*.rd; do RNN_PATH=/src/src/freedreno/registers:/src/src/freedreno/registers/adreno \
+      /mesa/build/src/freedreno/decode/cffdump "$f"; done'
