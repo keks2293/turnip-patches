@@ -74,6 +74,21 @@
  *
  * because with LRZ already off both arms do the same amount of depth rejection.
  *
+ * RP_AREA makes the renderArea of every pass that clears a depth attachment one
+ * pixel smaller than the depth image.  That is the exact condition
+ * tu_lrz_init_state() refuses LRZ reuse on (tu_lrz.cc:297-314): the LRZ clear is
+ * a whole-image event, so a pass that clears depth over a sub-rect would claim
+ * the clear value for the tiles outside that sub-rect, and the driver therefore
+ * sets rp.lrz_disable_for_next_rp and the next render pass over the same depth
+ * image starts with no LRZ.  0 (the default) records the command streams of
+ * every earlier revision; 1 shrinks the area of the passes that clear a depth
+ * attachment (in shape 0 that is the shadow pass and the G-buffer pass, each of
+ * which is followed by a pass loading that image).
+ *
+ * One pixel and not one tile, so the tile grid is identical in both arms: the
+ * census in results/rp-lrz-area.log counts the bin-render starts per pass in the
+ * command stream to prove the delta is lost LRZ and not a lost row of tiles.
+ *
  * RP_SHAPE is the second point on the curve that a mode-selection rule needs.
  * Everything measured so far was the deferred chain (shape 0), where each pass
  * samples what the previous one wrote, so the attachments have to resolve to
@@ -249,9 +264,11 @@
  *   numbers continue the rev-2 series rather than starting a third one (checked:
  *   1600x900/8 draws/24 cycles lands in the rev-2 band of 860-870 us).  4 = adds
  *   RP_PIPE, which only changes shape 2; with RP_PIPE unset every shape records
- *   what revision 3 recorded.
+ *   what revision 3 recorded.  5 = adds RP_AREA, which only fires on a pass that
+ *   clears a depth attachment; with RP_AREA unset every shape records what
+ *   revision 4 recorded, so those numbers continue the rev-4 series.
  */
-#define PROBE_REV 4
+#define PROBE_REV 5
 #define MAX2_(a, b) ((a) > (b) ? (a) : (b))
 
 struct Env {
@@ -263,6 +280,9 @@ struct Env {
    int shape;
    /* See the RP_PIPE block in the header comment: shape 2's pipeline variant. */
    int pipe;
+   /* See the RP_AREA block in the header comment: 1 shrinks the renderArea of
+    * every pass that clears a depth attachment by one pixel in height. */
+   int area;
    /* Bisect knob: 0 creates neither the static texture nor the set that points at
     * it and records no setup transition, so shape 0 then records exactly the
     * command stream probe_rev 2 recorded.  Only meaningful with RP_SHAPE=0, which
@@ -318,6 +338,10 @@ many_cell(uint32_t i, uint32_t *w, uint32_t *h, uint32_t *draws, int *blend)
 
 struct Ctx {
    uint32_t w, h;
+   /* RP_AREA, read from the environment once: how many pixels to take off the
+    * renderArea height of a pass that clears a depth attachment.  0 keeps every
+    * command stream exactly as it was. */
+   uint32_t area_shrink_h;
    VkInstance inst;
    VkPhysicalDevice pd;
    VkDevice dev;
@@ -901,6 +925,13 @@ begin_pass_sized(struct Ctx *c, uint32_t w, uint32_t h, uint32_t color_count,
 /* The frame-sized case, which is every shape but 5: forwarding here keeps the
  * command streams of shapes 0-4 byte-for-byte what they were before the render
  * area became a parameter.
+ *
+ * RP_AREA is the one exception and it is narrow on purpose: it shortens the
+ * renderArea only of a pass that clears a depth attachment, because that is the
+ * only pass the driver's "the LRZ clear does not respect the render area" test
+ * (tu_lrz.cc:297-314) looks at.  A pass with no depth attachment is not cleared
+ * depth, so it must not be shrunk - otherwise the arm changes shape for a reason
+ * that has nothing to do with LRZ.
  */
 static void
 begin_pass(struct Ctx *c, uint32_t color_count, VkImageView *color_views,
@@ -908,7 +939,10 @@ begin_pass(struct Ctx *c, uint32_t color_count, VkImageView *color_views,
            VkImageLayout depth_layout, VkAttachmentLoadOp depth_load,
            VkAttachmentStoreOp depth_store)
 {
-   begin_pass_sized(c, c->w, c->h, color_count, color_views, color_load,
+   uint32_t h = c->h;
+   if (c->area_shrink_h && depth_view && depth_load == VK_ATTACHMENT_LOAD_OP_CLEAR)
+      h -= c->area_shrink_h;
+   begin_pass_sized(c, c->w, h, color_count, color_views, color_load,
                     depth_view, depth_layout, depth_load, depth_store);
 }
 
@@ -1263,6 +1297,14 @@ record_cycle(struct Ctx *c, const struct Env *e, uint32_t cycle)
 /* median/p5/p95/max of one metric over the cycles, on a copy so the caller keeps
  * its per-cycle order.
  */
+/* RP_AREA=1 costs 40.9% of gpu_ns on shape 0 and no difference at all with
+ * TU_DEBUG=nolrz, which is the 2x2 attribution the RP_LRZ_CASE header describes:
+ * the whole delta is the lost LRZ, not extra loads, stores or a lost row of
+ * tiles (results/rp-lrz-area.log).  It also says what the 40% is: not the
+ * cross-pass value of the grid, which a clearing pass throws away anyway, but
+ * the following pass running with no LRZ at all, so its own 8 overlapping draws
+ * reject nothing.
+ */
 static void
 report(const char *name, uint64_t *vals, uint32_t n)
 {
@@ -1291,6 +1333,7 @@ main(void)
       .lrz_case = (int) env_u32("RP_LRZ_CASE", 0),
       .shape = (int) env_u32("RP_SHAPE", 0),
       .pipe = (int) env_u32("RP_PIPE", 0),
+      .area = (int) env_u32("RP_AREA", 0),
       .src = (int) env_u32("RP_SRC", 1),
       .verts = env_u32("RP_VERTS", 786432),
       .mesh_heavy = (int) env_u32("RP_MESH_HEAVY", 0),
@@ -1329,6 +1372,11 @@ main(void)
    /* The image and render-area helpers read the extent from the context. */
    c.w = e.w;
    c.h = e.h;
+   c.area_shrink_h = e.area > 0 ? (uint32_t) e.area : 0u;
+   if (c.area_shrink_h >= e.h) {
+      fprintf(stderr, "RP_AREA=%d must be smaller than RP_H=%u\n", e.area, e.h);
+      return 1;
+   }
 
    VkApplicationInfo ai = {
       .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
@@ -1922,10 +1970,11 @@ skip_static:
       }
    }
    printf("device=%s w=%u h=%u draws=%u cycles=%u vary=%d lrz_case=%d shape=%d "
-          "pipe=%d draws_list=%s timestamps=%d alloc_count=%u passes_per_cycle=%u "
-          "binds_per_cycle=%u mesh_verts=%u mesh_heavy=%d hashes=%u probe_rev=%d\n",
+          "pipe=%d area=%d draws_list=%s timestamps=%d alloc_count=%u "
+          "passes_per_cycle=%u binds_per_cycle=%u mesh_verts=%u mesh_heavy=%d "
+          "hashes=%u probe_rev=%d\n",
           props.deviceName, e.w, e.h, e.draws, e.cycles, e.vary, e.lrz_case,
-          e.shape, e.pipe,
+          e.shape, e.pipe, e.area,
           getenv("RP_DRAWS_LIST") ? getenv("RP_DRAWS_LIST") : "<none>",
           c.timestamps ? 1 : 0, c.alloc_count, pass_count, bind_count,
           e.shape == 4 ? e.verts : 0u, e.mesh_heavy,

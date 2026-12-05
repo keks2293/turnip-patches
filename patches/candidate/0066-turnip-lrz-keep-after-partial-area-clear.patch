@@ -1,0 +1,66 @@
+From 2020e5843a988d09dc1e96399a23bb3b4117d8f1 Mon Sep 17 00:00:00 2001
+From: Ruslan Mitkov <rusik2293@gmail.com>
+Date: Sun, 6 Dec 2026 06:23:44 +0800
+Subject: [PATCH] vulkan: keep LRZ after a depth clear with a partial render
+ area
+
+tu_lrz_init_state() drops LRZ for the next renderpass whenever a pass clears
+depth over a render area smaller than the depth image, because the LRZ clear
+is a whole-image operation: the fast-clear flags it writes would describe
+depth that the pass did not clear, and the next pass loading that image would
+skip loading the tiles outside the area.
+
+The property that makes those flags wrong makes them unnecessary when the pass
+does not use fast clear at all: the clear then marks the whole fast-clear
+buffer dirty, which is correct for every tile outside the area, and it sets
+the direction to CUR_DIR_UNSET, which carries no information and therefore
+cannot reject a fragment. What survives is the direction the pass itself
+writes inside the render area, which the next renderpass can reuse exactly as
+it reuses a full-area clear.
+
+Measured on the many-tile vehicle (1600x900, 8 draws, 24 cycles, 680 MHz,
+9 rounds ABBA, records in results/rp-lrz-area.log): a one-pixel-shorter render
+area on the two depth-clearing passes costs 40.6% of gpu_ns on the p65 line
+(654 374 -> 920 156 ns), and this change recovers 26.5% of that (920 156 ->
+676 067 ns); the rest is the fast clear the pass forfeits. With a full render
+area nothing changes (-0.2%, inside the run-to-run spread). Attachment hashes
+match the old behaviour for the same render area and match the full-area run
+outside the one excluded row.
+
+Generated-by: LLM
+---
+ src/freedreno/vulkan/tu_lrz.cc | 14 +++++++++++---
+ 1 file changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_lrz.cc b/src/freedreno/vulkan/tu_lrz.cc
+index 92b24538f06..46bcd5ea5ac 100644
+--- a/src/freedreno/vulkan/tu_lrz.cc
++++ b/src/freedreno/vulkan/tu_lrz.cc
+@@ -301,13 +301,21 @@ tu_lrz_init_state(struct tu_cmd_buffer *cmd,
+          const VkRect2D *render_area = &cmd->state.render_areas[i];
+ 
+          /* The LRZ clear doesn't take render area into account and clears the whole LRZ image.
+-          * If the render area is smaller than the depth image, then clear corrupts the LRZ outside
+-          * of the render area and we won't be able to reuse LRZ in the next render pass.
++          * If the render area is smaller than the depth image, then the fast-clear flags it writes
++          * describe depth the pass did not clear, and a later pass that loads this depth would skip
++          * loading the tiles outside the render area.
++          *
++          * Forfeit fast clear for this pass instead of dropping LRZ for the next one.  Without fast
++          * clear the clear above marks the whole fast-clear buffer dirty, which is exactly right
++          * for the tiles outside the render area, while the direction this pass writes inside the
++          * area means what it says and the next pass may reuse it.  Reusing it is worth 26.5% of
++          * gpu_ns on the many-tile vehicle (results/rp-lrz-area.log), and what it costs is the fast
++          * clear of this one pass.
+           */
+          if (render_area->offset.x != 0 || render_area->offset.y != 0 ||
+              render_area->extent.width != view->vk.extent.width ||
+              render_area->extent.height != view->vk.extent.height) {
+-            cmd->state.rp.lrz_disable_for_next_rp = true;
++            cmd->state.lrz.fast_clear = false;
+             break;
+          }
+       }
+-- 
+2.56.0
+

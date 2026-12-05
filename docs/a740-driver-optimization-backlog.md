@@ -1154,3 +1154,20 @@ What is still open, in the order the evidence ranks it:
    Correctness, not performance, and it decides whether any future depth-correct
    gate is possible here at all.
 
+6. **LRZ after a partial-area depth clear** (new, 2026-12-06, priced and implemented):
+   `tu_lrz_init_state()` throws away LRZ for the next renderpass whenever the
+   pass clears depth over a render area smaller than the depth image, because
+   the LRZ clear covers the whole image and the fast-clear flags would describe
+   depth the pass did not clear.  What the flags cannot describe when the pass
+   forfeits fast clear they do not need to: the whole fast-clear buffer is
+   dirtied and the direction is `CUR_DIR_UNSET`, so every tile outside the area
+   is untestable, while the direction the pass writes inside the area survives.
+   Priced on the many-tile vehicle (1600x900, 8 draws, 24 cycles, ABBA, 680 MHz
+   only): a one-pixel-shorter area costs +40.6% gpu_ns (654 374 -> 920 156),
+   the candidate recovers 26.4% (out/p65 918 385 -> p66 build 676 249), and a
+   full area is inert (-0.2%, spread-limited).  Candidate
+   `patches/candidate/0066-turnip-lrz-keep-after-partial-area-clear.patch`;
+   `results/rp-lrz-area.log`.  Open next: no client was measured with this
+   shape yet (per-view render areas, split-screen, viewport-clipped shared
+   depth), so the release note claims the shape and not a frame average; the
+   remaining +3.3% against the full-area arm is the fast clear the pass gives up.

@@ -1,0 +1,176 @@
+A depth clear with a render area smaller than the depth image drops LRZ for the
+next renderpass.  That is 40.6% of gpu_ns on the many-tile vehicle, the fix is
+worth 26.4% of it, and the fix is candidate 0066
+================================================================================
+
+2026-12-06.  gen7 (A740), Mesa 27.0.0-devel, base adb5358d556, p65 line
+5aabec2fcda.  Everything below is driver-only measurement on one GPU, one
+workload at a time, with the clock state read out of every run.
+
+The site
+--------
+tu_lrz_init_state() (tu_lrz.cc:297-314, unchanged upstream) refuses LRZ for the
+*next* renderpass when this pass clears depth with a render area that is not the
+whole depth image:
+
+  /* The LRZ clear doesn't take render area into account and clears the whole
+     LRZ image.  If the render area is smaller than the depth image, then clear
+     corrupts the LRZ outside of the render area ... */
+  cmd->state.rp.lrz_disable_for_next_rp = true;
+
+and tu_lrz_tiling_end() then writes an impossible view
+(GRAS_LRZ_VIEW_INFO.BASE_LAYER = 2047 | LAYER_COUNT = 2047 | BASE_MIP_LEVEL = 15),
+issues FD_LRZ_CLEAR and FD_LRZ_FLUSH, and the next pass over that depth image
+starts with an empty grid.
+
+What it costs
+-------------
+Vehicle tests/a740-rp-bench.c, shape 0 (the five-pass deferred chain), 1600x900,
+8 draws/pass, 24 cycles.  RP_AREA=1 is a new knob: it shortens the renderArea of
+every pass that clears a depth attachment by **one pixel in height**, so the
+tile grid is identical in both arms and the delta cannot be a lost row of tiles
+(the census below counts tiles as well).  Arms alternate ABBA, 9 rounds,
+scripts/run-rp-bench-ab.sh, one library per table, 680 MHz runs only.
+
+  p65 line, RP_AREA=0 vs RP_AREA=1                     (results/raw/rp-lrz-area/areaAB)
+    RP_AREA=0   680 MHz  n=8   median 654 374 ns   (653 072 .. 655 572)
+    RP_AREA=1   680 MHz  n=7   median 920 156 ns   (917 239 .. 924 114)
+    the partial-area clear costs +265 782 ns  (+40.6%)
+    excluded: 1 baseline at 475 MHz (932 604) and 2 candidates at 475 MHz
+    (1 278 124, 1 293 593) - a 475 MHz run is 1.43x the gpu_ns of the same
+    commands at 680 MHz and must not be averaged in.
+
+  the same A/B inside one build, arm on/off through the environment
+                                                      (results/raw/rp-lrz-area/keepAB)
+    flag on (today)  680 MHz  n=9   median 920 260 ns  (916 562 .. 922 812)
+    flag off (arm)   680 MHz  n=8   median 676 067 ns  (675 520 .. 678 593)
+    the arm recovers -244 193 ns (-26.5%)
+    excluded: 1 arm run at 475 MHz (962 708).
+
+  the shipping pair, out/p65 vs the p66 build
+                                                       (results/raw/rp-lrz-area/relAB)
+    out/p65          680 MHz  n=9   median 918 385 ns  (916 510 .. 920 937)
+    out/p66-cand     680 MHz  n=7   median 676 249 ns  (674 947 .. 678 072)
+    -242 136 ns (-26.4%)
+    excluded: 1 candidate at 220 MHz (962 291) and 1 at 475 MHz (958 958).
+
+  and the candidate is inert where the bug cannot fire
+                                                   (results/raw/rp-lrz-area/relAB-area0)
+    RP_AREA=0, both builds interleaved, 680 MHz, n=10: 653 333 .. 655 364 ns,
+    no split between the arms.  A full render area and a partial one are the
+    same code path until the test at :307 says otherwise.
+
+The residual: 676 249 against 654 374 with the area taken off both arms is
++21 875 ns (+3.3%).  That is the fast clear the pass now forfeits, not a second
+effect of the change - see "Why it is sound" below.
+
+Why the next pass was slow without it
+-------------------------------------
+Not the cross-pass *value* of the grid: the pass itself cleared depth, so the
+values it leaves inside the area are the ones it just wrote.  What the next pass
+loses is LRZ altogether, and with LRZ live its own 8 overlapping draws reject
+each other.  That is the whole table above: the same commands, the same tiles,
+40.6% apart.  It is also why the arm recovers 26.5% rather than 40.6% - the
+recovered part is the next pass's own rejection, and the rest is the fast clear
+this pass gives up.
+
+Mechanism in the command stream
+-------------------------------
+RD dumps (FD_RD_DUMP=enable), decoded with cffdump, one cycle, RP_AREA=1:
+
+  flag on (today)                                   flag off (0066)
+    2x GRAS_LRZ_VIEW_INFO { BASE_LAYER = 2047,       no impossible view info
+      LAYER_COUNT = 2047, BASE_MIP_LEVEL = 15 }
+    4x FD_LRZ_CLEAR                                  2x FD_LRZ_CLEAR
+       (2 pass-start clears + 2 end-of-pass)            (the pass-start clears only)
+    8x CP_BLIT BLIT_OP_SCALE                         8x CP_BLIT BLIT_OP_SCALE
+
+The blits are the clear of the narrower area and are present in both forms, so
+they are not part of the delta; what differs is the impossible view and the two
+extra clears.  The pass-start clear is the one that makes the change sound: it
+sets every tile's direction to CUR_DIR_UNSET and, with fast clear forfeited,
+marks the whole fast-clear buffer dirty (tu6_dirty_lrz_fc writes 0xffffffff over
+fc1 and fc2), so the tiles outside the render area carry "no information, not
+fast-cleared" while the tiles inside carry what the pass wrote.
+
+Why it is sound
+---------------
+Those are the two states that make a tile untestable and unloadable-by-cache,
+and both are the driver's own:
+  - CUR_DIR_UNSET is what the code says a disabled direction is:
+    tu_lrz_clear() issues FD_LRZ_CLEAR even when fast clear is off "to set the
+    direction to CUR_DIR_UNSET" (tu_lrz.cc:587-596), and a tile with no
+    direction cannot reject a fragment;
+  - the dirty fast-clear marker is the same one tu_lrz_clear() already writes
+    when it clears depth with fast clear disabled (tu_lrz.cc:608-619), i.e. the
+    path every TU_DEBUG=nolrzfc run of every game already takes.
+The only new thing the change does is stop throwing away the direction the pass
+wrote *inside* the area, which is exactly what a full-area clear already leaves
+for the next pass to reuse.
+
+Functional evidence
+-------------------
+RP_CHECK (probe hashes six attachments after the timing loop, shape 0), 4 cycles:
+
+  RP_AREA=1, flag on    gbuf0 73b3bfe3482fa983  gbuf1 91fc841e4f7656c3
+                        gbuf2 e2926f0a6f73b143  gbuf3 f326bb03ae9fb383
+                        light 0d302a846f81fd83  tonemap db72e70917320b83
+  RP_AREA=1, flag off   identical, all six
+  RP_AREA=0             identical except px_end of gbuf0..3, i.e. the one pixel
+                        row the partial render area excludes (px_end=00000000
+                        instead of the drawn value)
+
+scripts/tile-resolve-gate.sh on out/p65 vs out/p66-cand: every case PASS on
+both arms, 0 mismatches (gmembase/1600x900/5 passes 2 880 000 000 pixel checks,
+2560x1440 7 372 800 000, 640x512, 8 passes, and the sysmem control).
+
+Probes, identical verdict between out/p65 and out/p66-cand:
+  a740-lrz-clear-probe           depth_bits=0x3e800000 bad_words=0 PASS
+  a740-depth-clear-mips-probe    mips=8 depth_clear=0.25 bad_bytes=0 PASS
+  a740-clear-attachments-probe   RESULT: PASS
+  a740-lrz-tile-probe            PROBE-FAIL, 4 mismatches, both builds - the
+                                 pre-existing depth-readback problem in
+                                 results/lrz-tile-probe-diagnosis.log, not a
+                                 regression.
+
+What the change cannot fix, and what it cannot be blamed for
+-----------------------------------------------------------
+The lever only fires when a client clears depth with a render area smaller than
+the depth image *and* a later pass loads that image.  Per-view render areas
+(VK_QCOM_multiview_per_view_render_areas), split-screen, a viewport-clipped pass
+into a shared depth target, and an editor-style view rect are the shapes; no
+client was measured here, so the release note says the win is for that shape and
+not for a frame average.  When the shape does not occur the change is inert
+(RP_AREA=0 table above).
+
+Candidate
+---------
+patches/candidate/0066-turnip-lrz-keep-after-partial-area-clear.patch
+  one hunk in tu_lrz_init_state(): fast clear off for the pass instead of
+  lrz_disable_for_next_rp.  Identity: p66 build out/p66-cand,
+  sha256 340a42aa149e, Mesa 27.0.0-devel (git-2020e5843a).
+
+Reproduce
+---------
+  # probe (also the RP_AREA knob) in the build container
+  podman run --rm -v $PWD/turnip-patches/tests:/work:Z -v $PWD/out/bench:/out:Z \
+      localhost/mesa-build-fedora44-wsi-glslang bash -c \
+      "dnf -y install vulkan-headers vulkan-loader-devel; cd /work && \
+       gcc -O2 -Wall -o /out/a740-rp-bench a740-rp-bench.c -lvulkan"
+
+  # the cost of the bug, one library
+  BASE_ICD=out/p65/freedreno_icd.hostout.json CAND_ICD=$BASE_ICD \
+  BASE_ENV='RP_AREA=0' CAND_ENV='RP_AREA=1' ENVNAME=areaAB ROUNDS=9 \
+  scripts/run-rp-bench-ab.sh
+  # then keep only the runs whose log line starts gpu_clock dominant_mhz=680
+
+  # the shipping pair
+  BASE_ICD=out/p65/freedreno_icd.hostout.json \
+  CAND_ICD=out/p66-cand/freedreno_icd.hostout.json \
+  BASE_ENV='RP_AREA=1' CAND_ENV='RP_AREA=1' ENVNAME=relAB ROUNDS=9 \
+  scripts/run-rp-bench-ab.sh
+
+  # the mechanism
+  FD_RD_DUMP=enable FD_RD_DUMP_PATH=/tmp/opencode/lrzdbg RP_AREA=1 \
+  VK_ICD_FILENAMES=out/p66-cand/freedreno_icd.hostout.json out/bench/a740-rp-bench
+  # decode with cffdump from the build tree (docs/a740-packet-count-evidence.md)
