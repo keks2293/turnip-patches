@@ -1,0 +1,46 @@
+# Android stack p66: the release set of p66 (36 files, 0066 included) plus the two
+# patches/android/ files, onto Mesa
+# 27.0.0-devel adb5358d556. Built with scripts/build-turnip-android.sh, which also
+# switches the artefact class: platforms=android, android-stub, freedreno-kmds=kgsl.
+# Entries are patches/-relative, so the android pair is named by its directory; the
+# bundle installs its files flat and its sorted 0*.patch loop keeps this order.
+# Not the Linux release: patches/RELEASE-STACK.txt is that, and the release rules of
+# docs/release.md (suite runs, timing claims) apply to it, not to this artefact.
+0004-turnip-sparse-residency-gate-lift.patch
+0005-turnip-mutable-uniform-swap-tiling.patch
+0006-turnip-b8g8r8a8-int-compat-type.patch
+0007-turnip-force-props-env.patch
+0008-turnip-gen2-generic-clear.patch
+0009-turnip-nv12-mutable-keep-tiling.patch
+0010-turnip-single-channel-swap-tiling.patch
+0011-turnip-ubwc-compat-r16-and-10bit.patch
+0012-turnip-ubwc-compat-sfloat-int.patch
+0013-turnip-b2i-ccu-clean.patch
+0014-turnip-mutable-no-list-tiling.patch
+0015-turnip-init-hw-clear-ccu-invalidates.patch
+0016-turnip-copy-image-dst-mutable-swap.patch
+0017-turnip-copy-image-dst-mutable-ubwc.patch
+0018-turnip-copy-image-ubwc-compat-staging.patch
+0019-turnip-clear-gmem-loop-swap.patch
+0020-turnip-hoist-gmem-store-sync.patch
+0021-turnip-hoist-gmem-clear-ids.patch
+0022-turnip-unaligned-i2b-row-batch.patch
+0023-turnip-narrow-secondary-dirty.patch
+0024-turnip-hoist-store-sync-batch.patch
+0025-turnip-generic-clear-state-hoist.patch
+0026-turnip-generic-clear-setup-hoist.patch
+0050-turnip-format-decision-naming.patch
+0051-turnip-sparse-consistency-combined.patch
+0053-turnip-gmem-tile-replay-cost.patch
+0056-turnip-tile-replay-charge-default.patch
+0057-turnip-gmem-rmw-coalesce-cost.patch
+0058-turnip-gmem-rmw-coalesce-default.patch
+0059-turnip-small-rp-bandwidth-decide.patch
+0060-turnip-small-rp-decide-default.patch
+0061-turnip-tile-end-wfi-default-off.patch
+0048-turnip-msaa-store-setup-hoist.patch
+0062-turnip-gmem-store-ccu-clean-hoist.patch
+0064-turnip-mutable-list-base-format.patch
+0066-turnip-lrz-keep-after-partial-area-clear.patch
+android/0901-android-gralloc-aimapper-ahb-ubwc.patch
+android/0902-android-ndk-r29-cross-build.patch

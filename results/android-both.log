@@ -20,7 +20,9 @@
 # sdk35    4bb0dc0da53f5d9f0f   35   git-4bb0dc0da5   9815040    57ee21fcb39ced6b82ed9852c111b49bcad22f0c43d3af87527e0a246cabfc8f
 # sdk36    2414b1b621d4cf7b93   36   git-2414b1b621   9815040    10c4be473c71541694b904be058498c888614f916afc3755036e3acc742ec357
 #
-# The shipping artefact is sdk36, out/android-both-sdk36/. The compiler target is api 35 in
+# The shipping artefact of rounds 1 and 2 is sdk36, out/android-both-sdk36/; round 3 below
+# (out/android-both-p66/) is the same class with the p66 release set, and it supersedes that
+# directory as the current stack. The compiler target is api 35 in
 # both: NDK r29 has no API 36 (ls of toolchains/llvm/prebuilt/linux-x86_64/bin stops at
 # aarch64-linux-android35-clang and the sysroot platform directories stop at 35), so the NDK
 # cannot target 36 at all. Only Mesa's -Dplatform-sdk-version differs, and 36 is what
@@ -69,3 +71,39 @@
 #     of SIGPIPE, and 141 reads as a failed check - grep the dumped file instead;
 #   a claimed second round must actually have run: the first draft of this file named an sdk36
 #     sha from a launch that was lost, and the tree hash above is what caught it.
+
+## Round 3 (2026-12-06): the same class with 0066, `android-both-p66`
+
+The stack gains one file, so this round is the release set of p66 rather than p65:
+`patches/stacks/android-both-p66.txt` = `android-both.txt` plus
+`0066-turnip-lrz-keep-after-partial-area-clear.patch`, inserted after 0064 where its commit
+sits in the Linux line, 38 entries (36 release + the two `patches/android/` files). Built with
+`SDK=36 scripts/build-turnip-android.sh patches/stacks/android-both-p66.txt both-p66`.
+
+| round | stack commit | sdk | identity | so size | sha256 of libvulkan_freedreno.so |
+|---|---|---|---|---|---|
+| both-p66 | d4fc39342f76bbc7525ba377b334c5c3fa5ffa4b | 36 | git-d4fc39342f | 9815040 | b50df3713f1a1a430765e99970f9d8a848c38f23de5110bf9c8672ccf0cfac19 |
+
+tree of the stack commit  c77628ca9c27c0c3a4171289ca791181d729934c   (rounds 1 and 2: 785eba3065e6)
+
+Three checks that this is the same artefact class with one patch added, not a different build:
+
+  - `git diff release-27.0.0-p66 android-both-p66 -- src/freedreno/vulkan/tu_lrz.cc` is empty,
+    so the LRZ file the cross compiler saw is byte-identical to the one the Linux release
+    library was built from. 0066 is the only release patch that touches it.
+  - the undefined dynamic symbol set of the new `.so` is identical to the sdk36 round's
+    (2173 undefined of 2174, `diff` of `scripts/elf-undefined-symbols.py --all` lists nothing
+    but its own header line), so no config drifted with the rebuild;
+  - `__system_property_get` and `__android_log_write` are `UND FUNC` in it, which is the proof
+    the sysprop path is compiled in: `debug.mesa.tu.debug` is read once per process, so every
+    device step still needs `am force-stop` before the run (docs/android-device-ab.md).
+
+The size being unchanged (9815040 bytes, the same as rounds 1 and 2) says nothing: 0066's
+hunk is a branch plus a comment block, and comments do not reach the binary.
+
+Still not run, same reason as rounds 1 and 2: no Bionic runtime here and no Android device
+attached (`adb devices -l` empty), so no vulkaninfo, no apiVersion, no frame time, and no
+statement about whether the reported frame skip behaves differently. For the device A/B this
+library supersedes `out/android-both-sdk36/` as the current stack, and the note about identity
+applies: a different `git-<sha>` is a different pipeline-cache UUID, so the first frames after
+swapping either library warm the cache and are not a measurement.
