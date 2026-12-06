@@ -1190,12 +1190,45 @@ What is still open, in the order the evidence ranks it:
    no CB.  Open next: no client was measured with this
    shape yet (per-view render areas, split-screen, viewport-clipped shared
    depth), so the release note claims the shape and not a frame average.  Two
-   cheaper variants are recorded and deliberately not taken: (a) a per-image
-   "LRZ memory initialised" bit, which would keep most of the skipped clear's
-   3.3 points because only the first pass on an image is broken, but needs the
-   bit cleared by every path that writes depth memory outside LRZ (blit/copy into
-   a depth image, `vkCmdClearDepthStencilImage`, resolves, reallocation) and so is
-   a driver-wide invariant for a rare-shape discount; (b) the slow clear writes the
-   whole LRZ image whatever the render area, so a partial-area pass pays for tiles
-   it will not touch - a size problem that keeps the invariant, unmeasured.
-   Both in `results/depth-readback.log`.
+   variants of the rejected skip were considered:
+   (a) a per-image "LRZ memory initialised" bit - taken over as item 7 below, it
+       is the shape the invariant actually wants: the first clear of an image
+       writes the whole image and every later one writes nothing;
+   (b) restricting the slow clear to the LRZ rows intersecting the render area
+       (at 1600x900 the LRZ image is 224 x 128 and a row is 448 bytes, so a row
+       rect keeps the whole-cache-line assumption `tu6_clear_lrz` relies on), and
+       it is rejected without measuring: the render area does not bound the tiles
+       that will be stored.  A later pass stores into tiles this pass never
+       covered, and on a fresh image nobody initialises those rows, so the row
+       rect moves the failure in time instead of removing it.  It would also
+       recover nothing at RP_AREA=1, where the 3.3 points are.
+   `results/depth-readback.log`.
+
+7. **A per-image "LRZ memory is initialised" bit** (new, 2026-12-06, from item 6):
+   give `struct tu_image` one bit meaning "the LRZ buffers of this image hold
+   depth consistent with the depth buffer", write the whole LRZ image on the
+   first clear that needs it and skip `tu6_clear_lrz()` on every later one.  It is
+   the shape the invariant wants, because LRZ memory has to be sane for every tile
+   a pass may store into, and no render area bounds that set.
+
+   What it is worth: the 3.3 points item 6 gave back (the unsafe same-build split
+   measured 676 145 -> 644 270 ns at RP_AREA=1), and it is not limited to the
+   partial-area shape - every pass that cannot fast clear pays a whole-LRZ-image
+   clear today, which includes `TU_DEBUG=nolrzfc` (priced at +2.8% of the shipping
+   frame in `results/rp-chain-mechanisms.log`) and depth clear values the fast-clear
+   format cannot represent.
+
+   What it costs is the invalidation list: the bit must be cleared by every path
+   that writes a depth image's memory where LRZ did not see it - out-of-renderpass
+   depth clears, copies and blits with a depth aspect, resolves, the GMEM store of
+   a pass that ran with LRZ disabled, and imported memory, whose contents the
+   driver never observed.  One missed path does not corrupt a rare shape, it makes
+   a later pass trust stale LRZ metadata, which is the class of bug item 6 was
+   caught by.
+
+   Gates for it, beyond the usual ones: the first-use case of
+   `tests/a740-depth-sample-probe.c`, a new case that clears depth over a sub-rect
+   and then draws and stores outside that sub-rect on the same fresh image (the
+   case the row-restricted variant of item 6 would have passed wrongly), a
+   copy-into-a-depth-image case, `scripts/tile-resolve-gate.sh`, and RP_CHECK
+   hashes.  Status: mapping the invalidation sites, which is the whole cost.

@@ -167,10 +167,22 @@ RP_CHECK (probe hashes six attachments after the timing loop, shape 0), 4 cycles
                         instead of the drawn value)
 
 The one-pixel area only exercises one boundary row, so the same gate was run
-with areas that cut through tile rows: RP_AREA=225 (a quarter of the image) and
-RP_AREA=899 (one row left).  out/p65 and out/p66-fix agree on all six
+with areas that cut through tile rows.  RP_AREA is a shrink amount, not a height:
+`h -= RP_AREA` for a pass that clears depth (a740-rp-bench.c:943), so 225 leaves
+an area 675 of 900 rows tall (75% of the image) and 899 leaves a one-pixel-tall
+area.  out/p65 and out/p66-fix agree on all six
 attachments in both, and both agree with TU_DEBUG=nolrz on the same area, i.e.
 the colour result does not depend on whether LRZ was kept or dropped.
+
+Re-run on the shipped bytes (out/p66-fix, git-9ef3e0f0dc), RP_CHECK=1,
+RP_CYCLES=24, both arms side by side: every one of the six attachment hashes is
+identical at each of RP_AREA=1, 225 and 899 - gbuf0 73b3bfe3482fa983 /
+39d00f174c67e983 / c8c39fc81f780583, gbuf1 91fc841e4f7656c3 / b60c2b3622c9ce43 /
+6475861f2fb586c3, gbuf2 e2926f0a6f73b143 / 318e729c7d147943 / 393f869cfbc5e743,
+gbuf3 f326bb03ae9fb383 / 0ac4797e4e9fb383 / 4c53e0c2b49fb383, light
+0d302a846f81fd83 and tonemap db72e70917320b83 in all three (the last two passes
+carry no depth attachment, so RP_AREA does not shrink them, which is why their
+hashes do not move with the area).
 
 That gate has a blind spot, and it is worth stating because it is how the
 rejected build got through: RP_CHECK compares hashes after 24 cycles, and the

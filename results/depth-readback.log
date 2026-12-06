@@ -164,3 +164,41 @@ Reproduce
       ./out/bench/a740-depth-sample-probe pass-256     # FAIL, 0x3f800000
   TU_DEBUG=nolrz VK_ICD_FILENAMES=$PWD/out/p66-cand/freedreno_icd.hostout.json \
       ./out/bench/a740-depth-sample-probe pass-256     # PASS
+
+Which mechanism: the pass culls its own fragments
+-------------------------------------------------
+Decided with the colour attachment, which the same draw writes.  A suppressed
+depth store would leave the colour right and the depth wrong; a rejected fragment
+leaves neither.  On the superseded skip build (out/p66-cand):
+
+  VK_ICD_FILENAMES=$PWD/out/p66-cand/freedreno_icd.hostout.json ./out/bench/a740-lrz-tile-probe
+
+       color: first mismatch at px 0, got 0x00000000 want 0xff4080c0
+       depth: first mismatch at px 0, got 0x3f800000 want 0x3f000000
+       depth: nonzero 65536/65536, still 0xa5a5a5a5 0, first 8: 0x3f800000 ...
+  case clear-onetile      256x256  rps=1 color_bad=65536/65536 depth_bad=65536/65536 FAIL
+  case clear-multitile    1024x1024 rps=1 color_bad=0/1048576  depth_bad=0/1048576  PASS
+  case reject-behind      1024x1024 rps=1 color_bad=0/1048576  depth_bad=0/1048576  PASS
+  case load-reuses-lrz    1024x1024 rps=2 color_bad=0/1048576  depth_bad=0/1048576  PASS
+  PROBE-FAIL: 1 expectation mismatch(es)
+
+Colour 0x00000000 is the pre-filled clear colour: the draw produced nothing.  So
+the first pass over uninitialised LRZ memory rejects its own fragments in its own
+binning pass, and the clear value that read back is the render pass's own depth
+clear with nothing ever written over it.
+
+Two things follow, and they widen the lever rather than narrow it.
+
+First, this has nothing to do with the render area.  Both first-use cases here
+record `renderArea = { extent = { width, height } }`, the whole image
+(a740-lrz-tile-probe.c:500): what the missing clear breaks is any pass that
+cannot fast clear over a fresh image, which is also the `TU_DEBUG=nolrzfc` path
+and the path of a depth clear value the fast-clear format cannot represent.
+Whether a given fresh image shows the bug is luck about what its allocation held:
+256x256 failed and 1024x1024 passed, and the two differ only in size.
+
+Second, it confirms what the invariant has to be keyed on.  LRZ memory must be
+sane for every tile a pass may test, and the tiles a pass may test are the tiles
+of its own draw, which no earlier pass's render area bounds.  A per-image
+"initialised" bit states exactly that: whole image once, nothing afterwards.
+Item 7 of `docs/a740-driver-optimization-backlog.md`.
