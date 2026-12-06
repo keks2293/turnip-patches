@@ -1284,3 +1284,23 @@ What is still open, in the order the evidence ranks it:
    Whether any such secondary will be recorded against the image is not knowable at
    the primary's record time.  The LRZ packet line ends here: item 7's 31 us is the
    last money in it.
+
+9. **The region/range setup hoists: 7 of 9 compose onto p66, bytes unchanged, price
+   unknown** (open, 2026-12-06).  `patches/stacks/candidate-hoists.txt` applies
+   `0036 0039 0041 0047 0033 0037 0040` onto `release-27.0.0-p66` in one file
+   (`tu_clear_blit.cc`, +783/-330); `0042` and `0034` fail in both orders tried, so the
+   family has to be re-exported from one tree rather than concatenated.  Built as
+   `1d4b88b4313` (twice, identical bytes, sha256 `bdd5efce65ada`), all five multi-region
+   probes byte-exact against the p66 library in the same run.  Mechanism confirmed in the
+   decoded stream: one 16-region `vkCmdCopyBuffer2` goes from 48 A2D setup writes to 18
+   with `CP_BLIT` still 16, 704 submit dwords to 554.  Everything is on
+   `results/region-hoists-p67.log`, including the reproduce block.
+
+   What stops it from shipping is that no number exists.  The vehicle in
+   `results/rp-lrz-area.log` issues no multi-region copy, blit or clear-range command, so
+   its frame cannot move; the five probes check bytes and time nothing.  Pricing needs a
+   recording bench on the `record_ns` model that found the 6.5 us in item 8 - reset,
+   begin, N multi-region commands, end, median over iterations, no submit, ABBA against
+   the release library - and a claim about whether per-command CPU work in
+   `vkCmdCopyBuffer2`-class calls matters to a frame at all.  Until that is measured this
+   is a command-stream fact, not a perf result.

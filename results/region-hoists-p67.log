@@ -1,0 +1,88 @@
+The region/range setup hoists composed onto the p66 line: gates green, mechanism in
+the command stream, CPU price not taken yet
+====================================================================================
+
+Why this set exists.  Nine candidates of the "hoist the invariant setup out of the
+multi-region / multi-range loop" family sit in `patches/candidate/` and none of them
+carries a timing number - only packet counts and byte-exact gates, which is exactly
+why they were never shipped.  Since 2026-12-06 a CPU-side saving counts (the record of
+`results/rp-lrz-area.log`, "What is left in the command stream", where the fast-clear
+dirty write measured -6 511 ns of `record_ns` with `gpu_ns` unmoved), so the family was
+re-tested for two things it had never been tested for together: does the set compose
+onto the current line, and is its mechanism still visible in the stream.
+
+Composition, onto `release-27.0.0-p66` @ `9ef3e0f0dc0` (stack file
+`patches/stacks/candidate-hoists.txt`, the candidate committed as `1d4b88b4313` on
+branch `p67-hoists` in `mesa27-amble0065`):
+
+    applies in this order, all of them in src/freedreno/vulkan/tu_clear_blit.cc:
+      0036 0039 0041 0047 0033 0037 0040
+    does not apply, in this order or in the reverse order tried:
+      0042 (context fails at tu_clear_blit.cc:6187)
+      0034 (context fails at tu_clear_blit.cc:3549)
+
+The two failures are order-sensitive and not order-fixable: with 0034 and 0042 applied
+first, 0042 lands and 0040 fails at the same kind of context line instead.  Every one
+of these patches was written against a different snapshot of `tu_clear_blit.cc`, so a
+whole-family stack has to be re-exported from one tree rather than concatenated from
+nine.  The committed set is 7 patches, 783 insertions and 330 deletions, one file.
+
+Build: `scripts/rebuild-candidate.sh` with `SRC=mesa27-amble0065`, twice, same bytes
+both times: `out/p67-hoists/libvulkan_freedreno.so`, identity
+`Mesa 27.0.0-devel (git-1d4b88b431)`, sha256 `bdd5efce65ada`.
+
+Gates on these bytes, against the p66 release library in the same run.  All five
+multi-region probes are byte-exact on both arms:
+
+    a740-copy-buffer-regions-probe    p66-a PASS   p67-hoists PASS   bad_region=0 bad_gap=0
+    a740-buffer-image-regions-probe   p66-a PASS   p67-hoists PASS   bad_rows=0 bad_prefix=0 bad_tail=0
+    a740-image-copy-regions-probe     p66-a PASS   p67-hoists PASS   regions=16 bad_bytes=0
+    a740-blit-regions-probe           p66-a PASS   p67-hoists PASS   regions=16 bad_bytes=0
+    a740-image-clear-ranges-probe     p66-a PASS   p67-hoists PASS   layers=8 clear=64 bad_bytes=0
+
+Mechanism, decoded from the command stream of `a740-copy-buffer-regions-probe`
+(`REGIONS=16`, default `REGION_SIZE=4096`, `OFFSET=0`, one submit, cffdump with
+`RNN_PATH` at the tree's registers directory):
+
+    arm          CP_BLIT   A2D setup writes   submit dwords
+    p66-a             16                  48             704
+    p67-hoists        16                  18             554
+
+`CP_BLIT` is unchanged, which is the point: the patch removes the repeated
+`RB_A2D_*_BUFFER_{BASE,INFO,PITCH}`, `GRAS_A2D_BLT_CNTL` and `SP_A2D_OUTPUT_INFO`
+writes, not copies.  150 dwords of a 704-dword submit, i.e. 21% of the stream for one
+16-region `vkCmdCopyBuffer2`, and the same shape is what 0033/0037/0040/0041/0047 claim
+on their own paths.
+
+What is NOT claimed: a time.  None of the five probes records a duration, and the
+many-tile vehicle does not issue a multi-region copy, blit or clear-range command at
+all, so `results/rp-lrz-area.log`'s frame cannot show this change.  Pricing it needs a
+recording bench - the same `record_ns` instrument that found the fast-clear dirty
+write's 6.5 us - and that probe does not exist yet.  Until it does the statement this
+log supports is: the setup writes really are hoisted, the bytes really are unchanged,
+and the cost that goes away is CPU time in `vkCmdCopyBuffer2`-class commands, of
+unknown size.
+
+How to reproduce:
+
+    # the set
+    git -C mesa27-amble0065 checkout -q -b p67-hoists release-27.0.0-p66
+    while read f; do git apply /var/home/armada/opencode/turnip-patches/patches/$f; done \
+        < <(grep -v '^[[:space:]]*#' turnip-patches/patches/stacks/candidate-hoists.txt)
+    SRC=$PWD/mesa27-amble0065 OUT=$PWD/out/p67-hoists \
+        turnip-patches/scripts/rebuild-candidate.sh
+    # gates, both arms
+    for p in a740-copy-buffer-regions-probe a740-buffer-image-regions-probe \
+             a740-image-copy-regions-probe a740-blit-regions-probe \
+             a740-image-clear-ranges-probe; do
+      for arm in p66-a p67-hoists; do
+        VK_DRIVER_FILES=$PWD/out/$arm/freedreno_icd.hostout.json build/$p | tail -1
+      done
+    done
+    # mechanism
+    FD_RD_DUMP=enable FD_RD_DUMP_PATH=/tmp/opencode/rd-region/p67-hoists \
+      VK_DRIVER_FILES=$PWD/out/p67-hoists/freedreno_icd.hostout.json \
+      REGIONS=16 build/a740-copy-buffer-regions-probe
+    RNN_PATH=$PWD/mesa27-amble0065/src/freedreno/registers \
+      /tmp/opencode/mesa27-amble0065-build/build/src/freedreno/decode/cffdump \
+      --no-color --no-pager /tmp/opencode/rd-region/p67-hoists/*.rd
