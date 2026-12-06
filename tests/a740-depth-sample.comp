@@ -1,0 +1,30 @@
+#version 450
+/* Sample a depth texture every texel into a storage buffer, so the probe can
+ * compare what the shader sees with what the same image's A2D copy returns.
+ * texelFetch: no filtering, no compare op, the raw depth value in .r.
+ */
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D u_depth;
+layout(set = 0, binding = 1) buffer Out
+{
+   uint bits[];
+}
+out_buf;
+
+layout(push_constant) uniform PC
+{
+   uint width;
+   uint height;
+}
+pc;
+
+void main()
+{
+   ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+   if (p.x >= int(pc.width) || p.y >= int(pc.height))
+      return;
+
+   float d = texelFetch(u_depth, p, 0).r;
+   out_buf.bits[p.y * int(pc.width) + p.x] = floatBitsToUint(d);
+}

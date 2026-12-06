@@ -1,0 +1,166 @@
+Depth a render pass wrote IS readable on gen7: the old "returns zeros" was a probe
+bug, and the fixed gate then caught a real bug in candidate 0066
+================================================================================================
+
+2026-12-06.  gen7 (A740), Mesa 27.0.0-devel.  Backlog item 5 asked whether the Z content a
+render pass leaves in memory is what a *shader* reads, because
+`results/lrz-tile-probe-diagnosis.log` had concluded that "no probe in this repository has
+ever read back depth that a render pass had written".  Answer: it can be read back, by both
+routes, exactly.  The conclusion was wrong, the reason is a one-line arithmetic error in the
+probe, and fixing it produced the first functional gate this project has had for depth -
+which immediately failed candidate 0066.
+
+The new probe
+-------------
+
+`tests/a740-depth-sample-probe.c` (with `tests/a740-depth-sample.comp`,
+`scripts/gen-depth-sample-spv.sh`) puts one depth image through three routes in one command
+buffer and compares both readbacks word for word against the value that was written:
+
+  1. write: either a render pass (colour + `D32_SFLOAT`, one full-screen draw) or
+     `vkCmdClearDepthStencilImage` as the control that already passed;
+  2. copy: `vkCmdCopyImageToBuffer`, the route the old gate used;
+  3. sample: `texelFetch()` from a compute shader into a host-visible storage buffer - the
+     second route the diagnosis log said was needed.
+
+Both read-back buffers are pre-filled with `0xa5` before every case, so "wrote nothing" and
+"wrote zeros" cannot look alike.  Compute rather than a second fragment pass: the sample is
+the thing under test, and a dispatch removes the render pass, the attachment formats and the
+depth state, so a mismatch can only be the sampled image or its layout.
+
+  device: Turnip Adreno (TM) 740 (vendor 0x5143, chip_id 0x43050a01)
+  case pass-256   256x256 want=0x3e800000 | sample bad=0/65536    | copy bad=0/65536    | PASS
+  case pass-1024  1024x1024 want=0x3e800000 | sample bad=0/1048576 | copy bad=0/1048576 | PASS
+  case clear-256  256x256 want=0x3e800000 | sample bad=0/65536    | copy bad=0/65536    | PASS
+  RESULT: PASS (3 of 3 cases sampled what the pass wrote)
+
+  on out/p65 (release line), out/p66-fix (corrected candidate) and out/stock27 (upstream, no
+  patches); identical verdicts.
+
+The bug: Vulkan does not map z the way GL does
+----------------------------------------------
+
+`a740-lrz-tile-probe.c` computed the expected depth as `0.5 * (clip_z + 1.0)`, the OpenGL
+viewport transform.  Vulkan's clip volume keeps `z_c` in `[0, w]` and the viewport maps NDC z
+onto `[minDepth, maxDepth]` with no `(z + 1) / 2` step, so the NDC z *is* the framebuffer
+depth.  Two consequences, both of which the old log read as a driver fault:
+
+  - every correct surface disagreed with the expectation by exactly that transform, and since
+    the probe's main draw used `z = 0.0`, the true depth was `0.0` - so the "every word reads
+    0x00000000" that looked like an empty surface *was* the correct content;
+  - the probe's "in front" draw used `z = -0.5`, which is outside `[0, w]`: it is clipped
+    away and writes nothing, at any depth, on any driver.  That is the whole of the
+    `load-reuses-lrz` colour failure, and it is why the old log could say the loaded surface
+    "behaves as if it held 0".  It held 0 because the probe wrote 0.
+
+`tests/a740-lrz-tile-probe.c` is fixed in place: the expected value is `fbits(d->z)`, and the
+three draws become z = 0.5 (accepted over a 1.0 clear), 0.75 (behind, rejected by
+`COMPARE_OP_LESS`) and 0.25 (in front, accepted by the `LOAD_OP_LOAD` pass).  All four cases
+now pass on colour *and* depth, on p65, on stock 27.0.0-devel and on the corrected candidate:
+
+  case clear-onetile      256x256  rps=1  color_bad=0/65536    depth_bad=0/65536    PASS
+  case clear-multitile    1024x1024 rps=1 color_bad=0/1048576  depth_bad=0/1048576  PASS
+  case reject-behind      1024x1024 rps=1 color_bad=0/1048576  depth_bad=0/1048576  PASS
+  case load-reuses-lrz    1024x1024 rps=2 color_bad=0/1048576  depth_bad=0/1048576  PASS
+  PROBE-PASS: 0 expectation mismatch(es)
+
+What the diagnosis log got right, and what it did not
+-----------------------------------------------------
+
+Right: the A2D copy reads the attachment's own base, pitch and tile mode (the RD dump was
+correct); the toggles `nolrz`, `sysmem`, `noubwc` change nothing; the same recipe passes for
+`vkCmdClearDepthStencilImage`.  It also refused to call the result a Mesa bug, and that
+restraint is the only reason this was recoverable.
+
+Wrong: "the Z content a render pass leaves in memory is not what the A2D copy reads" was
+offered as one of two surviving explanations, and both are now excluded.  There is no gen7
+store or Z-metadata problem, and no `TILE6_3`/`FMT6_32_FLOAT` read problem.
+
+What the fixed gate caught
+--------------------------
+
+Candidate 0066 as first measured skipped the slow LRZ memory clear for a pass that clears
+depth over a partial area.  With `out/p66-cand` (that version) the new probe and the fixed
+LRZ gate both fail, deterministically, on the case where the render pass covers a sub-rect of
+the depth image, and only there:
+
+  out/p66-cand  case pass-256   sample bad=65536/65536 first=0x3f800000 | copy same | FAIL
+  out/p66-cand  case pass-1024  bad=0                                                          PASS
+  out/p66-cand  case clear-256  bad=0                                                          PASS
+  out/p66-cand  lrz-tile clear-onetile (256x256 area of a 1024x1024 image) color+depth 100%    FAIL
+  out/p66-cand  same case, TU_DEBUG=nolrz                                                     PASS
+
+The read value is `0x3f800000` = the depth clear value, so the pass's own draw was culled by
+LRZ: with the LRZ memory never written, the tiles the draw covered were treated as already
+holding the clear depth, and the fragments were dropped before the depth test.  `nolrz`
+fixes it, which puts the fault squarely in the skipped clear.
+
+Why the argument failed.  The skip rested on "with every fast-clear flag dirty, no load reads
+LRZ memory".  The premise about *loads* may hold; the conclusion was about the wrong consumer:
+LRZ memory is consulted by the pass that writes it, in its own binning pass, and a
+fast-clear-flag state that means "not fast cleared" makes the hardware fall back to LRZ
+memory rather than making the tile untestable - which is exactly what the comment on
+`tu6_clear_lrz_partial()` (`tu_clear_blit.cc:2604`) already says for the neighbouring case.
+The clear also carries the visible-to-LRZ sequence (`FD_CACHE_CLEAN` + WFI before, the
+`CCU_CLEAN_COLOR | CACHE_INVALIDATE | WAIT_FOR_IDLE` bits after), so it is not a write that a
+later pass can be trusted to repair.
+
+The candidate is corrected by deleting the skip: a partial-area depth clear forfeits the fast
+clear and keeps the slow LRZ clear.  `out/p66-fix` passes the new probe, the fixed LRZ gate,
+`a740-lrz-clear-probe`, `a740-depth-clear-mips-probe` and `a740-clear-attachments-probe`; its
+re-priced value is in `results/rp-lrz-area.log`.
+
+The cheaper version that was considered, and why it is not shipped
+------------------------------------------------------------------
+
+The skip is only wrong the first time an image is used, and that is visible in the failure
+itself: in the fixed LRZ gate, run against the superseded build, the first case fails and the
+three that follow pass on the same image:
+
+  case clear-onetile      256x256  color+depth 100%  FAIL     <- first pass on this image
+  case clear-multitile    1024x1024            bad=0  PASS     <- same LRZ bytes, second pass
+  case reject-behind      1024x1024            bad=0  PASS
+  case load-reuses-lrz    1024x1024            bad=0  PASS
+
+So a per-image "LRZ memory has been initialised" bit, set by `tu6_clear_lrz()` and by a fast
+clear, would keep the 3.3 percentage points the skip was worth (26.5% -> 29.8% on the
+partial-area arm) for the passes after the first.  It is not shipped, for two reasons.
+
+  - The bit is only sound if it is cleared by every path that writes depth memory without
+    going through LRZ - a blit or copy into a depth image, `vkCmdClearDepthStencilImage`, a
+    resolve, a reallocation.  With a fast clear those paths are safe because the fast-clear
+    flag makes LRZ memory be ignored; with the flag dirty, as here, LRZ memory is
+    authoritative, and a stale min/max culls fragments exactly as it did in this failure.  That
+    is a driver-wide invariant to hold for a discount on a shape most clients do not produce.
+  - The failure is invisible to the kind of gate that shipped it.  `RP_CHECK` compares the
+    attachment hashes after the timing loop, and the chain repaints every attachment each
+    cycle, so a culled *first* cycle cannot show up in the final hash: the superseded build
+    passed every colour gate this project had.  A first-use gate is a separate instrument, and
+    `tests/a740-depth-sample-probe.c` is that instrument (one submit, one pass, fresh image).
+
+An unrelated and cheaper way at the same discount: the slow clear writes the whole LRZ image
+(`lrz_pitch x lrz_height`, two buffers on a7xx) regardless of the render area, so a
+partial-area pass pays for tiles it will not touch.  That is a size problem, not a "skip it"
+problem, and it keeps the invariant; it has not been measured.
+
+
+Reproduce
+---------
+
+  # shaders, then the probe
+  podman run --rm -v $PWD/turnip-patches/tests:/work:Z \
+      -v $PWD/turnip-patches/scripts:/repo/scripts:Z \
+      localhost/mesa-build-fedora44-wsi-glslang-vulkan bash /repo/scripts/gen-depth-sample-spv.sh
+  podman run --rm -v $PWD/turnip-patches/tests:/work:Z -v $PWD/out/bench:/out:Z \
+      localhost/mesa-build-fedora44-wsi-glslang bash -c "dnf -y install vulkan-headers \
+      vulkan-loader-devel; cd /work && for p in a740-depth-sample-probe a740-lrz-tile-probe; do \
+      gcc -O2 -Wall -o /out/$p $p.c -lvulkan; done"
+  for icd in out/p65 out/p66-fix out/stock27; do
+      VK_ICD_FILENAMES=$PWD/$icd/freedreno_icd.hostout.json ./out/bench/a740-depth-sample-probe
+      VK_ICD_FILENAMES=$PWD/$icd/freedreno_icd.hostout.json ./out/bench/a740-lrz-tile-probe
+  done
+  # the 0066 regression, on the superseded build:
+  VK_ICD_FILENAMES=$PWD/out/p66-cand/freedreno_icd.hostout.json \
+      ./out/bench/a740-depth-sample-probe pass-256     # FAIL, 0x3f800000
+  TU_DEBUG=nolrz VK_ICD_FILENAMES=$PWD/out/p66-cand/freedreno_icd.hostout.json \
+      ./out/bench/a740-depth-sample-probe pass-256     # PASS

@@ -3,6 +3,18 @@ fixed, and one depth readback that returns zeros on stock Mesa too.  Not a
 gate; not evidence about LRZ.
 ================================================================================
 
+CORRECTION (2026-12-06, same day): the depth readback is fine and this log's central
+observation was a probe bug.  `expected_depth_bits()` used the OpenGL viewport transform
+`0.5 * (z + 1)`; Vulkan maps NDC z onto depth directly, so with the probe's `z = 0.0` the
+surface correctly held `0.0` - the zeros this log is built on.  The probe's "in front" draw
+at `z = -0.5` was outside Vulkan's `[0, w]` clip range and never wrote anything, which is
+the `load-reuses-lrz` colour failure.  The A2D copy was reading the right bytes all along,
+and so does a shader `texelFetch`: `tests/a740-depth-sample-probe.c` reads a render-pass
+D32 write back through both routes with `bad=0`, on the release line, on stock 27.0.0-devel
+and on the candidate.  The probe is fixed and is now a real gate.  Everything below is kept
+as written, including the RD-dump excerpts, which were correct; what was wrong was the
+expectation they were compared against.  `results/depth-readback.log`.
+
 2026-12-06.  Backlog item "broken gates before new candidates" names this probe
 first: it fails all four cases on the unpatched baseline, so it validates
 nothing, and it is the functional gate candidate 0052 (LRZ buffer flip once per

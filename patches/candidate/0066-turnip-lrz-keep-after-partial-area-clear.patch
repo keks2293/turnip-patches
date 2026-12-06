@@ -1,59 +1,53 @@
-From 3ab0b373476dd5a28e13558605e6b04d8f83c7fe Mon Sep 17 00:00:00 2001
-From: Ruslan Mitkov <rusik2293@gmail.com>
-Date: Sun, 6 Dec 2026 06:23:44 +0800
-Subject: [PATCH] vulkan: keep LRZ after a depth clear with a partial render
- area
+Keep LRZ for the next renderpass after a depth clear over a partial render area
 
 tu_lrz_init_state() drops LRZ for the next renderpass whenever a pass clears
-depth over a render area smaller than the depth image, because the LRZ clear
-is a whole-image operation: the fast-clear flags it writes would describe
-depth that the pass did not clear, and the next pass loading that image would
-skip loading the tiles outside the area.
+depth over a render area smaller than the depth image, because the LRZ clear is
+a whole-image operation: the fast-clear flags it writes would describe depth
+that the pass did not clear, and the next pass loading that image would skip
+loading the tiles outside the area.
 
-Forfeit fast clear for the pass but keep the LRZ.  With fast clear off, the
-clear sets every tile's direction to CUR_DIR_UNSET and marks the whole
-fast-clear buffer dirty; a tile with no direction cannot reject a fragment,
-and a dirty flag makes the next pass load the depth from memory.  What
-survives is the direction the pass writes inside the render area, which the
-next renderpass can reuse exactly as it reuses a full-area clear.
+Forfeit fast clear for this pass instead.  What the flags cannot describe once
+the pass stops fast-clearing they do not need to describe: the clear then marks
+the whole fast-clear buffer dirty, which is exactly the right statement about
+the tiles outside the area - untestable, so a later load comes from depth memory
+- while the direction this pass writes inside the area means what it says and
+the next renderpass may keep using LRZ.
 
-On a device with direction tracking and a fast-clear buffer that covers the
-image, the slow clear of LRZ memory has nothing left to do: every load comes
-from depth memory, and the only LRZ state read is the direction, which the
-clear already reset.  Skip it as well.  The pass then costs one dirty-FC blit
-per image instead of two whole-LRZ clears.
+The slow LRZ memory clear in tu_lrz_clear() stays.  A first version of this
+change skipped it on the argument that a dirty fast-clear flag makes every load
+come from depth memory, so LRZ memory would only matter to the next pass.  That
+is wrong: LRZ memory is read by the pass that writes it, in its own binning
+pass, and on a fresh image that memory holds whatever the allocation held.  The
+first pass that clears depth over a sub-rect then culls every fragment of its
+own draw, and tests/a740-depth-sample-probe.c fails on it.
 
-Measured on the many-tile vehicle (1600x900, 8 draws, 24 cycles, 680 MHz,
-ABBA, records in results/rp-lrz-area.log): a one-pixel-shorter render area on
-the two depth-clearing passes costs 40.6% of gpu_ns on the p65 line
-(654 374 -> 918 333 ns), and this change recovers 29.8% of it (918 333 ->
-644 947 ns); with a full render area nothing changes (-0.2%, inside the
-run-to-run spread).  A same-build arm split shows the skipped slow clear is
-31 875 ns (-4.7%) of the total.  Mechanism in the RD dump: the old path
-writes an impossible GRAS_LRZ_VIEW_INFO and two end-of-pass FD_LRZ_CLEAR,
-the new path only the pass-start clears, and the four Z16 LRZ blits are gone.
-Attachment hashes match the old behaviour for the same render area, and
-tile-resolve-gate.sh is clean on both arms.
+Measured on the many-tile vehicle (tests/a740-rp-bench.c shape 0, 1600x900, 8
+draws per pass, 24 cycles, 680 MHz, ABBA): shortening the render area of the
+depth-clearing passes by one pixel costs +40.6% of gpu_ns on the p65 line (654
+374 -> 919 479 ns) and this recovers 26.5% of it (919 479 -> 675 989 ns, n=9
+per arm, spreads 6 302 and 2 657).  With a full render area the change is inert
+(+0.1%, inside both spreads).  Mechanism in the RD dump: the old path writes an
+impossible GRAS_LRZ_VIEW_INFO (BASE_LAYER 2047, LAYER_COUNT 2047, BASE_MIP_LEVEL
+15) and four FD_LRZ_CLEAR with no blits; this path has no impossible view, two
+pass-start clears, four FMT6_16_UNORM blits of the slow LRZ clear and four
+FMT6_32_UINT blits of the dirty fast-clear markers - 178 more dwords and eight
+blits, and 26.5% faster, because the win is fragment-side.
 
-Generated-by: LLM
----
- src/freedreno/vulkan/tu_lrz.cc | 35 ++++++++++++++++++++++++++++++----
- src/freedreno/vulkan/tu_lrz.h  |  7 +++++++
- 2 files changed, 38 insertions(+), 4 deletions(-)
+Evidence: results/rp-lrz-area.log (pricing, RD census, gates),
+results/depth-readback.log (why the slow clear cannot be skipped),
+tests/a740-depth-sample-probe.c (the gate for that), scripts/tile-resolve-gate.sh
+(pixel gate, "both arms clean"),
+docs/a740-driver-optimization-backlog.md (item 6)
+
+Source base: adb5358d556 (applies standalone); built on the release line
+5aabec2fcda as git-9ef3e0f0dc, sha256
+3e5de4794f38a7dc997234c3043c258425cfd297cc0a1de6c9da3e5491638888.
 
 diff --git a/src/freedreno/vulkan/tu_lrz.cc b/src/freedreno/vulkan/tu_lrz.cc
-index 92b24538f06..1d2173700af 100644
+index 92b24538f06..7fd70157784 100644
 --- a/src/freedreno/vulkan/tu_lrz.cc
 +++ b/src/freedreno/vulkan/tu_lrz.cc
-@@ -290,6 +290,7 @@ tu_lrz_init_state(struct tu_cmd_buffer *cmd,
-     */
-    cmd->state.lrz.fast_clear =
-       view->image->lrz_layout.lrz_fc_size > 0 && !TU_DEBUG(NOLRZFC);
-+   cmd->state.lrz.skip_slow_clear = false;
- 
-    cmd->state.lrz.gpu_dir_tracking = has_gpu_tracking;
-    cmd->state.lrz.reuse_previous_state = !clears_depth;
-@@ -301,13 +302,30 @@ tu_lrz_init_state(struct tu_cmd_buffer *cmd,
+@@ -301,13 +301,28 @@ tu_lrz_init_state(struct tu_cmd_buffer *cmd,
           const VkRect2D *render_area = &cmd->state.render_areas[i];
  
           /* The LRZ clear doesn't take render area into account and clears the whole LRZ image.
@@ -69,67 +63,19 @@ index 92b24538f06..1d2173700af 100644
 +          * area means what it says and the next pass may reuse it.  Reusing it is worth 26.5% of
 +          * gpu_ns on the many-tile vehicle (results/rp-lrz-area.log), and what it costs is the fast
 +          * clear of this one pass.
++          *
++          * The slow LRZ memory clear in tu_lrz_clear() must stay.  Dropping it is tempting on the
++          * argument that a dirty fast-clear flag makes every load come from depth memory, so LRZ
++          * memory would only matter to the next pass - but it is read by the pass that writes it,
++          * in its own binning pass, and on a fresh image that memory holds whatever the allocation
++          * held: the first pass that clears depth over a sub-rect then culls every fragment of its
++          * own draw.  tests/a740-depth-sample-probe.c is the gate for that, and it fails.
            */
           if (render_area->offset.x != 0 || render_area->offset.y != 0 ||
               render_area->extent.width != view->vk.extent.width ||
               render_area->extent.height != view->vk.extent.height) {
 -            cmd->state.rp.lrz_disable_for_next_rp = true;
 +            cmd->state.lrz.fast_clear = false;
-+            /* Skip the slow LRZ memory clear when the fast-clear buffer
-+             * covers the image: dirtying all of it makes every load come
-+             * from depth memory, and the direction is the only LRZ state a
-+             * later pass consults, which FD_LRZ_CLEAR sets to CUR_DIR_UNSET
-+             * outside the area and this pass sets only inside. */
-+            cmd->state.lrz.skip_slow_clear =
-+               has_gpu_tracking &&
-+               view->image->lrz_layout.lrz_fc_size > 0 &&
-+               fdl6_lrz_fc_fully_covered(&view->image->lrz_layout);
              break;
           }
        }
-@@ -351,6 +369,7 @@ tu_lrz_init_secondary(struct tu_cmd_buffer *cmd,
-     * support it.
-     */
-    cmd->state.lrz.fast_clear = true;
-+   cmd->state.lrz.skip_slow_clear = false;
- 
-    /* These are not used inside secondaries */
-    cmd->state.lrz.image_view = NULL;
-@@ -606,7 +625,15 @@ tu_lrz_clear(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
-    }
- 
-    if (!fast_clear) {
--      tu6_clear_lrz<CHIP>(cmd, cs, image, clear_value);
-+      if (!cmd->state.lrz.skip_slow_clear) {
-+         tu6_clear_lrz<CHIP>(cmd, cs, image, clear_value);
-+      } else {
-+         /* The dirty FC blits below still need the visibility the slow
-+          * clear would have provided. */
-+         cmd->state.cache.flush_bits |=
-+            TU_CMD_FLAG_CCU_CLEAN_COLOR | TU_CMD_FLAG_CACHE_INVALIDATE |
-+            TU_CMD_FLAG_WAIT_FOR_IDLE;
-+      }
-       /* Even though we disable fast-clear we still have to dirty
-        * fast-clear buffer because both secondary cmdbufs and following
-        * renderpasses won't know that fast-clear is disabled.
-diff --git a/src/freedreno/vulkan/tu_lrz.h b/src/freedreno/vulkan/tu_lrz.h
-index c475655d952..2bd34bec6da 100644
---- a/src/freedreno/vulkan/tu_lrz.h
-+++ b/src/freedreno/vulkan/tu_lrz.h
-@@ -39,6 +39,13 @@ struct tu_lrz_state
-    /* Allows to temporary disable LRZ */
-    bool enabled : 1;
-    bool fast_clear : 1;
-+   /* The pass cleared depth over a partial render area and the fast-clear
-+    * buffer covers the image: the clear value is in depth memory, every
-+    * fast-clear flag is dirty, and the only LRZ state a later pass may
-+    * consult is the direction.  That makes writing the clear value into LRZ
-+    * memory unnecessary; see tu_lrz_init_state().
-+    */
-+   bool skip_slow_clear : 1;
-    bool gpu_dir_tracking : 1;
-    bool force_late_z : 1;
-    /* Continue using old LRZ state (LOAD_OP_LOAD of depth) */
--- 
-2.56.0
-

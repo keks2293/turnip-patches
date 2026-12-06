@@ -1148,11 +1148,15 @@ What is still open, in the order the evidence ranks it:
    `scripts/tile-resolve-gate.sh` covers the same hazard and passes baseline
    first.  Still open here: the 0044 probe baseline failure; 0043 still has no
    GPU number.
-5. **A depth surface read by a second route** (new, from the same diagnosis):
-   prove whether the Z content a gen7 render pass leaves in memory is what an
-   A2D copy reads, by sampling the attachment in a shader instead of copying it.
-   Correctness, not performance, and it decides whether any future depth-correct
-   gate is possible here at all.
+5. **A depth surface read by a second route** (closed, 2026-12-06): the Z content a
+   gen7 render pass leaves in memory reads back correctly through both an A2D copy and
+   a shader `texelFetch` - `tests/a740-depth-sample-probe.c`, `bad=0` on p65, on stock
+   27.0.0-devel and on the candidate.  The earlier "returns zeros on stock Mesa" was a
+   probe bug: the expectation used the GL mapping `(z + 1) / 2` where Vulkan maps NDC z
+   onto depth directly, and the "in front" draw at `z = -0.5` was clipped away before it
+   wrote anything.  A depth-correct gate therefore exists now (`a740-lrz-tile-probe.c`
+   passes on all four cases), and building it invalidated candidate 0066's skipped slow
+   LRZ clear.  `results/depth-readback.log`.
 
 6. **LRZ after a partial-area depth clear** (new, 2026-12-06, priced and implemented):
    `tu_lrz_init_state()` throws away LRZ for the next renderpass whenever the
@@ -1163,13 +1167,17 @@ What is still open, in the order the evidence ranks it:
    dirtied and the direction is `CUR_DIR_UNSET`, so every tile outside the area
    is untestable, while the direction the pass writes inside the area survives.
    Priced on the many-tile vehicle (1600x900, 8 draws, 24 cycles, ABBA, 680 MHz
-   only): a one-pixel-shorter area costs +40.6% gpu_ns (654 374 -> 918 333),
-   the candidate recovers 29.8% (out/p65 918 333 -> p66 build 644 947), and a
-   full area is inert (-0.2%, spread-limited).  With every fast-clear flag
-   dirty no load reads LRZ memory, so the slow LRZ clear is skipped too
-   (same-build split: -4.7%, 676 145 -> 644 270), which takes the candidate
-   below the full-area arm.  Candidate
+   only): a one-pixel-shorter area costs +40.6% gpu_ns (654 374 -> 919 479),
+   the candidate recovers 26.5% (out/p65 919 479 -> out/p66-fix 675 989, n=9 per
+   arm, spreads 6 302 and 2 657), and a full area is inert (+0.1%, inside both
+   spreads).  The candidate is one hunk: forfeit the fast clear, keep the slow
+   LRZ memory clear.  An earlier version also skipped that clear (-29.8%,
+   644 947) and was invalidated by the depth gate built for item 5: on a fresh
+   image the first partial-area pass lost every fragment of its own draw, because
+   LRZ memory is read by the pass that writes it, not only by the next pass's
+   load.  Candidate
    `patches/candidate/0066-turnip-lrz-keep-after-partial-area-clear.patch`;
+   `results/rp-lrz-area.log`, `results/depth-readback.log`.
    `results/rp-lrz-area.log`.  The price list behind it, measured on the same
    candidate build (`results/rp-chain-mechanisms.log`): removing LRZ from every
    pass of the chain costs +91.9% (653 854 -> 1 254 895 ns), the fast clear 2.8%,
@@ -1181,4 +1189,13 @@ What is still open, in the order the evidence ranks it:
    interact in a shipping build: CB is off, so forfeiting fast clear costs 0066
    no CB.  Open next: no client was measured with this
    shape yet (per-view render areas, split-screen, viewport-clipped shared
-   depth), so the release note claims the shape and not a frame average.
+   depth), so the release note claims the shape and not a frame average.  Two
+   cheaper variants are recorded and deliberately not taken: (a) a per-image
+   "LRZ memory initialised" bit, which would keep most of the skipped clear's
+   3.3 points because only the first pass on an image is broken, but needs the
+   bit cleared by every path that writes depth memory outside LRZ (blit/copy into
+   a depth image, `vkCmdClearDepthStencilImage`, resolves, reallocation) and so is
+   a driver-wide invariant for a rare-shape discount; (b) the slow clear writes the
+   whole LRZ image whatever the render area, so a partial-area pass pays for tiles
+   it will not touch - a size problem that keeps the invariant, unmeasured.
+   Both in `results/depth-readback.log`.

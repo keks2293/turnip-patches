@@ -2,7 +2,10 @@ What the shipping build's frame is made of: a mechanism ablation, and 0066's sha
 =======================================================================================
 
 2026-12-06.  gen7 (A740), Mesa 27.0.0-devel, build out/p66-cand (sha256 22a28c21553d,
-git-3ab0b37347: p65 + candidate 0066).  One GPU workload at a time, every run carries its
+git-3ab0b37347: p65 + candidate 0066).  That build is superseded - candidate 0066 shipped as
+out/p66-fix, which differs from it by keeping the slow LRZ memory clear - but every arm here
+runs at RP_AREA=0, where the change is inert (+0.1%, inside the spreads), so these numbers
+carry to the shipping candidate.  One GPU workload at a time, every run carries its
 clock state; only 680 MHz runs are compared, and a delta inside the widest same-arm spread
 is not called an effect.
 
@@ -42,7 +45,8 @@ Reading.  Three statements come out of this table.
 
 Cross-check on 0066, which is the reason this ablation was worth running.  In
 results/rp-lrz-area.log a render area one pixel short costs +40.6% on the p65 line, because
-that arm drops LRZ for the *next* renderpass only, and 0066 recovers 29.8% of it.  Here,
+that arm drops LRZ for the *next* renderpass only, and 0066 recovers 26.5% of it (the
+superseded skip-clear build read 29.8% and was invalidated on correctness).  Here,
 removing LRZ from *every* pass costs +91.9%.  Partial loss and total loss are not additive,
 but the ordering is the one the 0066 mechanism predicts: the invalidation is a per-pass
 multiplier on the fragment work, and the two passes the partial-area arm loses are most of

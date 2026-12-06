@@ -14,7 +14,7 @@
  *   - one draw at depth 0.5 over a cleared depth image: the fragments must have
  *     been drawn at all (a wrongly rejecting LRZ direction drops them, and the
  *     colour would stay the clear colour);
- *   - a second draw behind it at depth 0.875 with COMPARE_OP_LESS: it must be
+ *   - a second draw behind it at depth 0.75 with COMPARE_OP_LESS: it must be
  *     rejected (an LRZ which fails to reject, or a flip that lost the stored
  *     direction, lets it through and paints the surface red);
  *   - a single-tile renderpass: the first tile of a renderpass has to behave
@@ -25,27 +25,27 @@
  * Packet counts are collected separately from RD dumps of this probe (see
  * docs/a740-packet-count-evidence.md for the cffdump recipe).
  *
- * STATUS (2026-12-06): this probe is not a gate, and what it fails on is not
- * the driver change it was written for.  Two separate things:
+ * STATUS (2026-12-06): this probe is a gate now, and it took two probe fixes to
+ * get there - both in this file, neither in the driver:
  *
  *  - The expected colour word was built the wrong way round: R=64,G=128,B=192
  *    in B8G8R8A8_UNORM reads back as the little-endian uint32 0xFF4080C0, and
  *    the literal here was 0xFFC08040, which is the R8G8B8A8 order.  With that
  *    fixed, the three single-renderpass cases match on colour.
- *  - The depth half cannot pass on this driver at all.  After a render pass, a
- *    D32_SFLOAT depth attachment copies out as zero words - every word, on the
- *    release line and on stock 27.0.0-devel alike, with TU_DEBUG=sysmem, nolrz
- *    and noubwc - while the RD dump shows the copy reading the attachment's own
- *    base, pitch and TILE6_3 tile mode, and the same copy recipe passes when
- *    the depth was written by vkCmdClearDepthStencilImage
- *    (tests/a740-lrz-clear-probe.c).  A render pass that then LOADs that depth
- *    behaves as if the surface held 0, which is why load-reuses-lrz loses its
- *    colour too.  The diagnosis, with the dump excerpts and the toggles tried,
- *    is results/lrz-tile-probe-diagnosis.log.
+ *  - The depth expectation used the GL mapping ((z + 1) / 2), but Vulkan maps
+ *    NDC z onto depth directly, so every correct surface read back as wrong by
+ *    exactly that transform, and the "in front" draw at z = -0.5 was clipped
+ *    away before it could write anything (z_c must be in [0, w] in Vulkan).
+ *    That is the whole of results/lrz-tile-probe-diagnosis.log: the A2D copy
+ *    was reading the real surface and the surface really held 0.0, which is
+ *    the depth draw_c1 of that version wrote.  tests/a740-depth-sample-probe.c
+ *    confirms it from the other side, by reading a render-pass-written D32
+ *    through both the copy and a compute texelFetch against a Vulkan-correct
+ *    expectation: both routes return the written value, bad=0.
  *
- * Until that is understood, the LRZ hazard this probe was written for is gated
- * by scripts/tile-resolve-gate.sh, which checks the colour a resolve produced
- * and passes its own baseline first.
+ * With z = 0.5 / 0.75 / 0.25 the probe checks what it was written to check:
+ * the draw is accepted, the behind draw is rejected, and the LOAD pass sees
+ * the stored depth and accepts a nearer draw.
  */
 
 #include <stdbool.h>
@@ -100,17 +100,17 @@ struct case_desc {
 };
 
 static const struct draw draw_c1 = {
-   .z = 0.0f,
+   .z = 0.5f,
    .color = { 64.0f / 255.0f, 128.0f / 255.0f, 192.0f / 255.0f, 1.0f },
    .rgba_bytes = 0xFF4080C0u, /* R=64 G=128 B=192 A=255, little-endian over B8G8R8A8 */
 };
 static const struct draw draw_c2 = {
-   .z = 0.5f, /* behind draw_c1 with COMPARE_OP_LESS -> must be rejected */
+   .z = 0.75f, /* behind draw_c1 with COMPARE_OP_LESS -> must be rejected */
    .color = { 1.0f, 0.0f, 0.0f, 1.0f },
    .rgba_bytes = 0xFFFF0000u,
 };
 static const struct draw draw_c3 = {
-   .z = -0.5f, /* in front of draw_c1 -> must be accepted */
+   .z = 0.25f, /* in front of draw_c1 -> must be accepted */
    .color = { 0.0f, 1.0f, 0.0f, 1.0f },
    .rgba_bytes = 0xFF00FF00u,
 };
@@ -123,11 +123,15 @@ fbits (float f)
    return u;
 }
 
-/* Framebuffer depth for a clip-space z with the default [0,1] depth range. */
+/* Framebuffer depth for a clip-space z.  Vulkan keeps z_c in [0, w] and the
+ * viewport maps NDC z onto [minDepth, maxDepth] = [0, 1] with no
+ * (z + 1) / 2 step, so the NDC z *is* the depth.  The GL mapping this probe
+ * used first read every correct surface as wrong by exactly that transform,
+ * and a negative z is clipped away before any depth is written. */
 static uint32_t
 expected_depth_bits (const struct draw *d)
 {
-   return fbits(0.5f * (d->z + 1.0f));
+   return fbits(d->z);
 }
 
 static const struct rp rp_single_clear[] = {
