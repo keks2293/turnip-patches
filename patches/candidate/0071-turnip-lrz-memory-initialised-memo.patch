@@ -26,6 +26,15 @@ Pixels prove only the negative half, so three things bound the trust:
     attachment and resolve sites of the audit all reach LRZ memory through
     tu6_clear_lrz itself, and any other route into a depth image is an upload,
     which the whitelist excludes by usage.
+  - the image must not be a sparse one.  This one came out of the safety review
+    of this line rather than out of a measurement: the memo is cleared where
+    memory is bound to the image (tu_image_bind), and a sparse rebind does not go
+    through that function - tu_bind_sparse_image queues page-table updates on the
+    submit (tu_submit_add_bind), so it moves bytes under the LRZ region without
+    clearing anything.  A depth image with sparse residency gets an LRZ region
+    like any other depth image, so SPARSE_BINDING, SPARSE_RESIDENCY and
+    SPARSE_ALIASED are excluded from the trust.  No probe of ours binds sparse
+    pages into a depth image, which is exactly why the exclusion has to be static.
   - the bit is set at submit, not at record: a command buffer that is recorded
     and thrown away must not leave an image believing its LRZ memory was
     written, and that is not a hypothetical - vkResetCommandBuffer without
@@ -39,8 +48,9 @@ Pixels prove only the negative half, so three things bound the trust:
   - CHIP >= A7XX (the generation this was measured on), and TU_DEBUG=no_lrz_memo
     restores the unconditional write, so one library carries both behaviours.
 
-Rebinding memory clears the bit: the memo is about the bytes, and a sparse
-rebind swaps them.
+Binding memory to the image clears the bit: the memo is about the bytes.  The
+sparse rebind, which also changes the bytes, is kept out of the memo altogether
+(see the exclusion above).
 
 Priced on A740 at the dominant 680 MHz, medians of paired 5-round ABBA against
 the release library on the many-tile vehicle with a one-pixel render area
@@ -78,7 +88,11 @@ stale-lrz-tiles, clear-load-load, one-load-draw, one-load-nodraw,
 two-clear-nodraw) and the depth-sample probe; the same candidate library under
 TU_DEBUG=no_lrz_memo passes both; scripts/tile-resolve-gate.sh is clean on both
 arms (2 880 000 000 pixels, 0 mismatches each); and the rp-bench attachment
-hashes match the release library at RP_AREA=1, 225 and 899.
+hashes match the release library at RP_AREA=1, 225 and 899.  The battery, the
+tile-resolve gate and the hashes were run again after the sparse exclusion went
+in, against a freshly taken release-library reference, and are unchanged - the
+excluded predicate is false for every non-sparse image, so nothing outside the
+sparse path can see it.
 
 Source base: release-27.0.0-p67 (602c61b2211).
 
@@ -168,16 +182,17 @@ index 77671631dcc..46f14cf6d8c 100644
  void tu_emit_cache_flush_renderpass(struct tu_cmd_buffer *cmd_buffer);
  
 diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
-index 7966a2379e7..183c6e2a201 100644
+index 7966a2379e7..b57f5a3ebc2 100644
 --- a/src/freedreno/vulkan/tu_image.cc
 +++ b/src/freedreno/vulkan/tu_image.cc
-@@ -1154,6 +1154,12 @@ tu_image_bind(struct tu_device *device,
+@@ -1154,6 +1154,13 @@ tu_image_bind(struct tu_device *device,
     image->mem_offset = offset;
     image->iova = mem->iova + offset;
  
-+   /* The LRZ memory memo belongs to the bytes, not to the image: a rebind,
-+    * sparse or otherwise, puts other bytes under the LRZ region, and those
-+    * hold whatever they hold.  See tu_lrz_clear().
++   /* The LRZ memory memo belongs to the bytes, not to the image, so binding
++    * memory that has never held a whole-LRZ write ends it.  The sparse rebind
++    * path does not come through here; it is excluded from the memo instead,
++    * see tu_image_lrz_memo_trusted().
 +    */
 +   image->lrz_memory_initialised = false;
 +
@@ -185,7 +200,7 @@ index 7966a2379e7..183c6e2a201 100644
                            VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT)) {
        assert(mem->bo); /* Transient images cannot have these usages */
 diff --git a/src/freedreno/vulkan/tu_image.h b/src/freedreno/vulkan/tu_image.h
-index 28de9828cf4..313d5e1585b 100644
+index 28de9828cf4..4da4df177d2 100644
 --- a/src/freedreno/vulkan/tu_image.h
 +++ b/src/freedreno/vulkan/tu_image.h
 @@ -40,6 +40,15 @@ struct tu_image
@@ -204,7 +219,7 @@ index 28de9828cf4..313d5e1585b 100644
     /* Maximum width/height of tiles for use with this image, or ~0 if no constraints. */
     uint32_t max_tile_w_constraint_fdm;
     uint32_t max_tile_h_constraint_fdm;
-@@ -52,6 +61,35 @@ struct tu_image
+@@ -52,6 +61,49 @@ struct tu_image
  };
  VK_DEFINE_NONDISP_HANDLE_CASTS(tu_image, vk.base, VkImage, VK_OBJECT_TYPE_IMAGE)
  
@@ -224,6 +239,14 @@ index 28de9828cf4..313d5e1585b 100644
 + * usages that cannot: a depth image that is an attachment and is otherwise
 + * only read, by a copy, a blit or a lookup.  A whitelist, so a usage a future
 + * extension adds is untrusted by default.
++ *
++ * Sparse images are excluded for a second reason: the memo is cleared where
++ * memory is bound to the image (tu_image_bind), and a sparse rebind goes
++ * through tu_bind_sparse_image, which queues page-table updates on the submit
++ * (tu_submit_add_bind) and never calls tu_image_bind, so it moves bytes under
++ * the LRZ region without clearing anything.  Depth images with sparse
++ * residency get an LRZ region like any other depth image, so the exclusion has
++ * to be here rather than being implied by the layout.
 + */
 +static inline bool
 +tu_image_lrz_memo_trusted(const struct tu_image *image)
@@ -234,7 +257,13 @@ index 28de9828cf4..313d5e1585b 100644
 +      VK_IMAGE_USAGE_SAMPLED_BIT |
 +      VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
 +
-+   return !(image->vk.usage & ~attachment_only);
++   const uint32_t sparse =
++      VK_IMAGE_CREATE_SPARSE_BINDING_BIT |
++      VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT |
++      VK_IMAGE_CREATE_SPARSE_ALIASED_BIT;
++
++   return !(image->vk.usage & ~attachment_only) &&
++          !(image->vk.create_flags & sparse);
 +}
 +
  enum tu_image_id_mode {

@@ -6,14 +6,19 @@ every priced run at the dominant 680 MHz (gpu_clock line in each raw log).
 Driver under test
 -----------------
 tree    /var/home/armada/opencode/mesa27-amble0065, branch candidate-0071
-commit  39d108d76a0  "turnip: remember that an image's LRZ memory has been written"
+commit  22358ac37db  "turnip: remember that an image's LRZ memory has been written"
 base    release-27.0.0-p67 = 602c61b2211
 out     /var/home/armada/opencode/out/cand-0071
-identity Mesa 27.0.0-devel (git-39d108d76a)
-sha256  3641f17d1a96dfb00798d789c795e13018692d78c175f4b902c4957a0cf49b99
+identity Mesa 27.0.0-devel (git-22358ac37d)
+sha256  76ab8107e4c66189125a5f81d13c55185a7f0a45daa251eea41f616df9986b94
 patch   patches/candidate/0071-turnip-lrz-memory-initialised-memo.patch
         verified: git apply --check against release-27.0.0-p67 in a fresh worktree,
         and the re-applied diff is byte-identical to the commit's diff.
+
+Earlier build of the same candidate, before the sparse exclusion of section 5:
+commit 39d108d76a0, sha256 3641f17d1a96dfb00798d789c795e13018692d78c175f4b902c4957a0cf49b99.
+Sections 1 to 3 were measured on it; section 5 re-ran the correctness gates on the
+current build.
 
 What the bit does
 -----------------
@@ -100,12 +105,53 @@ Reference point: the same vehicle at RP_AREA=1 on the release line costs
 build with no LRZ write of any kind.  31 380 ns was that full gap; the memo
 keeps the clear event and the dirty-FC blits and collects 19 635 of it.
 
-4. Verdict
+4. Safety review of the memo itself
+-----------------------------------
+Method: docs/a740-safety-lens.md, the five classes.  The lens exists because this
+candidate is the second defect of its kind in this line: the first was 0008, whose
+ungated has_generic_clear shipped wrong colour in 27.0.0-devel-p65.
+
+Finding, class B (cached state without an invalidation path): the memo was cleared
+where memory is bound to an image, tu_image_bind(), but a sparse rebind does not go
+through that function.  tu_bind_sparse_image() (tu_image.cc:1695) computes image
+offsets and calls tu_submit_add_bind() (tu_image.cc:1763, :1776) to queue
+page-table updates on the submit; tu_image_bind() is never called, so the bit
+survived while the bytes under the LRZ region were swapped.  Sparse depth images
+are not special in the layout either: the LRZ region is computed for any depth
+image without externally provided plane layouts (tu_image.cc:847), and the sparse
+residency check at tu_image.cc:831 only insists on TILE6_3, so such an image does
+have an LRZ region to mistrust.  The usage whitelist does not help, because a
+sparse image can be created with attachment-only usage.
+
+Fix: SPARSE_BINDING, SPARSE_RESIDENCY and SPARSE_ALIASED are excluded from
+tu_image_lrz_memo_trusted().  Static rather than a new probe on purpose: none of
+our instruments binds sparse pages into a depth image, and the whole point of the
+whitelist design is that a route the instruments do not cover is refused rather
+than discovered later.  Cost: none measurable - a sparse depth attachment is not
+in any priced workload, and the predicate is false for every non-sparse image.
+
+5. Re-gates on the build with the exclusion (git-22358ac37d)
+-----------------------------------------------------------
+15-probe battery: 15 of 15 PASS, including a740-lrz-tile-probe PROBE-PASS with all
+13 cases, a740-depth-sample-probe PASS (3 of 3), a740-lrz-clear-probe
+depth_bits=0x3e800000 bad_words=0, a740-sparse-layout-gate-probe PROBE-PASS.
+scripts/tile-resolve-gate.sh BASE=p67-h CAND=cand-0071: both arms PASS, 2 880 000
+000 pixels each, 0 mismatches.
+rp-bench RP_CHECK=1: 0 of 6 checks differ at RP_AREA=1, 225 and 899.  The reference
+was re-taken from out/p67-h in the same session (the original /tmp/opencode/p67h-final
+logs were lost when /tmp was cleared), so the comparison is same-session.
+
+The price of sections 2 and 3 was not re-measured, and does not need to be: the
+excluded predicate is false for every non-sparse image, so the command stream of the
+vehicle cannot differ from the measured build, and the equal RP_CHECK hashes are the
+evidence that it does not.
+
+6. Verdict
 ----------
 Ship-candidate: a mechanism in the CS, 15/15 probes and the tile-resolve gate
 clean, RP_CHECK hashes equal, -2.8% gpu_ns / -3.3% cpu_ns on the vehicle that
 exercises it, and TU_DEBUG=no_lrz_memo to turn it off inside one library.  The
 risk is the one the design is built around: a hidden dependency on the per-tile
 LRZ values of a pass that forfeits the fast clear, which pixels cannot rule out.
-Mitigations in the patch: usage whitelist, promotion at submit, bind clears the
-bit, A7XX gate, the knob.
+Mitigations in the patch: usage whitelist, sparse images excluded, promotion at
+submit, bind clears the bit, A7XX gate, the knob.
