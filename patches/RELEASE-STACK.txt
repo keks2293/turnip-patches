@@ -46,3 +46,4 @@
 0048-turnip-msaa-store-setup-hoist.patch
 0062-turnip-gmem-store-ccu-clean-hoist.patch
 0064-turnip-mutable-list-base-format.patch
+0066-turnip-lrz-keep-after-partial-area-clear.patch

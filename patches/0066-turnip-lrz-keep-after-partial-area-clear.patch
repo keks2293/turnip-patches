@@ -33,6 +33,10 @@ pass-start clears, four FMT6_16_UNORM blits of the slow LRZ clear and four
 FMT6_32_UINT blits of the dirty fast-clear markers - 178 more dwords and eight
 blits, and 26.5% faster, because the win is fragment-side.
 
+Relations: applies standalone on adb5358d556.  It is the only patch of the line
+that touches tu_lrz.cc, so it has no ordering constraint with the rest.  Shipped
+in 27.0.0-devel-p66.
+
 Evidence: results/rp-lrz-area.log (pricing, RD census, gates),
 results/depth-readback.log (why the slow clear cannot be skipped),
 tests/a740-depth-sample-probe.c (the gate for that), scripts/tile-resolve-gate.sh

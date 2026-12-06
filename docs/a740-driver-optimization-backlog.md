@@ -1175,9 +1175,9 @@ What is still open, in the order the evidence ranks it:
    644 947) and was invalidated by the depth gate built for item 5: on a fresh
    image the first partial-area pass lost every fragment of its own draw, because
    LRZ memory is read by the pass that writes it, not only by the next pass's
-   load.  Candidate
-   `patches/candidate/0066-turnip-lrz-keep-after-partial-area-clear.patch`;
-   `results/rp-lrz-area.log`, `results/depth-readback.log`.
+   load.  Shipped as
+   `patches/0066-turnip-lrz-keep-after-partial-area-clear.patch` in
+   27.0.0-devel-p66; `results/rp-lrz-area.log`, `results/depth-readback.log`.
    `results/rp-lrz-area.log`.  The price list behind it, measured on the same
    candidate build (`results/rp-chain-mechanisms.log`): removing LRZ from every
    pass of the chain costs +91.9% (653 854 -> 1 254 895 ns), the fast clear 2.8%,
@@ -1211,24 +1211,76 @@ What is still open, in the order the evidence ranks it:
    the shape the invariant wants, because LRZ memory has to be sane for every tile
    a pass may store into, and no render area bounds that set.
 
-   What it is worth: the 3.3 points item 6 gave back (the unsafe same-build split
-   measured 676 145 -> 644 270 ns at RP_AREA=1), and it is not limited to the
+   What it is worth: the 3.3 points item 6 gave back.  The unsafe same-build split
+   measured 676 145 -> 644 270 ns at RP_AREA=1, paired -31 380 ns and negative in
+   8 of 8 rounds (`results/raw/rp-lrz-area/noslow`, all runs at 680 MHz), so the
+   31 us is the four `FMT6_16_UNORM` blits and not noise.  Its CPU side is not part
+   of the price: `record_ns` in that same pairing moved +2 266 ns with 4 of 8
+   rounds negative, i.e. nothing.  And it is not limited to the
    partial-area shape - every pass that cannot fast clear pays a whole-LRZ-image
    clear today, which includes `TU_DEBUG=nolrzfc` (priced at +2.8% of the shipping
    frame in `results/rp-chain-mechanisms.log`) and depth clear values the fast-clear
    format cannot represent.
 
-   What it costs is the invalidation list: the bit must be cleared by every path
-   that writes a depth image's memory where LRZ did not see it - out-of-renderpass
-   depth clears, copies and blits with a depth aspect, resolves, the GMEM store of
-   a pass that ran with LRZ disabled, and imported memory, whose contents the
-   driver never observed.  One missed path does not corrupt a rare shape, it makes
-   a later pass trust stale LRZ metadata, which is the class of bug item 6 was
-   caught by.
+   What it costs, from the audit of 2026-12-06 (`8ed0349`'s follow-up read of the
+   tree): all LRZ validity in Turnip today is per-cmdbuf (`tu_lrz_state::valid` at
+   `tu_lrz.h:35`, `rp.lrz_disable_for_next_rp` at `tu_cmd_buffer.h:328`), and
+   `struct tu_image` carries geometry only - `lrz_layout`, no validity field, and
+   the LRZ region is never initialised at create or bind.  There is no per-layer
+   "LRZ is clean" field to reuse either: `grep` over `src/` finds no `dirty` member
+   on any image struct and no `tu6_reset_lrz_fc_counters` or `tu6_mark_lrz_dirty`
+   in this tree, only the GPU-side flag RAM the events write.  A bit on the image
+   would have to be cleared at roughly 18 sites in 3 files
+   (`tu_clear_blit.cc` 2974, 3177, 3813, 4290, 4718, 5503; `tu_cmd_buffer.cc`
+   3560, 3994, 4363, 6526, 6685, 6880, 7639, 10646; `tu_lrz.cc` 89, 282, 353,
+   475, 526, 531, 1103).
+
+   The audit also found the reason a bit is not simply "cheaper than the clear":
+   a compute shader writing a depth image has no hook anywhere in the driver -
+   `vkCmdDispatch` with the image in `GENERAL` reaches depth memory past every one
+   of those sites, and today that is harmless precisely because nothing trusts
+   per-image LRZ state.  A bit would have to be gated on something static, the
+   plausible one being the image's `usage` flags at create (attachment-only depth
+   images cannot be written by a shader or a host copy), with the copy, clear and
+   resolve sites clearing it.  External import is already safe: `tu_image.cc:847`
+   gives an image with plane layouts no LRZ region at all.
 
    Gates for it, beyond the usual ones: the first-use case of
    `tests/a740-depth-sample-probe.c`, a new case that clears depth over a sub-rect
    and then draws and stores outside that sub-rect on the same fresh image (the
    case the row-restricted variant of item 6 would have passed wrongly), a
-   copy-into-a-depth-image case, `scripts/tile-resolve-gate.sh`, and RP_CHECK
-   hashes.  Status: mapping the invalidation sites, which is the whole cost.
+   copy-into-a-depth-image case, a compute-write-to-depth case for the usage gate,
+   `scripts/tile-resolve-gate.sh`, and RP_CHECK hashes.
+
+8. **The fast-clear dirty write (`tu6_dirty_lrz_fc`) is priced and unreachable**
+   (closed, 2026-12-06).  Suggested as "merge the four `FMT6_32_UINT` blits, or
+   write the flag buffer with `CP_MEM_WRITE`, or drop the waits between them".  All
+   three fail on the decoded submit of the shipping build, and the write itself is
+   then priced behind a knob:
+
+   - fc1 and fc2 are 0x1000 apart and the 2 KiB between them is the metadata the
+     hardware owns (`bv_cur_buffer`, `br_cur_buffer`, flipped by `LRZ_FLIP_BUFFER`,
+     `freedreno_lrz.h:76-113`), so no single blit or write may cross it.
+   - An A7XX FC half-buffer is 2048 bytes, so `CP_MEM_WRITE` would carry 512 payload
+     dwords per buffer: 1 040-dword submit becomes ~3 100 to move the same 8 KiB.
+   - There is no per-blit wait to remove: `CP_WAIT_FOR_IDLE` sits once before each
+     image's group and once after, 4 for the 8 blits, and the leading one is the
+     `FD_CACHE_CLEAN` the LRZ-through-UCHE ordering requires.
+
+   Removing the write entirely (same build, `RP_AREA=1` both arms, 9 ABBA rounds,
+   18/18 runs at 680 MHz, `results/raw/rp-bench/fcdirtyAB-rev5`): `gpu_ns`
+   676 458 -> 675 104, paired median -833 ns, nothing; `record_ns` 54 843 ->
+   42 135, paired median -6 511 ns with 8 of 9 rounds negative, most of it inside
+   `vkCmdBeginRendering`/`vkCmdEndRendering` where the blits are emitted.  So it is
+   a real 6.5 us of CPU and 0 of GPU.
+
+   It cannot be taken.  The escape the code's own TODO offers needs the pass to not
+   store depth, and the two passes that hit this path in the vehicle both store
+   (`tests/a740-rp-bench.c:1174`, `:1214`).  Dropping it unconditionally is
+   unsound: `tu_lrz_init_secondary` (`tu_lrz.cc:353`) sets `fast_clear = true`
+   unconditionally with `image_view = NULL`, so a secondary command buffer executed
+   inside a render pass neither clears the flag RAM nor knows the primary disabled
+   the fast clear - it would read FC=0 as "the clear is already in LRZ memory".
+   Whether any such secondary will be recorded against the image is not knowable at
+   the primary's record time.  The LRZ packet line ends here: item 7's 31 us is the
+   last money in it.

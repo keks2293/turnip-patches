@@ -248,8 +248,111 @@ Reproduce
   CAND_ICD=out/p66-cand/freedreno_icd.hostout.json \
   BASE_ENV='RP_AREA=1' CAND_ENV='RP_AREA=1' ENVNAME=relAB ROUNDS=9 \
   scripts/run-rp-bench-ab.sh
+  # RP_BIN must be set to the binary that has the knob: run-rp-bench-ab.sh defaults
+  # to /var/home/armada/opencode/build/a740-rp-bench, which is probe_rev=4 and
+  # ignores RP_AREA silently.  Use
+  #   RP_BIN=/var/home/armada/opencode/out/bench/a740-rp-bench   (probe_rev=5)
+  # and read `area=` in the log's device line to confirm the shape that ran; a run
+  # whose device line has no area= field ran the full image whatever the env said.
 
   # the mechanism
   FD_RD_DUMP=enable FD_RD_DUMP_PATH=/tmp/opencode/lrzdbg RP_AREA=1 \
   VK_ICD_FILENAMES=out/p66-cand/freedreno_icd.hostout.json out/bench/a740-rp-bench
   # decode with cffdump from the build tree (docs/a740-packet-count-evidence.md)
+
+What is left in the command stream, and what it is worth
+--------------------------------------------------------
+Idea on the table: cut below 675 989 ns by merging the four `FMT6_32_UINT` blits,
+writing the fast-clear buffer with `CP_MEM_WRITE` instead of the 2D engine, and
+removing waits between the blits.  Measured against the decoded steady-state
+submit of out/p66-fix (`submit00008`, `/tmp/opencode/rd-p66fix`), all three come
+out empty, and the reason is visible in the A7XX FC layout.
+
+  eight blits, four per depth image, per submit:
+
+    blit  format          dest base      dest pitch  bytes written
+    #1 #2 FMT6_16_UNORM   0x1005c0000    448         229 376 total  (LRZ memory)
+    #3 #4 FMT6_32_UINT    0x1005dc000    2048        8 192 total    (FC markers)
+
+  no waits between them.  `CP_WAIT_FOR_IDLE` appears at lines 874 and 1103, i.e.
+  once before the four blits of the first image and once after, and the same pair
+  around the second image: 4 per submit for 8 blits.  The one before each group is
+  the `FD_CACHE_CLEAN` + WFI that `tu6_clear_lrz()` documents as required (LRZ is
+  written through UCHE, these writes go through the CCU).  There is no per-blit
+  wait to coalesce: the batch is already one bracketed group.
+
+  fc1 and fc2 are not adjacent, so they cannot become one blit:
+
+    static_assert(offsetof(fd_lrzfc_layout<A7XX>, fc1) == 0x0);
+    static_assert(offsetof(fd_lrzfc_layout<A7XX>, fc2) == 0x1000);
+    ... uint8_t fc1[FC_SIZE * 2];        /* 2048 bytes, FC_SIZE = 1024 */
+    ... uint8_t metadata[512];           /* bv_cur_buffer, br_cur_buffer,     */
+    uint8_t _padding4[1536];             /* dir_track, depth_clear_val        */
+    ... uint8_t fc2[FC_SIZE * 2];
+
+  fc1 ends at 0x800 and fc2 starts at 0x1000.  The 2 KiB between them is the
+  metadata block the hardware itself writes - `bv_cur_buffer` and `br_cur_buffer`
+  are flipped by `LRZ_FLIP_BUFFER` - so a single blit over the combined range
+  would clear the LRZ buffer index and the tracked direction view.  The two bases
+  in the dump are exactly 0x1000 apart, which is that gap.
+
+  CP_MEM_WRITE is worse here, not better: an A7XX FC half-buffer is 2048 bytes, so
+  one `CP_MEM_WRITE` per buffer carries 512 payload dwords.  Four of them turn a
+  1 040-dword submit into roughly 3 100 dwords of command stream to move the same
+  8 KiB, and they move it through the command processor instead of the CCU.
+  `CP_MEM_WRITE` is the right tool where the value is a few dwords - 0038 uses it
+  for an 8-byte query slot - not for a kilobyte-sized flag buffer.
+
+  Price bound, from the two measurements already in this log: removing the four
+  LRZ memory blits is worth 31 875 ns, and the whole "this pass cannot fast clear"
+  residual is 21 146 ns.  So everything the 2D engine writes here is worth about
+  32 us together, the FC markers are the 8 KiB of it rather than 229 KiB, and the
+  remaining ~10 us is the fast clear the pass gives up, which is fragment-side work
+  and not a packet.
+
+  Measured, then closed: the FC dirty write is free on the GPU and 6.5 us of CPU,
+  and neither half is reachable.  The TODO the code already carries
+  (`tu_lrz.cc:625-631`) says the dirty could be skipped "in renderpass clears if
+  we don't store depth and don't expect secondary cmdbufs", so it was priced with
+  that call behind an environment knob in a throwaway build of this same commit
+  (`!getenv("TU_PROBE_NOFCDIRTY")` at the `tu6_dirty_lrz_fc` call, branch deleted, the binary left at
+  `out/p66-nofc`, sha256 `ea2dc072f9ead…`, identity `git-9ef3e0f0dc` like the
+  shipped bytes); the decoded dump confirms `FMT6_32_UINT` disappears from the submit entirely):
+
+    results/raw/rp-bench/fcdirtyAB-rev5, out/p66-nofc against itself, RP_AREA=1 in
+    both arms, ABBA, 9 rounds, all 18 runs at 680 MHz:
+
+      gpu_ns     676 458 -> 675 104  -1 354 ns   (same-arm spread 2 344 / 2 969)
+      record_ns   54 843 ->  42 135  -12 708 ns
+      begin_ns    15 052 ->  11 823   -3 229 ns
+      end_ns      14 740 ->  10 001   -4 739 ns
+
+    Paired per round, which is the only way to see a CPU delta of this size:
+    record_ns negative in 8 of 9 rounds, median -6 511 ns (sign test p ~ 0.02);
+    begin+end together negative in 8 of 9, median -4 165 ns.  The mechanism sits
+    exactly where the blits are emitted, inside vkCmdBeginRendering/vkCmdEndRendering.
+    gpu_ns paired median -833 ns, negative in 6 of 9: nothing.
+
+  The script's own rule marks no metric as a difference, because every delta is
+  smaller than the spread of the same driver.  The paired sign test is what makes
+  the CPU side credible, and it is still a CPU-only result: 6.5 us of record time
+  per frame, no GPU time.
+
+  Neither half can be taken.  The TODO's condition does not fire on this frame:
+  the two passes whose render area RP_AREA shrinks both store depth - the shadow
+  pass (tests/a740-rp-bench.c:1174) and the G-buffer pass (:1214), each
+  `VK_ATTACHMENT_LOAD_OP_CLEAR` with `VK_ATTACHMENT_STORE_OP_STORE`.  Dropping the
+  dirty unconditionally instead is what the knob did, and it is unsound for a
+  reason worth recording because it is not the one the TODO names.  The invariant
+  FC=0 means "LRZ memory holds the fast-cleared value", and every pass that sets
+  FC=0 sets it by emitting `FD_LRZ_CLEAR` with `fc_enable`, which clears the flag
+  RAM itself; a later clearing pass therefore cannot read a stale 0.  What reads it
+  without writing it is `tu_lrz_init_secondary` (tu_lrz.cc:353): it sets
+  `fast_clear = true` unconditionally ("we have to be even more optimistic than the
+  normal case") and leaves `image_view = NULL`, so a secondary command buffer
+  executed inside a render pass instance neither knows that the primary disabled
+  the fast clear nor clears the flag RAM.  Whether such a secondary will ever be
+  recorded against the image is not knowable at the record time of the primary, in
+  dynamic rendering included.  So the write stays, and the LRZ packet line is
+  closed here: 31 us of slow LRZ memory clear (item 7, still open), 6.5 us of CPU
+  for the FC dirty (unreachable), and nothing in between.
