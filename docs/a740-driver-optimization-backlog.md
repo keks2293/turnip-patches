@@ -1204,7 +1204,8 @@ What is still open, in the order the evidence ranks it:
        recover nothing at RP_AREA=1, where the 3.3 points are.
    `results/depth-readback.log`.
 
-7. **A per-image "LRZ memory is initialised" bit** (new, 2026-12-06, from item 6):
+7. **A per-image "LRZ memory is initialised" bit** (measured 2026-12-06, ship-candidate
+    `patches/candidate/0071-turnip-lrz-memory-initialised-memo.patch`; from item 6):
    give `struct tu_image` one bit meaning "the LRZ buffers of this image hold
    depth consistent with the depth buffer", write the whole LRZ image on the
    first clear that needs it and skip `tu6_clear_lrz()` on every later one.  It is
@@ -1252,13 +1253,38 @@ What is still open, in the order the evidence ranks it:
    copy-into-a-depth-image case, a compute-write-to-depth case for the usage gate,
    `scripts/tile-resolve-gate.sh`, and RP_CHECK hashes.
 
-   Status 2026-12-06, end of the round that opened item 10: still open, and not
-   falsified - with the whole-LRZ write removed
-   (`patches/diag/exp-16-skip-lrz-slow-clear.patch`) only the never-written-image
-   cases fail (`results/lrz-stale-clear-probe.log` Result 1), so the pixels neither
-   confirm the memo nor deny it, and the gate list above stands.  It now sits
-   behind item 10 in priority: the release line was rewritten that day and any
-   candidate must be re-based on the folded `release-27.0.0-p67`.
+   Status 2026-12-06, same day, measured: built as candidate 0071 on the folded
+   `release-27.0.0-p67` and priced.  Two changes to the design above came out of
+   writing it.  The trust is a usage whitelist rather than an audit of 18 sites:
+   `tu_image_lrz_memo_trusted()` accepts only
+   `DEPTH_STENCIL_ATTACHMENT | TRANSFER_SRC | SAMPLED | INPUT_ATTACHMENT`, so
+   compute, copy and blit writes to a depth image - and any usage bit a future
+   extension adds - keep the unconditional write, and no site has to remember to
+   clear anything.  And the bit is set at submit, not at record: a command buffer
+   that is recorded and thrown away would otherwise leave an image believing its
+   LRZ memory was written, and `vkResetCommandBuffer` without
+   `VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT` makes that legal.  A recorded
+   write queues the image and `queue_submit()` promotes it; inside one command
+   buffer the earlier write dominates the later skip by construction, so the
+   record-once-submit-many loop still gets the win.  `tu_image_bind()` clears the
+   bit, because the memo is about the bytes and a sparse rebind swaps them.
+
+   It measures -19 635 ns of gpu_ns (-2.8%, 5 of 5 paired rounds, same-arm spreads
+   2 240 and 3 854) and -28 386 ns of cpu_ns (-3.3%, 5 of 5) at RP_AREA=1, and the
+   command stream shows the removal: FMT6_16_UNORM 32 -> 0 and CP_BLIT 9 -> 5 in
+   the steady-state submit, with FD_LRZ_CLEAR and the dirty fast-clear blits
+   unchanged.  19 635 rather than 31 380 because the memo keeps the clear event and
+   the dirty-buffer writes; the 31 380 was against a build with no LRZ write of any
+   kind.  `record_ns` did not move.  Every gate is clean: the 15-probe battery
+   byte-identical including the 13 lrz-tile cases and the depth-sample probe, the
+   same library under `TU_DEBUG=no_lrz_memo` passing both, the tile-resolve gate
+   clean on both arms, and RP_CHECK attachment hashes equal at RP_AREA=1/225/899.
+   Details and raw logs: `results/lrz-memo-0071.log`.
+
+   The risk is unchanged in kind: a hidden dependency on the per-tile LRZ values of
+   a pass that forfeits the fast clear is not something pixels can rule out, and
+   the whitelist plus the knob are what make that bounded rather than what prove it
+   absent.
 
 8. **The fast-clear dirty write (`tu6_dirty_lrz_fc`) is priced and unreachable**
    (closed, 2026-12-06).  Suggested as "merge the four `FMT6_32_UINT` blits, or

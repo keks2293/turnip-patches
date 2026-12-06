@@ -1,0 +1,111 @@
+Candidate 0071 - per-image "LRZ memory is initialised" memo (backlog item 7)
+=============================================================================
+Date: 2026-12-06.  Device: AmbeNTA A740 laptop (Linux/MSM), GPU clock governed,
+every priced run at the dominant 680 MHz (gpu_clock line in each raw log).
+
+Driver under test
+-----------------
+tree    /var/home/armada/opencode/mesa27-amble0065, branch candidate-0071
+commit  39d108d76a0  "turnip: remember that an image's LRZ memory has been written"
+base    release-27.0.0-p67 = 602c61b2211
+out     /var/home/armada/opencode/out/cand-0071
+identity Mesa 27.0.0-devel (git-39d108d76a)
+sha256  3641f17d1a96dfb00798d789c795e13018692d78c175f4b902c4957a0cf49b99
+patch   patches/candidate/0071-turnip-lrz-memory-initialised-memo.patch
+        verified: git apply --check against release-27.0.0-p67 in a fresh worktree,
+        and the re-applied diff is byte-identical to the commit's diff.
+
+What the bit does
+-----------------
+struct tu_image::lrz_memory_initialised, set only by promotion at submit of a
+command buffer that recorded a whole-LRZ write (tu_cmd_buffer::lrz_mem_pending ->
+tu_cmd_buffer_promote_lrz_mem() in queue_submit()); struct
+tu_cmd_buffer::lrz_mem_written covers an earlier write inside the same command
+buffer.  tu_lrz_clear() skips tu6_clear_lrz<CHIP>() when the memo holds.  Never
+set by a fast clear (a fast clear writes only the flag buffer).  Cleared by
+tu_image_bind().  Gated on CHIP >= A7XX, tu_image_lrz_memo_trusted() (usage
+whitelist DEPTH_STENCIL_ATTACHMENT | TRANSFER_SRC | SAMPLED | INPUT_ATTACHMENT)
+and !TU_DEBUG(NO_LRZ_MEMO).
+
+1. Gates (all against the p67-h reference run of the release bytes)
+-------------------------------------------------------------------
+15-probe battery (out/cand-0071): 15 of 15 PASS, output identical to the
+reference, including
+  a740-lrz-tile-probe     PROBE-PASS: 0 expectation mismatch(es)  (13 cases)
+  a740-depth-sample-probe RESULT: PASS (3 of 3 cases sampled what the pass wrote)
+  a740-lrz-clear-probe    depth_bits=0x3e800000 bad_words=0
+  a740-staged-copy-batch  cpu_ns median=213020 (reference 214948)
+The same candidate library under TU_DEBUG=no_lrz_memo: lrz-tile PROBE-PASS,
+depth-sample PASS - the knob is a way back, not a second bug.
+scripts/tile-resolve-gate.sh BASE=p67-h CAND=cand-0071: base-sysmem and
+cand-sysmem both PASS 2 880 000 000 pixels (2000 x 5 passes x 1600x900), 0
+mismatches.  "overall: both arms clean".
+rp-bench RP_CHECK=1 attachment hashes vs the reference: 0 of 6 checks differ at
+RP_AREA=1, 225 and 899.
+raw: /tmp/opencode/gates-0071.txt and /tmp/opencode/gates-0071/ (scratch).
+
+Not covered by a new probe, and why the gate is static instead: the three shapes
+the backlog asked for (a compute write, a copy, a blit into a depth image) cannot
+reach the memo at all - each needs a usage bit outside the whitelist, so
+tu_image_lrz_memo_trusted() returns false and the unconditional write stays.  A
+probe for them would test the whitelist's expression, not the driver.  The
+sub-rect-clear-then-store-outside shape is covered by lrz-tile's
+subrect-clear-col/row, subrect-reuse-load and stale-lrz-tiles.
+
+2. Mechanism in the command stream
+----------------------------------
+One library A/B'd against itself through TU_DEBUG=no_lrz_memo; last steady-state
+submit decoded with cffdump (RNN_PATH from the source tree).
+
+RP_AREA=1, RP_CYCLES=2 (results/raw/rp-bench/lrz-memo-census/)
+  p67h     18813 lines  CP_BLIT=9  FMT6_16_UNORM=32  FMT6_32_UINT=26
+  0071     18695 lines  CP_BLIT=7  FMT6_16_UNORM=16  FMT6_32_UINT=26
+  knoboff  18813 lines  CP_BLIT=9  FMT6_16_UNORM=32  FMT6_32_UINT=26  (== p67h)
+
+RP_AREA=1, RP_CYCLES=24 (results/raw/rp-bench/lrz-memo-census-24/)
+  knoboff  26 submits  18813 lines  CP_BLIT=9  FMT6_16_UNORM=32  FMT6_32_UINT=26  LRZ_CLEAR=4
+  0071     26 submits  18573 lines  CP_BLIT=5  FMT6_16_UNORM=0   FMT6_32_UINT=26  LRZ_CLEAR=4
+
+Steady state: one image, so after the first submit's write nothing in the frame
+writes LRZ memory any more.  What stays is FD_LRZ_CLEAR (4) and the dirty
+fast-clear FMT6_32_UINT blits (26) - the memo removes only the whole-LRZ
+FMT6_16_UNORM clears, exactly the writes tu_lrz_clear() records.
+
+3. Price
+--------
+Vehicle: tests/a740-rp-bench, 1600x900, RP_AREA=1 (render area one pixel
+shorter than the image, the shape 0066 made cheap and the only shape where the
+forfeit - and so the write - happens every pass), RP_CYCLES=24, scripts/run-rp-bench-ab.sh,
+ROUNDS=5, ABBA, medians of the per-round medians, paired per round.
+
+A. one .so against itself: TU_DEBUG=no_lrz_memo vs the memo
+   results/raw/rp-bench/lrz-memo-knob
+   gpu_ns    712 812 -> 692 994   -19 635 ns  (-2.8%)  5 of 5 pairs negative
+                                     same-arm spreads 2 240 / 3 854 -> beyond noise
+   cpu_ns    862 708 -> 834 322   -28 386 ns  (-3.3%)  5 of 5
+   sync_ns   819 739 -> 782 188   -19 348 ns  (-2.4%)  5 of 5
+   record_ns  53 307 ->  40 026      -781 ns  (-1.5%)  3 of 5  -> not claimed
+
+B. release library vs candidate library
+   results/raw/rp-bench/lrz-memo-line
+   gpu_ns    712 082 -> 692 239   -19 687 ns  (-2.8%)  5 of 5
+   cpu_ns    867 890 -> 839 349   -30 911 ns  (-3.6%)  3 of 5
+   sync_ns   822 344 -> 792 786   -29 557 ns  (-3.6%)  4 of 5
+   (arm spreads here are wide - 756 042 on the baseline cpu_ns - because the
+   governed clock dipped in single rounds; the gpu_ns deltas of A and B agree to
+   52 ns, which is the statement to keep.)
+
+Reference point: the same vehicle at RP_AREA=1 on the release line costs
+712 812 ns with the write, and results/rp-lrz-area.log measured 684 040 ns for a
+build with no LRZ write of any kind.  31 380 ns was that full gap; the memo
+keeps the clear event and the dirty-FC blits and collects 19 635 of it.
+
+4. Verdict
+----------
+Ship-candidate: a mechanism in the CS, 15/15 probes and the tile-resolve gate
+clean, RP_CHECK hashes equal, -2.8% gpu_ns / -3.3% cpu_ns on the vehicle that
+exercises it, and TU_DEBUG=no_lrz_memo to turn it off inside one library.  The
+risk is the one the design is built around: a hidden dependency on the per-tile
+LRZ values of a pass that forfeits the fast clear, which pixels cannot rule out.
+Mitigations in the patch: usage whitelist, promotion at submit, bind clears the
+bit, A7XX gate, the knob.

@@ -1,0 +1,342 @@
+turnip: remember that an image's LRZ memory has been written
+
+The whole-LRZ image write of tu_lrz_clear() - the FMT6_16_UNORM blits over every
+LRZ row - runs in every render pass that forfeits the fast clear: a render area
+smaller than the depth image (what candidate 0066 gave back for that shape) or a
+depth clear value the fast-clear format cannot represent.  It exists to stop the
+LRZ buffers holding whatever the allocation held, because the pass that clears
+reads them in its own binning pass: tests/a740-depth-sample-probe.c and
+clear-onetile of tests/a740-lrz-tile-probe.c fail without it on a fresh image
+(out/diag-lrz-noslow, results/lrz-stale-clear-probe.log Result 1).
+
+Once that write has really happened for an image, the next forfeit does not need
+one.  The FD_LRZ_CLEAR leaves the direction CUR_DIR_UNSET and the fast-clear
+buffer dirty, so every load comes from depth memory and no pass consults the
+per-tile values the write would have left behind.  Give struct tu_image one bit
+for that and skip the blits when it is set.
+
+Pixels prove only the negative half, so three things bound the trust:
+
+  - the image must be one no write but a render pass can reach
+    (tu_image_lrz_memo_trusted: a whitelist of DEPTH_STENCIL_ATTACHMENT,
+    TRANSFER_SRC, SAMPLED and INPUT_ATTACHMENT usage).  A compute write, a copy
+    or a blit into the depth image therefore keeps the unconditional write, and
+    so does any usage bit a future extension adds.  This is also why the gate is
+    static rather than an audit of the sites that may write depth: the 18
+    attachment and resolve sites of the audit all reach LRZ memory through
+    tu6_clear_lrz itself, and any other route into a depth image is an upload,
+    which the whitelist excludes by usage.
+  - the bit is set at submit, not at record: a command buffer that is recorded
+    and thrown away must not leave an image believing its LRZ memory was
+    written, and that is not a hypothetical - vkResetCommandBuffer without
+    VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT is legal.  A recorded write
+    queues the image (tu_cmd_buffer::lrz_mem_pending) and queue_submit()
+    promotes it.  Within one command buffer the earlier write dominates the
+    later skip by construction - both are in the same IB chain, so one runs iff
+    the other does - which is cmd->lrz_mem_written, so a record-once-submit-many
+    loop gets the win from its first submit.  There is deliberately no undo
+    path: nothing but promotion sets the bit.
+  - CHIP >= A7XX (the generation this was measured on), and TU_DEBUG=no_lrz_memo
+    restores the unconditional write, so one library carries both behaviours.
+
+Rebinding memory clears the bit: the memo is about the bytes, and a sparse
+rebind swaps them.
+
+Priced on A740 at the dominant 680 MHz, medians of paired 5-round ABBA against
+the release library on the many-tile vehicle with a one-pixel render area
+(RP_AREA=1, RP_CYCLES=24), the shape 0066 made cheap and 0065 measured at
+684 040 ns with no LRZ write at all:
+
+  gpu_ns    712 812 -> 692 994   -19 635  (-2.8%)  5 of 5 pairs, same-arm spreads 2 240 and 3 854
+  cpu_ns    862 708 -> 834 322   -28 386  (-3.3%)  5 of 5 pairs
+  sync_ns   819 739 -> 782 188   -19 348  (-2.4%)  5 of 5 pairs
+
+The first pair is one library A/B'd against itself through TU_DEBUG=no_lrz_memo,
+so the delta is the memo and nothing else; the second is the release library
+against the candidate library and gives -19 687 ns of gpu_ns.  record_ns is not
+claimed: -781 ns with 3 of 5 pairs negative.
+
+The command stream says what was removed.  The last steady-state submit decodes
+identically for the release library and for the candidate under no_lrz_memo
+(18 813 lines), and the candidate without the knob has 18 573 lines with
+FMT6_16_UNORM 32 -> 0 and CP_BLIT 9 -> 5: the four whole-LRZ clears of 8 192
+rows are gone while FD_LRZ_CLEAR stays at 4 and the dirty fast-clear
+(FMT6_32_UINT) blits stay at 26.
+
+That is 19 635 of the 31 380 ns the unsafe same-build split of
+results/rp-lrz-area.log quoted for this shape: that number is the difference
+between a pass with no LRZ write of any kind and one with the full one, and the
+memo keeps the event and the dirty-buffer writes.  It is also the first
+dword-side change of this line that moves gpu_ns, which fits the packet-count
+rule (docs/a740-packet-count-evidence.md): this deletes whole CP_BLIT draws, not
+just their setup.
+
+Correctness: the 15-probe battery prints identically to the release library,
+including the 13 lrz-tile cases (clear-onetile, clear-multitile, reject-behind,
+load-reuses-lrz, the sub-rect clears and loads, nonfc-clear-then-load,
+stale-lrz-tiles, clear-load-load, one-load-draw, one-load-nodraw,
+two-clear-nodraw) and the depth-sample probe; the same candidate library under
+TU_DEBUG=no_lrz_memo passes both; scripts/tile-resolve-gate.sh is clean on both
+arms (2 880 000 000 pixels, 0 mismatches each); and the rp-bench attachment
+hashes match the release library at RP_AREA=1, 225 and 899.
+
+Source base: release-27.0.0-p67 (602c61b2211).
+
+Evidence: results/lrz-memo-0071.log, results/raw/rp-bench/lrz-memo-knob,
+results/raw/rp-bench/lrz-memo-line, results/raw/rp-bench/lrz-memo-census.
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 05a29db6936..086cfd5d1a4 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -4502,10 +4502,20 @@ tu_cmd_buffer_destroy(struct vk_command_buffer *vk_cmd_buffer)
+    util_dynarray_fini(&cmd_buffer->vis_stream_bos);
+    util_dynarray_fini(&cmd_buffer->vis_stream_cs_bos);
+ 
++   util_dynarray_fini(&cmd_buffer->lrz_mem_pending);
++
+    vk_command_buffer_finish(&cmd_buffer->vk);
+    vk_free(&cmd_buffer->vk.pool->alloc, cmd_buffer);
+ }
+ 
++void
++tu_cmd_buffer_promote_lrz_mem(struct tu_cmd_buffer *cmd)
++{
++   util_dynarray_foreach (&cmd->lrz_mem_pending, struct tu_image *, image)
++      (*image)->lrz_memory_initialised = true;
++   util_dynarray_clear(&cmd->lrz_mem_pending);
++}
++
+ static void
+ tu_reset_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer,
+                     UNUSED VkCommandBufferResetFlags flags)
+@@ -4558,6 +4568,14 @@ tu_reset_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer,
+    }
+    util_dynarray_clear(&cmd_buffer->msrtss_depth_temporaries);
+ 
++   /* The per-recording half of the LRZ memory memo: a new recording has no
++    * whole-LRZ write of its own, and whatever the old one queued was either
++    * promoted at a submit or is being thrown away with it - the images stay
++    * uninitialised either way.
++    */
++   cmd_buffer->lrz_mem_written = false;
++   util_dynarray_clear(&cmd_buffer->lrz_mem_pending);
++
+    u_trace_fini(&cmd_buffer->trace);
+    u_trace_init(&cmd_buffer->trace, &cmd_buffer->device->trace_context);
+    u_trace_fini(&cmd_buffer->rp_trace);
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index 77671631dcc..46f14cf6d8c 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -799,6 +799,21 @@ struct tu_cmd_buffer
+    struct util_dynarray msrtss_color_temporaries;
+    struct util_dynarray msrtss_depth_temporaries;
+ 
++   /* The images whose whole-LRZ memory write this command buffer recorded, in
++   * the order they were recorded: tu_lrz_clear() queues them here and the
++   * submit promotes each to image->lrz_memory_initialised.  A command buffer
++   * that is recorded and never submitted never promotes, which is the point of
++   * splitting recording from promoting - see tu_cmd_buffer_promote_lrz_mem().
++   * Duplicates are harmless, promotion is idempotent.
++   */
++   struct util_dynarray lrz_mem_pending;
++
++   /* This command buffer emitted a whole-LRZ memory write.  A later pass in
++    * the same command buffer that forfeits the fast clear is dominated by it:
++    * both are in the same IB chain, so one runs iff the other does.
++    */
++   bool lrz_mem_written;
++
+    uint32_t vsc_draw_strm_pitch;
+    uint32_t vsc_prim_strm_pitch;
+    uint32_t vsc_draw_strm_offset, vsc_draw_strm_size_offset;
+@@ -853,6 +868,15 @@ template <chip CHIP>
+ void
+ tu_emit_cache_flush(struct tu_cmd_buffer *cmd_buffer);
+ 
++/* Mark every whole-LRZ memory write this command buffer recorded as having
++ * happened, by setting image->lrz_memory_initialised on the images it queued
++ * in lrz_mem_pending.  Called from the submit, so a command buffer that is
++ * recorded and thrown away leaves those images uninitialised, which is what
++ * tu_lrz_clear() needs them to stay.  The list is empty afterwards.
++ */
++void
++tu_cmd_buffer_promote_lrz_mem(struct tu_cmd_buffer *cmd);
++
+ template <chip CHIP>
+ void tu_emit_cache_flush_renderpass(struct tu_cmd_buffer *cmd_buffer);
+ 
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+index 7966a2379e7..183c6e2a201 100644
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -1154,6 +1154,12 @@ tu_image_bind(struct tu_device *device,
+    image->mem_offset = offset;
+    image->iova = mem->iova + offset;
+ 
++   /* The LRZ memory memo belongs to the bytes, not to the image: a rebind,
++    * sparse or otherwise, puts other bytes under the LRZ region, and those
++    * hold whatever they hold.  See tu_lrz_clear().
++    */
++   image->lrz_memory_initialised = false;
++
+    if (image->vk.usage & (VK_IMAGE_USAGE_FRAGMENT_DENSITY_MAP_BIT_EXT |
+                           VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT)) {
+       assert(mem->bo); /* Transient images cannot have these usages */
+diff --git a/src/freedreno/vulkan/tu_image.h b/src/freedreno/vulkan/tu_image.h
+index 28de9828cf4..313d5e1585b 100644
+--- a/src/freedreno/vulkan/tu_image.h
++++ b/src/freedreno/vulkan/tu_image.h
+@@ -40,6 +40,15 @@ struct tu_image
+ 
+    struct fdl_lrz_layout lrz_layout;
+ 
++   /* The LRZ buffers of this image hold depth rather than whatever the
++    * allocation held.  tu_lrz_clear() writes them whole the first time a pass
++    * forfeits the fast clear, and a pass that forfeits it again may skip that
++    * write once this is set; see the memo there.  It belongs to the bytes, so
++    * tu_image_bind() clears it: a rebind puts other bytes under the LRZ
++    * region.  Zero-initialized by vk_image_create(), which is the safe value.
++    */
++   bool lrz_memory_initialised;
++
+    /* Maximum width/height of tiles for use with this image, or ~0 if no constraints. */
+    uint32_t max_tile_w_constraint_fdm;
+    uint32_t max_tile_h_constraint_fdm;
+@@ -52,6 +61,35 @@ struct tu_image
+ };
+ VK_DEFINE_NONDISP_HANDLE_CASTS(tu_image, vk.base, VkImage, VK_OBJECT_TYPE_IMAGE)
+ 
++/* Whether lrz_memory_initialised may be trusted for this image.
++ *
++ * The memo says nothing about depth memory, only about the LRZ buffers.  What
++ * it relies on is that the renderer is the only writer of LRZ memory apart
++ * from tu_lrz_clear(), and that a pass following a depth clear does not
++ * consult the per-tile LRZ values: the clear event leaves the direction
++ * unset and marks the fast-clear buffer dirty
++ * (results/lrz-stale-clear-probe.log Result 1).  A write that reaches depth
++ * memory without a render pass breaks that pairing, because it leaves LRZ
++ * describing depth that is no longer there without clearing the direction on
++ * its way - a compute shader writing the image, or a copy or a blit into it.
++ * Rather than enumerate every path that can do that (the audit of
++ * 2026-12-06 counted 18 sites in three files), trust the memo only for the
++ * usages that cannot: a depth image that is an attachment and is otherwise
++ * only read, by a copy, a blit or a lookup.  A whitelist, so a usage a future
++ * extension adds is untrusted by default.
++ */
++static inline bool
++tu_image_lrz_memo_trusted(const struct tu_image *image)
++{
++   const uint64_t attachment_only =
++      VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
++      VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
++      VK_IMAGE_USAGE_SAMPLED_BIT |
++      VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
++
++   return !(image->vk.usage & ~attachment_only);
++}
++
+ enum tu_image_id_mode {
+    /* Temporaries for memory-requirement queries: no identity, must never
+     * reach a render pass.
+diff --git a/src/freedreno/vulkan/tu_lrz.cc b/src/freedreno/vulkan/tu_lrz.cc
+index a916692e3b4..cec008b1a22 100644
+--- a/src/freedreno/vulkan/tu_lrz.cc
++++ b/src/freedreno/vulkan/tu_lrz.cc
+@@ -621,7 +621,46 @@ tu_lrz_clear(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+    }
+ 
+    if (!fast_clear) {
+-      tu6_clear_lrz<CHIP>(cmd, cs, image, clear_value);
++      /* The whole-LRZ image write: two FMT6_16_UNORM blits over every LRZ
++       * row, which is what makes the LRZ buffers hold the clear value instead
++       * of whatever the allocation held.  On a never-written image that
++       * matters to the clearing pass itself: its binning pass reads LRZ
++       * memory, and garbage there culls every fragment of the pass's own draw
++       * (tu_lrz_init_state(), tests/a740-depth-sample-probe.c, and
++       * clear-onetile of tests/a740-lrz-tile-probe.c, which is exactly what
++       * out/diag-lrz-noslow fails).  It must not be replaced by a write of
++       * just the rows the pass covers either: no render area bounds the tiles
++       * a later pass may store into (backlog item 6 variant (b)).
++       *
++       * Backlog item 7's memo.  Once a whole-LRZ write of this image has
++       * really executed, the next forfeit does not need one: the clear event
++       * above sets the direction to CUR_DIR_UNSET and the dirty fast-clear
++       * buffer below makes every load come from depth memory, so no pass
++       * reads the per-tile values the write would have left behind.  Worth
++       * 31 380 ns of a frame in the partial-area shape (results/rp-lrz-area.log,
++       * the unsafe same-build split).  The pixels neither confirm nor deny it -
++       * out/diag-lrz-noslow passes every already-written shape - so three
++       * things bound it: the image must be one no write but a render pass can
++       * reach (tu_image_lrz_memo_trusted), the generation must be the one it
++       * was measured on, and TU_DEBUG=no_lrz_memo restores the unconditional
++       * write.  What the image bit may not do is be set by a command buffer
++       * that never runs, so a recorded write only queues the image
++       * (lrz_mem_pending) and the submit promotes it; within this command
++       * buffer the earlier write dominates this one by construction, which is
++       * what lrz_mem_written says.
++       */
++      const bool memo = CHIP >= A7XX && !TU_DEBUG(NO_LRZ_MEMO) &&
++                        tu_image_lrz_memo_trusted(image) &&
++                        (cmd->lrz_mem_written ||
++                         image->lrz_memory_initialised);
++      if (!memo) {
++         tu6_clear_lrz<CHIP>(cmd, cs, image, clear_value);
++         cmd->lrz_mem_written = true;
++         if (!image->lrz_memory_initialised) {
++            util_dynarray_append(&cmd->lrz_mem_pending, image);
++         }
++      }
++
+       /* Even though we disable fast-clear we still have to dirty
+        * fast-clear buffer because both secondary cmdbufs and following
+        * renderpasses won't know that fast-clear is disabled.
+diff --git a/src/freedreno/vulkan/tu_queue.cc b/src/freedreno/vulkan/tu_queue.cc
+index 87f9195356d..77b7d312d49 100644
+--- a/src/freedreno/vulkan/tu_queue.cc
++++ b/src/freedreno/vulkan/tu_queue.cc
+@@ -596,6 +596,16 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+ 
+    device->submit_count++;
+ 
++   /* The whole-LRZ memory writes of these command buffers reached the kernel
++    * now, so the images they recorded really have LRZ memory and may stop
++    * writing it: tu_lrz_clear() queues an image when it records one of those
++    * writes, and a command buffer that is never submitted never gets here.
++    * Secondary command buffers are not in this list, so a write recorded in
++    * one only ever serves the secondary itself, which is the safe direction.
++    */
++   for (uint32_t i = 0; i < cmdbuf_count; i++)
++      tu_cmd_buffer_promote_lrz_mem(cmd_buffers[i]);
++
+    mtx_unlock(&device->submit_mutex);
+    u_cnd_monotonic_broadcast(&queue->device->timeline_cond);
+ 
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 12b7981e9e8..067f5623855 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -58,6 +58,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
+    { "wait_tile_end", TU_DEBUG_WAIT_TILE_END },
++   { "no_lrz_memo", TU_DEBUG_NO_LRZ_MEMO },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index acf4c28828d..2789d4fcdc8 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -76,6 +76,10 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
+    TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
+    TU_DEBUG_WAIT_TILE_END            = BITFIELD64_BIT(39),
++   /* Restore the unconditional whole-LRZ memory write of tu_lrz_clear(): the
++    * way back from the per-image memo of backlog item 7.
++    */
++   TU_DEBUG_NO_LRZ_MEMO               = BITFIELD64_BIT(40),
+ };
+ 
+ struct tu_env {
