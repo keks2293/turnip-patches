@@ -85,7 +85,11 @@ echo "$n patches staged"
 g() { git -C "$tree" "$@"; }
 head_before="$(g rev-parse HEAD)"
 cleanup() {
-    g reset --hard >/dev/null 2>&1 || true
+    g reset -q >/dev/null 2>&1 || true
+    g reset --hard -q >/dev/null 2>&1 || true
+    # intent-to-add files become untracked on reset and would survive into the
+    # next run and fail the next 0901 apply with "already exists"
+    g clean -qfd >/dev/null 2>&1 || true
     g checkout -q "$head_before" 2>/dev/null || true
     g branch -D "release-bundlecheck" >/dev/null 2>&1 || true
 }
@@ -97,6 +101,13 @@ g reset --hard "$base" >/dev/null
       g apply --check "$p" || die "$(basename "$p") does not apply to $base with plain git apply"
       g apply "$p"
   done )
+# `git apply` leaves a patch's new files untracked (0901 creates
+# u_gralloc_aimapper.c), and git diff - base or --line - skips untracked
+# files, so the fresh file was invisible to both hashes and the android
+# --line check reported a 619-line difference for the file the bundle did
+# install.  Intent-to-add keeps the content out of every hash while making
+# the paths diffable.
+g add -N . >/dev/null 2>&1 || true
 applied_hash=$(g diff "$base" | sha256sum | cut -d' ' -f1)
 changed_files=$(g diff --name-only "$base" | sed 's/^/  /')
 changed=$(g diff --name-only "$base" | wc -l)

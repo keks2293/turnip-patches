@@ -1373,13 +1373,14 @@ What is still open, in the order the evidence ranks it:
     5/5).  The pre-fold staging (tree `22eccfa8ea8`, sha `d14a1892…`) is
     withdrawn, and item 9's tree and sha refer to it.
 
-    Open: every published release since 0008 entered the line - `Latest` `p65`
-    included - renders the previous pass's colour in the band of a clearing,
-    depth-loading, under-drawing pass, and the user decides whether to disclose
-    and replace `p65` (publishing `p67` fixes it).  The Android artefact of the
-    same stack was built pre-fold, carries the bug, is marked stale in
-    `docs/release.md` and must be rebuilt before any use.  Upstream: this is a
-    finding about `has_generic_clear` on `a7xx_gen2` on real hardware - worth a
-    report upstream once the user decides how public to be; upstream never sets
-    the flag on that class, now with a measured reason beyond the QCTDD r8g8
-    guard.
+    Closed the same day on the publication side: at the maintainer's request every
+    published release was deleted - `Latest` `p65` and the `android-both` pre-release
+    included, both of which rendered the previous pass's colour in the band of a
+    clearing, depth-loading, under-drawing pass - and one release was published from
+    the folded line, `27.0.0-devel-android-p67` (Android/Bionic + KGSL, gated 0008,
+    `docs/release.md`).  The Android artefact of round 4 was rebuilt as
+    `out/android-both-p67-fold`; the published library still has never been executed
+    on a device, and the first device run is the maintainer's own.  Upstream: this is
+    a finding about `has_generic_clear` on `a7xx_gen2` on real hardware - worth a
+    report upstream; upstream never sets the flag on that class, now with a measured
+    reason beyond the QCTDD r8g8 guard.

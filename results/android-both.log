@@ -145,3 +145,30 @@ Linux/glibc build of the same source (`results/region-hoists-p67.log`), which is
 different page owner (the gralloc blob in `u_gralloc_aimapper.c`).  That is why this artefact
 is not a release: it is a build, offered so a device A/B can be run against it, and the
 claims attached to it are the Linux claims until someone runs it on a phone.
+
+## Round 5 - both-p67-fold: the folded line, published as android-p67 (2026-12-06)
+
+Rebuilt after the 0008 fold, same command as round 4 with the p67 stack:
+`SDK=36 scripts/build-turnip-android.sh patches/stacks/android-both-p67.txt both-p67-fold`
+(42 patches on adb5358d556, stack commit `aed7a409792`, tree `03946d8da94`).  Library
+`out/android-both-p67-fold/libvulkan_freedreno.so`, sha256
+`ac1fcd942975cba883bfd348541eae59e135183a351c0499405deb1e69709855`, identity baked as
+`Mesa 27.0.0-devel (git-aed7a40979)`, android api target 35, `-Dplatform-sdk-version=36`.
+
+The point of the round: round 4's library carried the ungated `has_generic_clear` - the
+wrong-colour bug of `results/lrz-stale-clear-probe.log` - and so did the published
+`android-both` pre-release.  The gate is in this build: `src/freedreno/vulkan/tu_pass.h:165`
+declares `bool generic_clear;` in the stack tree and `tu_pass.cc.o` compiled.
+
+Checks: `llvm-readelf --dyn-syms` undefined `UND FUNC` non-`vk*` set, 240 symbols, identical
+to round 4 (`diff` empty), so the Bionic surface did not move.  Bundle install
+(`make-release.sh --stack patches/stacks/android-both-p67.txt --line android-both-p67-fold`):
+42/42, applied diff over 30 files, `--line` identical - which required fixing a real bug in
+`make-release.sh` (new files created by `git apply` were untracked and invisible to the
+`git diff` based applied-hash and `--line` check: 0901's `u_gralloc_aimapper.c` read as a
+619-line difference; `git add -N` after the apply loop, `git clean -qfd` in the cleanup).
+
+Still not run: same reason as rounds 1 to 4, no Bionic runtime and no device attached.
+Unlike rounds 1 to 4 this library was published anyway, at the maintainer's request, as the
+one and only release `27.0.0-devel-android-p67` after every earlier release was deleted; the
+release notes carry the never-executed warning in their last paragraph.

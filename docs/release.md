@@ -582,10 +582,9 @@ Android-side plumbing, and the undefined dynamic symbol set equals the p66 round
 (`results/android-both.log`, round 4).  **It has never been executed**: no Bionic runtime here,
 no Android device attached, so no `vulkaninfo`, no `apiVersion`, no frame.  Every number in
 this section was measured on the Linux/glibc MSM build of the same source, and none of it
-transfers to that library until a device run says so.  After the fold this artefact is also
-**stale**: it was built from the pre-fold line (`git-2444208e28`, ungated `0008`), so it
-carries the wrong-colour bug and must not be handed to anyone; rebuild it from
-`release-27.0.0-p67` with the same command before any use.
+transfers to that library until a device run says so.  After the fold this artefact was
+rebuilt - `out/android-both-p67-fold`, published below as `android-p67`; the ungated build
+of `git-2444208e28` was never handed out.
 
 Before publishing, the checklist above still needs: the tag `27.0.0-devel-p67` on the ship-line
 commit and `git push`, `gh release create` with both assets, and the post-publish re-download
@@ -593,6 +592,39 @@ verification (asset hashes, library hash, the sparse suite and the five region p
 extracted library, and installing the downloaded bundle on its own).  The release notes must
 say the numbers were taken at the locked 680 MHz on a Linux/MSM A740 and that the Android build
 of the same stack is untested.
+
+## `27.0.0-devel-android-p67` - the line reset (published 2026-12-06)
+
+At the maintainer's request **every published release was deleted** on 2026-12-06 - `p65`
+(the former `Latest`, which carries the generic-clear wrong-colour bug of backlog item 10,
+as did the `android-both` pre-release), the four `bisect-*` group artefacts, `bisect-clean`
+and `android-both` - and one release was created from the folded line, for Android:
+`27.0.0-devel-android-p67`.  The repository tags were kept; each deleted release is
+reproducible from its tag and stack.  The Linux `p67` assets staged above exist locally and
+are not published.
+
+| asset | sha256 |
+|---|---|
+| `Turnip_27.0.0-devel_android-p67.zip` | `dd5cd46fe50f42b3aafff3bb4540d4358503625b9be65f02fd045e850c5f3d81` |
+| `turnip-android-p67-source-bundle.tar.gz` | `bcb1a8988ec299b9786c70f933ccc8ba1135dc4d5f4dd512e11dc872742a938e` |
+
+Library `sha256 ac1fcd942975cba883bfd348541eae59e135183a351c0499405deb1e69709855`
+(`out/android-both-p67-fold`), identity `Mesa 27.0.0-devel (git-aed7a40979)`, Bionic +
+KGSL, api target 35 / `-Dplatform-sdk-version=36`, `minApi` 28.  Built with
+`SDK=36 scripts/build-turnip-android.sh patches/stacks/android-both-p67.txt both-p67-fold`:
+the 40 files of the folded release set (so `0008` **with** the per-pass gate,
+`tu_pass.h:165` `bool generic_clear` in the built tree) plus `android/0901` + `android/0902`,
+stack commit `aed7a409792`, tree `03946d8da94`, on `adb5358d556`.  Bundle install: 42/42
+files, applied diff `53df4ec40f80f44f9a117539523e88dcc098ddb1f11ae0c92fdda6cc3c9bdfc7`
+over 30 files, `--line android-both-p67-fold` identical.  The install exposed a real bug in
+`make-release.sh`: a patch that creates a new file left it untracked, `git diff` skips
+untracked files, so both the applied hash and the `--line` check missed 0901's
+`u_gralloc_aimapper.c` and the check died on a 619-line difference; fixed with `git add -N`
+after the apply loop and a `git clean` in the cleanup (Linux releases never hit it because
+no file of the release set creates a new source file).  The undefined dynamic symbol set
+(240 `UND FUNC`, non-`vk*`) equals round 4's (`results/android-both.log` round 5).
+**Not executed on a device** - no Bionic runtime here - and the release notes say so; the
+first device run of this library is the user's own.
 
 ## Publishing
 
