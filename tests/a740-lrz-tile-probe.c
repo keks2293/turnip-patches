@@ -46,6 +46,28 @@
  * With z = 0.5 / 0.75 / 0.25 the probe checks what it was written to check:
  * the draw is accepted, the behind draw is rejected, and the LOAD pass sees
  * the stored depth and accepts a nearer draw.
+ *
+ * STATUS (2026-12-06, second round).  Six cases were added for
+ * docs/a740-driver-optimization-backlog.md item 7 (the per-image "LRZ memory is
+ * initialised" memo), and one of them found something else: a wrong-colour
+ * regression that is in every published release (results/lrz-stale-clear-probe.log).
+ *
+ *  - The whole-LRZ memory write of tu6_clear_lrz() is needed on an image whose
+ *    LRZ memory has never been written and on no other shape we could
+ *    construct: with the write removed
+ *    (patches/diag/exp-16-skip-lrz-slow-clear.patch) clear-onetile and the
+ *    depth-sample probe fail while the other cases pass.  The pixels neither
+ *    confirm nor deny the memo.
+ *  - stale-lrz-tiles, clear-load-load and one-load-nodraw fail on the release
+ *    line and pass without has_generic_clear.  The shape is a render pass that
+ *    fast-clears its colour attachment and LOADS its depth attachment: the
+ *    generic clear (CCU_RESOLVE BLIT_EVENT_CLEAR) loses the bottom 48 rows of
+ *    the image, and only a pass that draws little or nothing there shows it.
+ *    Stock Mesa with the same flag set in the device table fails identically,
+ *    so this is a7xx_gen2 hardware and 0008's decision to set the flag.  The
+ *    per-pass gate (use the blit clear in any pass that loads an attachment)
+ *    keeps all eleven cases green while the clear-family prices stay where
+ *    they were.  These three cases are the regression gate for that gate.
  */
 
 #include <stdbool.h>
@@ -82,6 +104,11 @@ struct draw {
    float z;
    float color[4];
    uint32_t rgba_bytes; /* what color must land in B8G8R8A8 as a little-endian word */
+   /* A draw smaller than the framebuffer: the pass still covers the whole
+    * image, so nothing about its LRZ setup changes, but only the tiles inside
+    * this rect get a fragment and only their LRZ entries are rewritten.  Zero
+    * extent means the whole framebuffer. */
+   VkRect2D scissor;
 };
 
 struct rp {
@@ -89,6 +116,28 @@ struct rp {
    VkAttachmentLoadOp depth_load;
    const struct draw *draws;
    unsigned ndraws;
+   /* A render area smaller than the framebuffer is what makes the driver give
+    * up fast clear for this pass (tu_lrz.cc:300-313) and pay the whole-LRZ
+    * memory write in tu6_clear_lrz() instead.  Zero-sized means the whole
+    * framebuffer, as every case but the three partial ones used. */
+   VkRect2D area;
+   /* A depth clear value the fast-clear format cannot represent - anything but
+    * 0.0 or 1.0 - forfeits fast clear the same way and for the same reason, and
+    * unlike a small render area it leaves the whole image well defined, so every
+    * pixel of the following passes is legal to check.  0.0f means 1.0f. */
+   float depth_clear;
+};
+
+/* A case whose final image is two regions with two different expectations.
+ * The partial-render-area cases cannot state one whole-image expectation: the
+ * pass with the small area leaves the rest of the attachment undefined, so the
+ * only pixels it is legal to assert on are the ones the pass itself covered,
+ * and the rest have to be checked against what the earlier pass put there. */
+struct region_split {
+   bool by_column;      /* true: left of boundary / right of it; false: rows */
+   uint32_t boundary;
+   uint32_t want_a;
+   uint32_t want_b;
 };
 
 struct case_desc {
@@ -97,6 +146,7 @@ struct case_desc {
    const struct rp *rps;
    unsigned nrps;
    const struct draw *want; /* expected final colour and depth */
+   const struct region_split *split; /* two-region case; want then unused */
 };
 
 static const struct draw draw_c1 = {
@@ -111,6 +161,16 @@ static const struct draw draw_c2 = {
 };
 static const struct draw draw_c3 = {
    .z = 0.25f, /* in front of draw_c1 -> must be accepted */
+   .color = { 0.0f, 1.0f, 0.0f, 1.0f },
+   .rgba_bytes = 0xFF00FF00u,
+};
+static const struct draw draw_c4 = {
+   .z = 0.5f, /* over a sub-rect just cleared to 1.0 -> must be accepted */
+   .color = { 1.0f, 1.0f, 0.0f, 1.0f },
+   .rgba_bytes = 0xFFFFFF00u, /* B,G,R,A = 00,FF,FF,FF */
+};
+static const struct draw draw_c5 = {
+   .z = 0.125f, /* in front of the 0.25 depth stored by the first pass */
    .color = { 0.0f, 1.0f, 0.0f, 1.0f },
    .rgba_bytes = 0xFF00FF00u,
 };
@@ -146,11 +206,178 @@ static const struct rp rp_reuse[] = {
    { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c3, 1 },
 };
 
+/* The three partial-render-area shapes.  A render area smaller than the image
+ * makes tu_lrz_init_state() give up fast clear for that pass, and the pass then
+ * pays the whole-LRZ memory write in tu6_clear_lrz().  Two things can go wrong
+ * there and only pixel checks tell them apart:
+ *
+ *   - the write is dropped: the LRZ tiles of the sub-rect still describe the
+ *     0.25 depth the first pass stored there, so the 0.5 draw of the second
+ *     pass is rejected before it reaches the depth test and the sub-rect keeps
+ *     the clear colour instead of turning yellow;
+ *   - the write is restricted to the rows or columns the pass covers: the
+ *     sub-rect itself looks right, and what breaks is a later pass that loads
+ *     the untouched part of the image, which is why the untouched half is
+ *     checked against the first pass's colour here rather than ignored.
+ */
+static const struct rp rp_subrect_cols[] = {
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c4, 1,
+     {{ 0, 0 }, { 512, 1024 }} },
+};
+static const struct rp rp_subrect_rows[] = {
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c4, 1,
+     {{ 0, 0 }, { 1024, 512 }} },
+};
+/* No clear in the second pass: that is the reuse_previous_state path 0066 keeps
+ * alive for a partial area, so the reusing pass has to cull against what the
+ * first pass stored, and its own small area must not change that. */
+static const struct rp rp_subrect_reuse[] = {
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
+   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c5, 1,
+     {{ 0, 0 }, { 512, 1024 }} },
+};
+
+/* The shape in which the whole-LRZ memory write is the only thing standing
+ * between the next pass and a wrong answer, and the whole image stays defined:
+ *
+ *   1. clear to 1.0 (fast clear), draw at 0.25, store: LRZ memory now says 0.25
+ *      for every tile and the direction stored with it is LESS;
+ *   2. clear to 0.75 over the whole image.  Fast clear cannot represent 0.75, so
+ *      this pass forfeits it and writes the LRZ memory with 0.75 instead;
+ *   3. load depth and draw at 0.5.  Against the 0.75 that is really in memory
+ *      the draw is accepted; against the stale 0.25 the LRZ tiles would still
+ *      hold if step 2 had skipped its write, LESS rejects it and the surface
+ *      keeps the clear colour.
+ *
+ * This is the gate for the "LRZ memory has already been initialised, skip the
+ * write" argument of backlog item 7: a memo may only skip a write whose effect a
+ * later load cannot observe, and step 3 is such a load.
+ */
+static const struct rp rp_nonfc_clear_then_load[] = {
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1,
+     { { 0, 0 }, { 0, 0 } }, 0.0f },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
+     { { 0, 0 }, { 0, 0 } }, 0.75f },
+   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c4, 1,
+     { { 0, 0 }, { 0, 0 } }, 0.0f },
+};
+
+/* The same skipped write, one step further: after the 0.75 clear, only the left
+ * half is drawn in, so the LRZ tiles of the right half are the ones that would
+ * still hold 0.25 if the clear had skipped its write, while the depth memory
+ * there holds 0.75.  The last pass loads and draws over the whole image: 0.5 has
+ * to be accepted in the right half (0.5 < 0.75) and rejected in the left (0.5 >
+ * the 0.125 the second half-draw stored).  A stale LRZ tile in the right half
+ * says LESS/0.25 and culls the fragment, and that half then keeps the clear
+ * colour instead of turning yellow.
+ */
+static const struct draw draw_c5_left = {
+   .z = 0.125f,
+   .color = { 0.0f, 1.0f, 0.0f, 1.0f },
+   .rgba_bytes = 0xFF00FF00u,
+   .scissor = { { 0, 0 }, { 512, 1024 } },
+};
+static const struct rp rp_stale_lrz_tiles[] = {
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1,
+     { { 0, 0 }, { 0, 0 } }, 0.0f },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
+     { { 0, 0 }, { 0, 0 } }, 0.75f },
+   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c5_left, 1,
+     { { 0, 0 }, { 0, 0 } }, 0.0f },
+   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c4, 1,
+     { { 0, 0 }, { 0, 0 } }, 0.0f },
+};
+
+static const struct region_split split_cols = {
+   .by_column = true, .boundary = 512,
+   .want_a = 0xFFFFFF00u, /* the sub-rect: the 0.5 draw was accepted */
+   .want_b = 0xFF4080C0u, /* untouched half: still what the first pass wrote */
+};
+static const struct region_split split_rows = {
+   .by_column = false, .boundary = 512,
+   .want_a = 0xFFFFFF00u, .want_b = 0xFF4080C0u,
+};
+static const struct region_split split_reuse = {
+   .by_column = true, .boundary = 512,
+   .want_a = 0xFF00FF00u, /* the nearer draw inside the area was accepted */
+   .want_b = 0xFF4080C0u,
+};
+
+static const struct region_split split_stale = {
+   .by_column = true, .boundary = 512,
+   /* Every pass of this case clears the colour attachment (the fixture has two
+    * renderpass objects and both clear it), so what the last pass leaves is what
+    * that pass drew and nothing else: black where its 0.5 draw was rejected,
+    * yellow where it was accepted. */
+   .want_a = 0x00000000u, /* left: 0.5 against the 0.125 drawn there */
+   .want_b = 0xFFFFFF00u, /* right: 0.5 against the 0.75 clear */
+};
+
+/* Same chain as stale-lrz-tiles with every draw over the whole image: if the
+ * fourth pass still loses its colour clear on the bottom band, the trigger is
+ * the chain of two depth-LOAD passes, not the scissor. */
+static const struct draw want_black2 = {
+   .z = 1.0f,     /* the second pass clears depth to 1.0 and draws nothing */
+   .rgba_bytes = 0x00000000u,
+};
+static const struct draw want_black = {
+   .z = 0.5f,     /* depth left by the first pass, which the second only loads */
+   .rgba_bytes = 0x00000000u,
+};
+static const struct draw want_black_at_125 = {
+   .z = 0.125f,    /* depth left by the accepted green draw */
+   .rgba_bytes = 0x00000000u, /* the last pass draws nothing over its own clear */
+};
+static const struct rp rp_load_load_noscissor[] = {
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1,
+     { { 0, 0 }, { 0, 0 } }, 0.0f },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
+     { { 0, 0 }, { 0, 0 } }, 0.75f },
+   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c5, 1,
+     { { 0, 0 }, { 0, 0 } }, 0.0f },
+   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c4, 1,
+     { { 0, 0 }, { 0, 0 } }, 0.0f },
+};
+
+/* One pass of each shape, to find the minimum trigger for the generic-clear
+ * band loss bisected to 0008: does the colour clear go missing already when the
+ * same pass loads depth (rp_load), or only later in the chain? */
+static const struct rp rp_one_load[] = {
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
+   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c5, 1 },
+};
+static const struct rp rp_one_load_nodraw[] = {
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
+   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, NULL, 0 },
+};
+
+/* The same zero-draw pass 2 as one-load-nodraw with the depth attachment
+ * cleared rather than loaded: separates "generic colour clear on a pass with no
+ * draws" from its combination with a depth LOAD in the same pass. */
+static const struct rp rp_two_clear_nodraw[] = {
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0 },
+};
+
 static const struct case_desc cases[] = {
    { "clear-onetile", 256, 256, rp_single_clear, 1, &draw_c1 },
    { "clear-multitile", 1024, 1024, rp_single_clear, 1, &draw_c1 },
    { "reject-behind", 1024, 1024, rp_two_draws, 1, &draw_c1 },
    { "load-reuses-lrz", 1024, 1024, rp_reuse, 2, &draw_c3 },
+   { "subrect-clear-col", 1024, 1024, rp_subrect_cols, 2, NULL, &split_cols },
+   { "subrect-clear-row", 1024, 1024, rp_subrect_rows, 2, NULL, &split_rows },
+   { "subrect-reuse-load", 1024, 1024, rp_subrect_reuse, 2, NULL, &split_reuse },
+   { "nonfc-clear-then-load", 1024, 1024, rp_nonfc_clear_then_load, 3,
+     &draw_c4 },
+   { "stale-lrz-tiles", 1024, 1024, rp_stale_lrz_tiles, 4, NULL, &split_stale },
+   { "clear-load-load", 1024, 1024, rp_load_load_noscissor, 4,
+     &want_black_at_125 },
+   { "one-load-draw", 1024, 1024, rp_one_load, 2, &draw_c5 },
+   { "one-load-nodraw", 1024, 1024, rp_one_load_nodraw, 2,
+     &want_black },
+   { "two-clear-nodraw", 1024, 1024, rp_two_clear_nodraw, 2, &want_black2 },
 };
 
 struct fixture {
@@ -490,14 +717,18 @@ record_renderpass (struct fixture *fx, VkCommandBuffer cb,
                    const struct case_desc *c, const struct rp *r)
 {
    VkClearColorValue clear_color = { .float32 = { 0.0f, 0.0f, 0.0f, 0.0f } };
-   VkClearDepthStencilValue clear_depth = { .depth = 1.0f, .stencil = 0 };
+   VkClearDepthStencilValue clear_depth = {
+      .depth = r->depth_clear != 0.0f ? r->depth_clear : 1.0f, .stencil = 0
+   };
    VkClearValue clears[2] = {
       [0] = { .color = clear_color },
       [1] = { .depthStencil = clear_depth },
    };
    VkRenderPassBeginInfo bi = {
       .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-      .renderArea = { .extent = { c->width, c->height } },
+      .renderArea = r->area.extent.width ? r->area
+                                         : (VkRect2D){ .extent = { c->width,
+                                                                   c->height } },
       .clearValueCount = 2,
       .pClearValues = clears,
    };
@@ -533,7 +764,13 @@ record_renderpass (struct fixture *fx, VkCommandBuffer cb,
       .x = 0, .y = 0, .width = c->width, .height = c->height, .minDepth = 0.0f,
       .maxDepth = 1.0f,
    };
-   VkRect2D scissor = { .extent = { c->width, c->height } };
+   /* The viewport stays the whole image, so the fullscreen triangle lands in the
+    * same place whether the pass covers half of it or all of it: what limits the
+    * draw is the render area, and the scissor repeats it so a pass that covers
+    * half cannot paint a fragment outside that half by accident. */
+   VkRect2D scissor = r->area.extent.width ? r->area
+                                           : (VkRect2D){ .extent = { c->width,
+                                                                     c->height } };
    vkCmdSetViewport(cb, 0, 1, &vp);
    vkCmdSetScissor(cb, 0, 1, &scissor);
    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -542,6 +779,10 @@ record_renderpass (struct fixture *fx, VkCommandBuffer cb,
                         : fx->pipeline_clear);
 
    for (unsigned i = 0; i < r->ndraws; i++) {
+      if (r->draws[i].scissor.extent.width)
+         vkCmdSetScissor(cb, 0, 1, &r->draws[i].scissor);
+      else
+         vkCmdSetScissor(cb, 0, 1, &scissor);
       struct pc pc = { .z = r->draws[i].z };
       memcpy(pc.color, r->draws[i].color, sizeof(pc.color));
       vkCmdPushConstants(cb, fx->pipeline_layout,
@@ -722,8 +963,8 @@ run_case (struct fixture *fx, const struct case_desc *c)
    fx->readback_done = true;
 
    uint32_t color_bad = 0, depth_bad = 0;
-   const uint32_t want_color = c->want->rgba_bytes;
-   const uint32_t want_depth = expected_depth_bits(c->want);
+   const uint32_t want_color = c->split ? 0u : c->want->rgba_bytes;
+   const uint32_t want_depth = c->split ? 0u : expected_depth_bits(c->want);
    const uint32_t *color = fx->color_map;
    const uint32_t *depth = fx->depth_map;
    /* What was actually read is printed per aspect, because a probe that only
@@ -732,25 +973,41 @@ run_case (struct fixture *fx, const struct case_desc *c)
     * nothing, when the surface is empty, and when the expectation itself has
     * the wrong byte order. */
    uint32_t got_color = 0, got_depth = 0, color_at = 0, depth_at = 0;
+   uint32_t want_at = want_color;
    for (uint32_t y = 0; y < c->height; y++) {
       for (uint32_t x = 0; x < c->width; x++) {
          const uint32_t i = y * c->width + x;
-         if (color[i] != want_color && !color_bad) {
+         /* A split case expects one word on one side of the boundary and
+          * another word on the other side.  Its depth is printed below but not
+          * judged: the second pass of a partial-area case clears only its own
+          * area, so the words outside it are whatever this implementation kept
+          * and say nothing about LRZ. */
+         uint32_t want_c = want_color;
+         if (c->split) {
+            bool side_a = c->split->by_column ? x < c->split->boundary
+                                              : y < c->split->boundary;
+            want_c = side_a ? c->split->want_a : c->split->want_b;
+         }
+         if (color[i] != want_c && !color_bad) {
             got_color = color[i];
             color_at = i;
+            want_at = want_c;
          }
-         if (depth[i] != want_depth && !depth_bad) {
+         if (!c->split && depth[i] != want_depth && !depth_bad) {
             got_depth = depth[i];
             depth_at = i;
          }
-         color_bad += color[i] != want_color;
-         depth_bad += depth[i] != want_depth;
+         color_bad += color[i] != want_c;
+         if (!c->split)
+            depth_bad += depth[i] != want_depth;
       }
    }
    const uint32_t npix = c->width * c->height;
    if (color_bad) {
-      printf("     color: first mismatch at px %u, got 0x%08x want 0x%08x\n",
-             color_at, got_color, want_color);
+      printf("     color: first mismatch at px %u (x=%u y=%u), got 0x%08x "
+             "want 0x%08x\n",
+             color_at, color_at % c->width, color_at / c->width, got_color,
+             want_at);
    }
    if (depth_bad) {
       /* The shapes a failed depth readback comes in, told apart: a word still
@@ -774,16 +1031,25 @@ run_case (struct fixture *fx, const struct case_desc *c)
    }
 
    bool ok = color_bad == 0 && depth_bad == 0;
-   printf("case %-18s %ux%u rps=%u color_bad=%u/%u depth_bad=%u/%u "
-          "(want rgba 0x%08x depth 0x%08x) %s\n",
-          c->name, c->width, c->height, c->nrps, color_bad,
-          c->width * c->height, depth_bad, c->width * c->height, want_color,
-          want_depth, ok ? "PASS" : "FAIL");
+   if (c->split) {
+      printf("case %-18s %ux%u rps=%u color_bad=%u/%u split=%s@%u "
+             "(want 0x%08x then 0x%08x) %s\n",
+             c->name, c->width, c->height, c->nrps, color_bad,
+             c->width * c->height,
+             c->split->by_column ? "col" : "row", c->split->boundary,
+             c->split->want_a, c->split->want_b, ok ? "PASS" : "FAIL");
+   } else {
+      printf("case %-18s %ux%u rps=%u color_bad=%u/%u depth_bad=%u/%u "
+             "(want rgba 0x%08x depth 0x%08x) %s\n",
+             c->name, c->width, c->height, c->nrps, color_bad,
+             c->width * c->height, depth_bad, c->width * c->height, want_color,
+             want_depth, ok ? "PASS" : "FAIL");
+   }
    return ok;
 }
 
 int
-main (void)
+main (int argc, char **argv)
 {
    struct fixture fx = { 0 };
    fixture_init(&fx);
@@ -828,8 +1094,14 @@ main (void)
    fx.pipeline_load = create_pipeline(&fx, fx.rp_load, fx.pipeline_layout);
 
    unsigned failed = 0;
-   for (unsigned i = 0; i < ARRAY_SIZE(cases); i++)
+   /* argv[1] selects one case by name, for FD_RD_DUMP captures of a single
+    * shape. */
+   const char *only = argc > 1 ? argv[1] : NULL;
+   for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+      if (only && strcmp(cases[i].name, only) != 0)
+         continue;
       failed += !run_case(&fx, &cases[i]);
+   }
 
    printf("%s: %u expectation mismatch(es)\n", failed ? "PROBE-FAIL" : "PROBE-PASS",
           failed);

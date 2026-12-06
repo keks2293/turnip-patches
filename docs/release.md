@@ -472,52 +472,86 @@ replace a verified artefact to change no code. The next release carries the refa
 Staged with `scripts/make-release.sh`.  Nothing of it is on GitHub: no tag, no release, no
 asset, so the line's `Latest` stays `p65`.
 
+The line was rewritten on 2026-12-06 before publication: `0008` now carries a per-pass
+gate on its `has_generic_clear` (see "correctness" below), folded in at review from what
+was exported as candidate `0070`.  The first staging (`out/p67-g`, line `d06878772ab`,
+tree `22eccfa8ea8`, zip `acc828de…`, library `d14a1892…`) is withdrawn; everything below
+describes the shipped bytes.  No published release is affected by the rewrite itself -
+but every published release through `p65` is affected by what the gate fixes.
+
 | staged asset | sha256 |
 |---|---|
-| `Turnip_27.0.0-devel_p67.zip` | `acc828de00ce5bbca5f8388bc9e3ee501edf0564180b4fb73e99c80ae9ead6a3` |
-| `turnip-p67-source-bundle.tar.gz` | `cc285b551d03d6353f171ee6d1fa0f912b8531cfc8cdb4719a82ae1101f25dab` |
+| `Turnip_27.0.0-devel_p67.zip` | `366bb5f5d565b7c1258c4372a14bb8499c7ee3dff34c3cda2c982b764f0d7a20` |
+| `turnip-p67-source-bundle.tar.gz` | `677ad4fcdc8483298d136fdf8d62b7610b3ed6341c0c43a91d9864b0bd0d5c95` |
 
-Library: `sha256 d14a1892f4d328ad95b8bfea940e47f61239255ebd526b26d4edfeafeb31b9e7`, 11 228 144
-bytes, Mesa `27.0.0-devel (git-d06878772a)` @ `adb5358d556`, Vulkan `1.4.368`, aarch64 + MSM
-KMD.  Built twice from the same tree (`out/p67-g`, `out/p67-g2`) and the two `.so` files hash
-identical (checklist 2).  Ship line: branch `release-27.0.0-p67` @ `d06878772ab`, tree
-`22eccfa8ea8d0b279ec1855e73cdee8b911b501b`.  `vulkaninfo` on this library reports
+Library: `sha256 ae55b8ca7c22f6170e6b5fd8ef663cc1a003c167e8bee77ee2a63ddb788f`, 11 228 144
+bytes, Mesa `27.0.0-devel (git-602c61b221)` @ `adb5358d556`, aarch64 + MSM KMD.  Built
+twice from the same tree (`out/p67-h`, `out/p67-h2`) and the two `.so` files hash
+identical (checklist 2).  Ship line: branch `release-27.0.0-p67` @ `602c61b2211`, tree
+`50310c7592238a9d1733e3a982f3ed248de8a641`.  `vulkaninfo` on this library reports
 `deviceName = Turnip Adreno (TM) 740`, `apiVersion = 1.4.368`, `driverVersion = 26.99.99`.
 
-Bundle installed before publishing: 40/40 staged files pass plain `git apply --check` on
+Bundle installed before publishing: 40/40 staged files apply with plain `git apply` on
 `adb5358d556` with no `--3way` and no fuzz, the applied diff is
-`97fe4783ea0514416f9df374027469cf560d91acfb659dfe759aa2d682dbf75e` over 18 files, and that
-tree is identical to `release-27.0.0-p67` (`--line`).  Both apply orders reproduce it: the
-order of `patches/RELEASE-STACK.txt` and the sorted order (checked in a clean worktree at
-`adb5358d556`, `git write-tree` both times).
+`b3e8ccd75cee67d759711160088fb1d2f420fe30b1b77d2fe67fe465dfa497fa` over 20 files, and
+that tree is identical to `release-27.0.0-p67` (`--line`).  Both apply orders reproduce
+it: the order of `patches/RELEASE-STACK.txt` (by `make-release.sh`) and the sorted order
+(clean worktree at `adb5358d556`, 40/40 applied, `git write-tree` = `50310c75922`).
 
 What is on the line: the p66 stack plus `0036` (copy_buffer), `0041` (blit), `0037`
-(buffer to image and back) and `0068` (image copy, both paths), 40 files.  `0068` is a hand
-merge of `0034` and `0040`, which were exported against different snapshots of
-`tu_clear_blit.cc` and no apply order takes both; `0034`, `0040` and `0042` stay in the
-repository as records of those exports and must not be applied with `0068`.
+(buffer to image and back) and `0068` (image copy, both paths), 40 files, and the
+rewritten `0008`.  `0068` is a hand merge of `0034` and `0040`, which were exported
+against different snapshots of `tu_clear_blit.cc` and no apply order takes both; `0034`,
+`0040` and `0042` stay in the repository as records of those exports and must not be
+applied with `0068`.  `patches/candidate/0070-*.patch` is the pre-fold export of the
+gate, record only.
 
-Price, 7 ABBA rounds against the p66 library on these exact bytes, every run at the dominant
-680 MHz (`results/region-hoists-p67.log`, `results/raw/region-record/p66-vs-p67g`):
-`record_ns` 164 270 -> 144 844 (-18.9%) and `gpu_ns` 7 006 -> 6 147 (-12.3%), both outside
-their own floor in 7 of 7 rounds.  Per command: `vkCmdCopyBuffer2` 2395 -> 1328 (-45.1%),
-`vkCmdCopyBufferToImage2` 6002 -> 4205 (-30.8%), `vkCmdCopyImageToBuffer2` 5716 -> 4531
-(-26.0%), `vkCmdCopyImage2` 7656 -> 5898 (-22.8%), `vkCmdBlitImage2` 7669 -> 6354 (-19.0%),
-every one 7 of 7 and outside its own floor.  On the staging path, where the batch also
+Correctness, and why this release matters beyond speed: `0008` set
+`has_generic_clear` for `a7xx_gen2`, and the generic clear - the `CCU_RESOLVE`
+`BLIT_EVENT_CLEAR` that replaces the `cp_blit` of a load-op clear - loses the bottom 48
+rows of a 1024x1024 colour image in a render pass that fast-clears colour and LOADS an
+attachment, exactly where nothing draws over the band (a culled subpass).  Stock Mesa
+with the same two device-table lines reproduces it, so it is a7xx_gen2 hardware
+behaviour, not a stack interaction; the full investigation, the falsifiers (mode tests,
+reverts, emission order) and the paired prices are in
+`results/lrz-stale-clear-probe.log`.  Every published release since `0008` entered the
+line - including `Latest` `p65` - carries the corruption; `p67` fixes it by letting a
+pass use the generic clear only when no attachment of it loads, keeping the `cp_blit`
+path for passes that load, and keeping the device-wide flag for clears outside a render
+pass, where the measured win lives.  The gate itself was priced at zero against the
+ungated line (ABBA 7 rounds, every metric inside the same-arm floor: `gpu_ns` 6119 ->
+6121, `record_ns` 144 218 -> 131 146), while removing the flag wholesale costs
+`gpu_ns` +100.8%, `cclear_ns` +20.0% and `dclear_ns` +30.1%, 7 of 7 (`results/raw/`,
+`gc-passgate` and `gc-revert`).  `tests/a740-lrz-tile-probe.c` now pins the shape with
+the cases `one-load-nodraw`, `clear-load-load` and `stale-lrz-tiles`, all three of
+which fail on the ungated line.
+
+Price against the p66 library, re-confirmed on the shipped bytes - 5 ABBA rounds
+(`results/raw/region-record/gc-fold`): `record_ns` -20.2% and `gpu_ns` -12.4%, both 5 of
+5 outside their own floor.  Per command on the same run: `vkCmdCopyBuffer2` 2396 -> 1119
+(-53.8%), `vkCmdCopyBufferToImage2` 5976 -> 4101 (-31.4%), `vkCmdCopyImageToBuffer2`
+5716 -> 4192 (-26.7%), `vkCmdCopyImage2` 7630 -> 5794 (-24.1%), `vkCmdBlitImage2` 7643 ->
+6042 (-20.5%), every one 5 of 5.  The 7-round run on the pre-fold bytes gave the same
+verdict per family (`results/region-hoists-p67.log`,
+`results/raw/region-record/p66-vs-p67g`).  On the staging path, where the batch also
 collapses a clean/invalidate/wait chain into one, `a740-staged-copy-batch` `gpu_ns` falls
-93 281 -> 61 692 (-33.86%, floor 1823) at grid 4 and 198 854 -> 109 114 (-45.13%, floor 4323)
-at grid 8.  The stream facts behind them, in the same file: a 16-region `vkCmdCopyImage2`
-setup writes 247 -> 187 and submit 1373 -> 1223 dwords with `CP_BLIT` unchanged at 19, and
-the staged grid 4 submit drops `CP_WAIT_FOR_IDLE` 4187 -> 872 and `CP_EVENT_WRITE` 11 953 ->
+93 281 -> 61 692 (-33.86%, floor 1823) at grid 4 and 198 854 -> 109 114 (-45.13%, floor
+4323); those grid numbers were taken on the pre-fold library, and the fold cannot move
+them: it changes only clears inside a render pass, which that bench does not run.  The
+stream facts behind the hoists, in the same file: a 16-region `vkCmdCopyImage2` setup
+writes 247 -> 187 and submit 1373 -> 1223 dwords with `CP_BLIT` unchanged at 19, and the
+staged grid 4 submit drops `CP_WAIT_FOR_IDLE` 4187 -> 872 and `CP_EVENT_WRITE` 11 953 ->
 2008.  `cclear` and `dclear` are inside the floor and are claimed nowhere.
 
-Gates on exactly this library, against the p66 library in the same run
-(`results/test-p67-ship.log` and `/tmp/opencode/p67g-all.txt`): the 15 region, store, mutable,
-LRZ and depth-clear probes print byte-identically and pass; the tile-resolve gate is clean on
-both arms (2 880 000 000 pixels, 0 mismatches each); the sparse/layout suite is 94 EXACT / 0
-MISMATCH with output identical to `results/test-p66-ship.log` apart from the driver path; and
-`a740-rp-bench RP_CHECK=1` frame hashes are unchanged at render areas 1, 225 and 899, 0 diffs
-of 6 lines at each area.  Targeted Vulkan CTS: not run for this release.
+Gates on exactly these bytes (`/tmp/opencode/p67h-final.txt`, 2026-12-06): the 15
+region, store, mutable, LRZ and depth-clear probes pass, stdout identical to the
+pre-fold library except the timing line of `staged-copy-batch`;
+`tests/a740-lrz-tile-probe.c` is 11/11, including the three cases that fail without the
+gate; the tile-resolve gate against the p66 library is clean on both arms (2 880 000 000
+pixels, 0 mismatches each); the sparse/layout suite prints stdout identical to the line's
+earlier run (`results/test-p67-ship.log`, 94 EXACT / 0 MISMATCH); and `a740-rp-bench
+RP_CHECK=1` frame hashes are unchanged at render areas 1, 225 and 899, 0 diffs of 6
+lines at each area.  Targeted Vulkan CTS: not run for this release.
 
 Two things were measured and did not make the line.  `0069`, the `CP_BLIT` store layer hoist,
 shrinks the store blit's indirect buffer 452 -> 258 dwords at 16 layers and moves no time
@@ -548,7 +582,10 @@ Android-side plumbing, and the undefined dynamic symbol set equals the p66 round
 (`results/android-both.log`, round 4).  **It has never been executed**: no Bionic runtime here,
 no Android device attached, so no `vulkaninfo`, no `apiVersion`, no frame.  Every number in
 this section was measured on the Linux/glibc MSM build of the same source, and none of it
-transfers to that library until a device run says so.
+transfers to that library until a device run says so.  After the fold this artefact is also
+**stale**: it was built from the pre-fold line (`git-2444208e28`, ungated `0008`), so it
+carries the wrong-colour bug and must not be handed to anyone; rebuild it from
+`release-27.0.0-p67` with the same command before any use.
 
 Before publishing, the checklist above still needs: the tag `27.0.0-devel-p67` on the ship-line
 commit and `git push`, `gh release create` with both assets, and the post-publish re-download

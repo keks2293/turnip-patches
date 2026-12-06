@@ -1,10 +1,13 @@
 # The release set, in the order the commits sit in the ship line, onto Mesa
 # 27.0.0-devel adb5358d556
-# (2026-12-06, line d06878772ab = branch release-27.0.0-p67). The source bundle
+# (2026-12-06, line 602c61b2211 = branch release-27.0.0-p67, rewritten that day:
+# 0008 was re-exported to carry the per-pass gate on its has_generic_clear, folded
+# in from what was exported as candidate/0070; the earlier staging d06878772ab /
+# tree 22eccfa8ea8 is withdrawn). The source bundle
 # carries exactly these files. Applying them in sorted file order - the loop in
 # HOW-TO-APPLY.txt - gives the same tree, and that is the order that is checked:
 # both this order and the sorted one were applied onto adb5358d556 and both gave
-# tree 22eccfa8ea8, the tree that built 27.0.0-devel-p67.
+# tree 50310c75922, the tree that built 27.0.0-devel-p67.
 # 0062 sits after 0048 in both orders on purpose: its hunk context is the layer
 # loop 0048 restructures.  0064 is the correctness fix for the format-list
 # predicates introduced by 0004/0005/0010.

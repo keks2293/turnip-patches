@@ -1252,6 +1252,14 @@ What is still open, in the order the evidence ranks it:
    copy-into-a-depth-image case, a compute-write-to-depth case for the usage gate,
    `scripts/tile-resolve-gate.sh`, and RP_CHECK hashes.
 
+   Status 2026-12-06, end of the round that opened item 10: still open, and not
+   falsified - with the whole-LRZ write removed
+   (`patches/diag/exp-16-skip-lrz-slow-clear.patch`) only the never-written-image
+   cases fail (`results/lrz-stale-clear-probe.log` Result 1), so the pixels neither
+   confirm the memo nor deny it, and the gate list above stands.  It now sits
+   behind item 10 in priority: the release line was rewritten that day and any
+   candidate must be re-based on the folded `release-27.0.0-p67`.
+
 8. **The fast-clear dirty write (`tu6_dirty_lrz_fc`) is priced and unreachable**
    (closed, 2026-12-06).  Suggested as "merge the four `FMT6_32_UINT` blits, or
    write the flag buffer with `CP_MEM_WRITE`, or drop the waits between them".  All
@@ -1328,3 +1336,50 @@ What is still open, in the order the evidence ranks it:
    regions does not have to call it again.  The first export of `0068` did call it per
    region and its own check cost more than the batch saved; the aspect-mask compare
    turned -1497 ns into -2096 ns per `vkCmdCopyImage2`.
+
+10. **The generic clear loses the bottom of an image in passes that load** (found,
+    fixed on the line 2026-12-06; disclosure of published releases open).  One of
+    the probe cases written for item 7 (`stale-lrz-tiles`) failed on the release
+    line and passed on stock, and it turned out to have nothing to do with LRZ.
+
+    Shape: `props.has_generic_clear` (set for `a7xx_gen2` by 0008, which the A740
+    props compose) turns a load-op colour clear into a `CCU_RESOLVE`
+    `BLIT_EVENT_CLEAR`, and on this device that clear loses the bottom 48 rows of
+    a 1024x1024 image exactly when the same render pass LOADS an attachment and
+    draws little or nothing over the band - a culled subpass is enough, a
+    full-screen draw hides it.  `tests/a740-lrz-tile-probe.c` cases
+    `one-load-nodraw` (two passes, second has zero draws), `clear-load-load` and
+    `stale-lrz-tiles` pin it; the dumped resolve window is the full image on both
+    arms, so the event asks right and the hardware lands 960 rows.  A stock tree
+    with only 0008's two device-table lines (`out/stock-gc`) fails identically -
+    hardware behaviour of the class, not a stack interaction; every revert tested
+    (0025/0026, 0066, tile drain, deferred store clean), the GMEM mode
+    (`TU_DEBUG=gmem` hides it) and the emission order (exp-18,
+    `diag-gc-order`) say the same.  `TU_FORCE_PROPS` is not a valid lever for
+    this flag (forcing it on stock passes, editing the table fails) - do not
+    bisect with it; edit the table.
+
+    Fix: `pass->generic_clear`, decided per render pass - a pass may use the
+    generic clear only when no attachment of it loads - at the four in-pass sites
+    plus `tu_render_pass_cond_config`; out-of-pass clears keep the device flag,
+    which is where most of 0008's win lives (removing the flag wholesale costs
+    gpu_ns +100.8%, cclear +20.0%, dclear +30.1%, 7/7; the gate over the ungated
+    line costs nothing measurable, `results/lrz-stale-clear-probe.log` Results 4
+    and 5).  Review asked for it inside 0008, so the p67 line was rewritten:
+    0008 @ a35f5a791c8, line `release-27.0.0-p67` @ 602c61b2211, tree
+    50310c75922, shipped bytes `out/p67-h` sha256
+    `ae55b8ca7c22f6170e6b5fd8ef663cc1a003c167e8bee77ee2a63ddb788f`; the four
+    region-hoist prices re-confirm on them (record_ns -20.2%, gpu_ns -12.4%,
+    5/5).  The pre-fold staging (tree `22eccfa8ea8`, sha `d14a1892…`) is
+    withdrawn, and item 9's tree and sha refer to it.
+
+    Open: every published release since 0008 entered the line - `Latest` `p65`
+    included - renders the previous pass's colour in the band of a clearing,
+    depth-loading, under-drawing pass, and the user decides whether to disclose
+    and replace `p65` (publishing `p67` fixes it).  The Android artefact of the
+    same stack was built pre-fold, carries the bug, is marked stale in
+    `docs/release.md` and must be rebuilt before any use.  Upstream: this is a
+    finding about `has_generic_clear` on `a7xx_gen2` on real hardware - worth a
+    report upstream once the user decides how public to be; upstream never sets
+    the flag on that class, now with a measured reason beyond the QCTDD r8g8
+    guard.

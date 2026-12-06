@@ -1,0 +1,251 @@
+# The whole-LRZ memory write: what is required, what is memoizable, and one wrong-colour finding
+
+Date 2026-12-06.  Device A740 (chip_id 0x43050a01), locked to the dominant 680 MHz.
+Instruments: `tests/a740-lrz-tile-probe.c` (extended for this round, 9 cases),
+`tests/a740-depth-sample-probe.c`, `patches/diag/exp-16-skip-lrz-slow-clear.patch`.
+Subject: `docs/a740-driver-optimization-backlog.md` item 7, the per-image
+"LRZ memory is initialised" bit, and the release line `release-27.0.0-p67`.
+
+## Why these cases exist
+
+Item 7 asks whether the driver can remember, per depth image, that the LRZ
+buffers of that image have already been written once, and skip
+`tu6_clear_lrz()` - the slow whole-LRZ image write - on every later pass that
+forfeits fast clear.  The forfeit happens twice in `tu_lrz.cc`: for a render area
+smaller than the depth image (the trade 0066 made: keep the LRZ direction and pay
+the write), and for a depth clear value the fast-clear format cannot represent.
+The write is worth 31 380 ns of a frame in the partial-area shape
+(`results/rp-lrz-area.log`, `results/raw/rp-lrz-area/noslow`), so the question is
+whether it can be skipped safely, not whether it is expensive.
+
+The code says it must not be dropped at all (`tu_lrz.cc:305-313`): "it is read by
+the pass that writes it, in its own binning pass, and on a fresh image that memory
+holds whatever the allocation held: the first pass that clears depth over a
+sub-rect then culls every fragment of its own draw".  That sentence is about a
+*fresh* image.  Item 7's claim is narrower than the drop, so it needs cases that
+separate "never written" from "written by an earlier pass".
+
+Five cases were added, all on the existing 1024x1024 D32_SFLOAT + B8G8R8A8
+fixture:
+
+| case | shape | what it can see |
+|---|---|---|
+| `subrect-clear-col` | pass 1 clears 1.0 and draws 0.25 over the whole image; pass 2 clears 1.0 over the left half (render area) and draws 0.5 there | the LRZ tiles of the sub-rect describing 0.25 instead of the 1.0 the pass cleared |
+| `subrect-clear-row` | the same with the sub-rect as the top half | the same, on the axis the flag RAM works in |
+| `subrect-reuse-load` | pass 2 loads instead of clearing, with a half-area, and draws 0.125 | the `reuse_previous_state` path 0066 keeps alive for a partial area |
+| `nonfc-clear-then-load` | clear 1.0 + draw 0.25; clear 0.75 over the whole image (fast clear cannot represent 0.75, so this pass forfeits it and writes LRZ memory); load and draw 0.5 | a stale 0.25 tile culling a draw that the real 0.75 depth would accept - and every pixel of it is legal to assert on, unlike the partial-area shapes |
+| `stale-lrz-tiles` | clear 1.0 + draw 0.25; clear 0.75 (whole image, no draws); load + draw 0.125 through a left-half scissor; load + draw 0.5 over the whole image | LRZ tiles of the right half, untouched since the 0.75 clear, being read by the last pass |
+
+The scissor variant exists because the partial-area variant cannot assert on the
+untouched half: a pass whose render area is smaller than the attachment leaves the
+rest undefined, so the only legal expectations are inside the area the pass
+covered.  A scissored draw inside a full-area pass gives the same untouched tiles
+without touching the render area.
+
+## Result 1: the write is required once, and the pixels do not see it being skipped after that
+
+On `out/diag-lrz-noslow` (the release line with `tu6_clear_lrz()`'s blit loop
+removed, sha256 `2dcef84929a0...`):
+
+```
+case clear-onetile      256x256  rps=1 color_bad=65536/65536 depth_bad=65536/65536 (want rgba 0xff4080c0 depth 0x3f000000) FAIL
+case clear-multitile    1024x1024 rps=1 color_bad=0/1048576 ... PASS
+case reject-behind      1024x1024 rps=1 color_bad=0/1048576 ... PASS
+case load-reuses-lrz    1024x1024 rps=2 color_bad=0/1048576 ... PASS
+case subrect-clear-col  1024x1024 rps=2 color_bad=0/1048576 split=col@512 (want 0xffffff00 then 0xff4080c0) PASS
+case subrect-clear-row  1024x1024 rps=2 color_bad=0/1048576 split=row@512 (want 0xffffff00 then 0xff4080c0) PASS
+case subrect-reuse-load 1024x1024 rps=2 color_bad=0/1048576 split=col@512 (want 0xff00ff00 then 0xff4080c0) PASS
+case nonfc-clear-then-load 1024x1024 rps=3 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0xffffff00 depth 0x3f000000) PASS
+```
+
+`clear-onetile` is the failure the code comment describes, seen exactly as written:
+the colour stays the clear value `0x00000000` and the depth reads back
+`0x3f800000` = 1.0, the value of the clear, so the 0.5 draw was culled and never
+reached memory.  `tests/a740-depth-sample-probe.c` fails on the same build
+("RESULT: FAIL (2 of 3 cases sampled what the pass wrote)"), and
+`a740-lrz-clear-probe` and `a740-depth-clear-mips-probe` pass on it.
+
+So, on this hardware:
+
+  - the whole-LRZ memory write is *required* where the image's LRZ memory has
+    never been written.  That is the requirement a memo must respect, and
+    `clear-onetile` plus the depth-sample probe are the gates that enforce it;
+  - once some earlier pass has written that image's LRZ memory, skipping the write
+    changes no pixel in any of the four shapes above, including the two where the
+    following pass loads the depth and the one where the clear value cannot be
+    fast cleared at all.  The reason is visible in `tu_lrz_clear()`: the clear
+    event it emits (`FD_LRZ_CLEAR`) sets the direction to `CUR_DIR_UNSET`, and with
+    fast clear forfeited the fast-clear buffer is marked dirty, so the pass that
+    follows the clear does not consult the per-tile values behind it.
+
+That is the empirical part of item 7: the memo is not falsified by pixels, while
+the unconditional drop is.  It is not a proof.  What a passing probe does not
+cover is any state where LRZ memory is read without an intervening clear event -
+MSAA, more than one depth image in a frame, a pass that reuses across a
+`vkCmdClearDepthStencilImage`, or a chunk boundary in a split render pass.  Item 7
+stays open, and a candidate must keep all nine cases of this probe plus
+`scripts/tile-resolve-gate.sh` and the RP_CHECK hashes as its gates.
+
+## Result 2: `stale-lrz-tiles` fails on the release line and passes on stock
+
+```
+out/stock27      case stale-lrz-tiles 1024x1024 rps=4 color_bad=0/1048576     PASS
+out/p66-a        case stale-lrz-tiles 1024x1024 rps=4 color_bad=49152/1048576 FAIL
+out/p67-g        case stale-lrz-tiles 1024x1024 rps=4 color_bad=49152/1048576 FAIL
+                 color: first mismatch at px 917632 (x=128 y=896), got 0xff00ff00 want 0x00000000
+out/diag-lrz-noslow  same 49152 pixels, same first pixel
+```
+
+49152 pixels of the left half (`96` rows of the 512-wide half) hold the green of
+the third pass instead of the black the last pass should have left: the last pass
+clears the colour attachment over the whole image, draws 0.5 where the depth test
+accepts (the right half) and stores, and in that band neither the clear nor the
+store reached memory.  It is not an LRZ effect - the same 49152 pixels appear on
+the build whose LRZ write is removed - and it is not new in p67: p66-a shows the
+identical count and the identical first pixel, and stock does not show it at all.
+
+It is therefore a wrong-colour regression somewhere in the patch stack that
+predates p66 and is present in the published `27.0.0-devel-p65`.  The case that
+finds it stays in the probe permanently.
+
+## Result 3: the corruption is the generic clear of 0008, and it is in the published releases
+
+`git bisect run` over `adb5358d556..release-27.0.0-p67` against `stale-lrz-tiles`
+(trail `/tmp/opencode/bisect-clear-trail.txt`, log `/tmp/opencode/bisect-clear.txt`):
+
+```
+# good: a1c9b14238d 0007: TU_FORCE_PROPS ...
+# bad:  ac7dc44eddf 0008: gen2 gets has_generic_clear + QCTDD12766770_r8g8_fc_alignment by default
+```
+
+0008 adds `has_generic_clear = True` to `a7xx_gen2` in `freedreno_devices.py`, and
+the A740 entry composes its props from `a7xx_base + a7xx_gen2`: the flag went live
+on this device with that commit. Two probes were added to pin the shape down, and
+`clear-load-load` is the one that reproduces without any LRZ or scissor involvement:
+
+```
+pass 1 rp_clear: clear colour+depth 1.0, draw z=0.5   -> blue, depth 0.5
+pass 2 rp_clear: clear colour+depth 0.75, no draws    -> black,  depth 0.75
+pass 3 rp_load : colour CLEAR, depth LOAD, draw 0.125 -> green,  depth 0.125
+pass 4 rp_load : colour CLEAR, depth LOAD, draw 0.5   -> all rejected: the pass is its own colour clear
+```
+
+`out/stock27` PASS, `out/p67-g` FAIL 49152/1048576 (bottom 48 rows keep the
+previous pass's green), `out/diag-nogenclear` PASS. `one-load-nodraw` narrows it
+further: two passes, the second `rp_load` with zero draws - the minimum shape is a
+render pass that fast-clears colour and LOADs depth, with no draw to cover the
+mistake. `two-clear-nodraw` (same second pass but clearing depth instead of
+loading it) passes on p67, and so does every case where a full-screen draw covers
+the band - which is why no game frame and no RP_CHECK hash caught this: the loss
+is invisible exactly when a draw would hide it.
+
+Where it happens: with the flag on, a load-op colour clear is emitted as the
+generic clear - `tu7_generic_clear_attachment` -> `event_blit_setup/run` -> a
+`CP_EVENT_WRITE7` `CCU_RESOLVE` with `RB_RESOLVE_OPERATION TYPE = BLIT_EVENT_CLEAR`
+- instead of the cp_blit path. The dumped resolve window is the full
+`RB_RESOLVE_CNTL_1 {0,0}` .. `RB_RESOLVE_CNTL_2 {1023,1023}` on both arms, so the
+event asks for the whole image and the hardware lands 960 rows of it.
+
+What is NOT the cause (each built on `release-27.0.0-p67` and run through
+`one-load-nodraw` + `clear-load-load`, all still FAIL):
+
+| build | content |
+|---|---|
+| `out/diag-nogh` | 0025+0026 (the two generic-clear hoists) reverted |
+| `out/diag-no0066` | 0066 (partial-area LRZ keep) reverted |
+| `out/diag-store3` | a79dade41e4 (tile drain) + f3aac351dae (deferred store CCU clean) reverted |
+
+GMEM mode hides the corruption - `p67-g + TU_DEBUG=gmem` passes both cases - so
+a game that autotunes to GMEM never sees it.
+
+One mode test needs a correction. `stock27 + TU_FORCE_PROPS=has_generic_clear`
+passes every case, and that reading - "the generic clear alone is correct here,
+a stack commit breaks it" - drove a second bisect over
+`a1c9b14238d..d06878772ab` with the env var forced in every probe run (trail
+`/tmp/opencode/bisect-gc-trail.txt`). It reported 0007 itself as first bad with
+0005/0006 good, contradicting the stock+force run: the env lever does not
+reproduce what setting the flag in the device table does (whether the override
+lands after this consumer or the forcing misses it is not chased - the direct
+test settles the question and the bisect was abandoned). The direct test:
+`out/stock-gc` is `adb5358d556` with the two `a7xx_gen2` lines of 0008 written
+into `freedreno_devices.py` and nothing else - no other patch of the stack,
+identity `git-adb5358d55` - and it fails the same three cases with the same
+band, passing the other eight:
+
+```
+case stale-lrz-tiles  ... color_bad=49152/1048576 ... FAIL
+case clear-load-load  ... color_bad=49152/1048576 depth_bad=0 ... FAIL
+case one-load-nodraw  ... color_bad=49152/1048576 depth_bad=0 ... FAIL
+```
+
+The device flag alone, on stock code, is therefore sufficient, and no stack
+commit is needed for the corruption: this is a7xx_gen2 hardware behaviour, and
+upstream's leaving `has_generic_clear` off on that class has this reason behind
+it besides the QCTDD r8g8 guard. The emission order is not the mechanism
+either: `out/diag-gc-order` (branch `diag-gc-order` @ b72774e5e2, exp-18) moves
+`tu7_emit_subpass_clear` ahead of `tu_emit_subpass_begin_gmem`/`_begin_sysmem`
+and changes nothing - same three cases fail, same 48 rows. The clear and the
+depth LOAD lose the band in the CCU whatever the packet order.
+
+Consequence for releases: every published release since 0008 went into the line -
+including the current `Latest`, `27.0.0-devel-p65` - carries this: a render pass
+that clears colour and loads depth can keep the previous pass's colour on part of
+the image. It has been silent because it needs the pass to draw little or nothing
+where it loses the clear (a culled subpass), and every gate we had drew full
+screen. The gates for this from now on are `one-load-nodraw` and
+`clear-load-load` in `tests/a740-lrz-tile-probe.c`, both reduced to their minimum
+shape.
+
+## Result 4: the per-pass gate fixes it, at no measurable cost
+
+The gate is `pass->generic_clear`: a render pass may use the generic clear only
+when no attachment of it loads (every load op CLEARED or DONT_CARE), which is
+exactly the all-clears shape `two-clear-nodraw` proves correct on this device.
+It replaces the device flag at the four in-pass decision sites - the gmem clear
+emission, the sysmem clear emission, the `tu7_emit_subpass_clear` call, the
+in-pass `vkCmdClearAttachments` generic route - and in
+`tu_render_pass_cond_config`, which loses the conditional load/store analysis
+in the same case upstream loses it device-wide. Clears outside a render pass
+keep the device-wide flag.
+
+Price of the gate, ABBA 7 rounds at the dominant 680 MHz, `release-27.0.0-p67`
+(ungated) against the gated build (`out/diag-gc-passgate` @ 5c0ac8c3b8, raw
+logs `results/raw/rp/gc-passgate` and `results/raw/region-record/gc-passgate`):
+every metric of both vehicles inside the same-arm noise floor - gpu_ns 6119 ->
+6121 (+0.1%, 5/7), record_ns 144218 -> 131146 (-1.4%), cclear_ns -1.6% (4/7),
+dclear_ns -2.3% (6/7). What the flag is worth at all, measured the same
+paired way against `out/diag-nogenclear` (flag removed wholesale,
+`results/raw/{rp,region-record}/gc-revert`): gpu_ns +100.8% (7/7),
+cclear_ns +20.0% (7/7), dclear_ns +30.1% (7/7), record_ns +10.2%. The gate
+keeps the win wherever the hardware allows the generic clear, and pays nothing
+for the safety.
+
+## Result 5: folded into 0008; the shipped line
+
+Review asked for the gate inside 0008 rather than as a follow-up patch, so the
+line was rewritten rather than extended: 0008 @ a35f5a791c8 now carries the
+device flag and the gate together, the 33 commits after it replayed clean, and
+`release-27.0.0-p67` is 602c61b2211 with tree 50310c75922 - identical to the
+tree of the separately-gated line (0008 + 0070 @ 6e42db0c1cf), which is why
+the verification of that tree carries over. `patches/0070-*.patch` moved to
+`patches/candidate/` as the record of the export; no release ever carries the
+ungated flag.
+
+Verification of the shipped bytes (`out/p67-h`, sha256
+ae55b8ca7c22f6170e6b5fd8ef663cc1a003c167e8bee77ee2a63ddb788f, built twice
+byte-identical, identity `git-602c61b221`):
+
+| gate | result |
+|---|---|
+| `tests/a740-lrz-tile-probe.c` | 11/11 (three of the cases fail on the line without the gate) |
+| 15-probe battery | all PASS; stdout identical to the ungated line except the timing line of `staged-copy-batch` |
+| `scripts/tile-resolve-gate.sh` (p66-a base) | both arms clean |
+| `rp6-vkd3d-sparse-test` | stdout identical to the line |
+| rp-bench `RP_CHECK` areas 1/225/899 | 0 diffs of 6 |
+
+The hoist price of p67 re-confirms on these bytes too (region-record ABBA 5
+rounds against `out/p66-a`, `results/raw/region-record/gc-fold`): record_ns
+-20.2% (5/5), gpu_ns -12.4% (5/5), cb2_ns -53.8%, b2i_ns -31.4%, i2b_ns
+-26.7%, icopy_ns -24.1%, blit_ns -20.5% - while cclear_ns (-0.3%) and
+dclear_ns (-2.0%) stay inside the floor, i.e. the gate leaves the clear family
+exactly where the ungated line had it. Full log `/tmp/opencode/p67h-final.txt`.

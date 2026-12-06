@@ -1,0 +1,31 @@
+Diagnostic-only: skip the whole-LRZ memory write in tu6_clear_lrz().
+
+Removes the two FMT6_16_UNORM blits that write the depth clear value over the LRZ
+image, keeping the FD_CACHE_CLEAN, the WFI and the flush bits, so a measurement
+says what the write itself costs. It is also the falsifier for the partial-area
+and non-fast-clearable cases of tests/a740-lrz-tile-probe.c: on it clear-onetile
+fails (65536/65536 colour words stay the clear colour and the depth reads back
+1.0, the pass never drew) and the four already-initialised shapes pass.
+Never a candidate: it leaves LRZ memory holding whatever the allocation held.
+Source: branch diag-lrz-noslowclear @ 34c4452ebe on the p67 line, built as
+out/diag-lrz-noslow (sha256 2dcef84929a0a2a1...).
+
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+index ae6282fbba1..969d33f9d90 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -2562,8 +2562,13 @@ tu6_clear_lrz(struct tu_cmd_buffer *cmd,
+    tu_emit_event_write<CHIP>(cmd, &cmd->cs, FD_CACHE_CLEAN);
+    tu_cs_emit_wfi(cs);
+ 
++   /* DIAGNOSTIC ONLY (exp-16): the whole-LRZ memory write is skipped, so a
++    * measurement can say what those blits cost.  This is not a candidate: it
++    * leaves LRZ memory holding whatever the allocation held.
++    */
+    const unsigned lrz_buffers = CHIP >= A7XX ? 2 : 1;
+-   for (unsigned i = 0; i < lrz_buffers; i++) {
++   const bool diag_skip_lrz_write = true;
++   for (unsigned i = 0; !diag_skip_lrz_write && i < lrz_buffers; i++) {
+       ops->setup(cmd, cs, PIPE_FORMAT_Z16_UNORM, PIPE_FORMAT_Z16_UNORM,
+                  VK_IMAGE_ASPECT_DEPTH_BIT, 0, true, false,
+                  VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_1_BIT);

@@ -1,0 +1,148 @@
+SUPERSEDED 2026-12-06: folded into 0008 at review, shipped inside
+release-27.0.0-p67 as part of that patch.  Record of the export only -
+applying it together with the current 0008 conflicts.  The prose below
+is the original candidate header, kept as written.
+
+Use the generic clear only in render passes that load nothing
+
+Status: shipped in 27.0.0-devel-p67 (branch candidate-0070 @ 6e42db0c1cf on
+the release-27.0.0-p67 line, built as out/p67-h).  Correctness fix, not a
+speed change.
+
+Why.  The generic clear - the CCU_RESOLVE BLIT_EVENT_CLEAR that replaces the
+cp_blit of a load-op clear when props.has_generic_clear is set - loses the
+bottom 48 rows of a 1024x1024 colour image exactly when the render pass that
+clears also LOADS an attachment.  Nothing that draws over the band can see it,
+which is why no game frame, RP_CHECK hash or earlier probe caught it: the
+losing pixels are visible only where the pass draws little or nothing, e.g. a
+pass whose geometry was culled.  The minimal shape is two passes, the second
+clearing colour and loading depth with no draws at all -
+tests/a740-lrz-tile-probe.c case one-load-nodraw.
+
+Stock Mesa with the flag set for a7xx_gen2 in the device table fails the same
+cases on this A740, and moving the emission of the clear ahead of the loads
+changes nothing (patches/diag/exp-18).  It is a7xx_gen2 hardware behaviour, and
+0008 was wrong to set the flag for the class the A740 composes its props from.
+Every release through 27.0.0-devel-p65 therefore renders the previous pass's
+colour in a band of any pass that fast-clears colour, loads depth and draws
+nothing there.  Upstream never enables generic clear on a7xx_gen2; the QCTDD
+r8g8 guard there is not the only reason.
+
+What.  Decide the generic clear per render pass: a pass may use it only when no
+attachment is loaded, which is exactly the all-clears shape that case
+two-clear-nodraw proves correct on this device.  Passes that load anything keep
+the pre-0008 cp_blit clears.  pass->generic_clear replaces the device flag at
+four sites - the gmem clear emission, the sysmem clear emission, the
+tu7_emit_subpass_clear call, the in-pass vkCmdClearAttachments generic route -
+and in tu_render_pass_cond_config, which loses the conditional load/store
+analysis in the same case upstream loses it device-wide.  Clears outside a
+render pass keep the device-wide flag.  0008 stays in the line for out-of-pass
+clears, which is where most of its measured win lives.
+
+Measured (release-27.0.0-p67 vs this, ABBA 7 rounds at 680 MHz,
+results/lrz-stale-clear-probe.log): everything inside the same-arm noise floor,
+gpu_ns 6119 -> 6121 (5/7), record_ns 144218 -> 131146 (5/7), cclear_ns -1.6%,
+dclear_ns -2.3%.  Removing the flag wholesale instead costs gpu_ns +100.8%
+(7/7), cclear_ns +20.0% (7/7), dclear_ns +30.1% (7/7) on the same paired run,
+so the gate keeps the win 0008 bought.
+
+Verified: 11/11 cases of tests/a740-lrz-tile-probe.c (three of them fail on the
+line without this patch); the 15-probe battery; scripts/tile-resolve-gate.sh
+clean on both arms; rp6-vkd3d-sparse-test stdout identical to the line;
+rp-bench RP_CHECK frame hashes 0 diffs of 6 at areas 1, 225 and 899.
+
+Relations: gates 0008 (its device flag governs only out-of-pass clears from
+here); 0025 and 0026 remain valid inside the gated shape; evidence and the
+full investigation in results/lrz-stale-clear-probe.log.
+
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+index ae6282fbba1..516ba619cf1 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -6190,7 +6190,7 @@ tu_CmdClearAttachments(VkCommandBuffer commandBuffer,
+       tu_lrz_disable_during_renderpass<CHIP>(cmd, "CmdClearAttachments");
+    }
+ 
+-   if (cmd->device->physical_device->info->props.has_generic_clear &&
++   if (cmd->state.pass->generic_clear &&
+        /* Both having predication and not knowing layout could be solved
+         * by cs patching, which is exactly what prop driver is doing.
+         * We don't implement it because we don't expect a reasonable impact.
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 01cd7978df5..05a29db6936 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -7024,7 +7024,7 @@ tu_emit_subpass_begin_gmem(struct tu_cmd_buffer *cmd, struct tu_resolve_group *r
+                                     cond_load_allowed, true);
+    }
+ 
+-   if (!cmd->device->physical_device->info->props.has_generic_clear) {
++   if (!cmd->state.pass->generic_clear) {
+       /* Emit gmem clears that are first used in this subpass. */
+       emitted_scissor = false;
+       for (uint32_t i = 0; i < cmd->state.pass->attachment_count; ++i) {
+@@ -7053,8 +7053,7 @@ template <chip CHIP>
+ static void
+ tu_emit_subpass_begin_sysmem(struct tu_cmd_buffer *cmd)
+ {
+-   if (cmd->device->physical_device->info->props.has_generic_clear &&
+-       !cmd->state.subpass->unresolve_count)
++   if (cmd->state.pass->generic_clear && !cmd->state.subpass->unresolve_count)
+       return;
+ 
+    struct tu_cs *cs = &cmd->draw_cs;
+@@ -7258,7 +7257,7 @@ tu_emit_subpass_begin(struct tu_cmd_buffer *cmd)
+    tu_emit_subpass_custom_resolve<CHIP>(cmd);
+    tu_emit_subpass_begin_gmem<CHIP>(cmd, &resolve_group);
+    tu_emit_subpass_begin_sysmem<CHIP>(cmd);
+-   if (cmd->device->physical_device->info->props.has_generic_clear) {
++   if (cmd->state.pass->generic_clear) {
+       tu7_emit_subpass_clear(cmd, &resolve_group);
+    }
+ 
+diff --git a/src/freedreno/vulkan/tu_pass.cc b/src/freedreno/vulkan/tu_pass.cc
+index 613ccf51eac..01c92bfb34f 100644
+--- a/src/freedreno/vulkan/tu_pass.cc
++++ b/src/freedreno/vulkan/tu_pass.cc
+@@ -586,10 +586,25 @@ static void
+ tu_render_pass_cond_config(struct tu_device *device,
+                            struct tu_render_pass *pass)
+ {
++   /* DIAGNOSTIC ONLY (exp-19): decide the generic clear per pass.  On this
++    * device (a7xx_gen2) the generic colour clear loses the bottom band of the
++    * image exactly when the same pass also resolves a depth LOAD
++    * (results/lrz-stale-clear-probe.log), on stock code with the device-table
++    * flag set, so a pass that loads anything must clear the old way.  Passes
++    * that only clear keep the generic clear.
++    */
++   bool generic_clear = device->physical_device->info->props.has_generic_clear;
++   for (uint32_t i = 0; i < pass->attachment_count; i++) {
++      struct tu_render_pass_attachment *att = &pass->attachments[i];
++      if (att->load || att->load_stencil)
++         generic_clear = false;
++   }
++   pass->generic_clear = generic_clear;
++
+    /* With generic clears CmdClearAttachments isn't a draw and doesn't
+     * contribute to bin's geometry.
+     */
+-   if (device->physical_device->info->props.has_generic_clear)
++   if (pass->generic_clear)
+       return;
+ 
+    for (uint32_t i = 0; i < pass->attachment_count; i++) {
+diff --git a/src/freedreno/vulkan/tu_pass.h b/src/freedreno/vulkan/tu_pass.h
+index c1b9f6205fe..cee633db63f 100644
+--- a/src/freedreno/vulkan/tu_pass.h
++++ b/src/freedreno/vulkan/tu_pass.h
+@@ -159,6 +159,10 @@ struct tu_render_pass
+    struct tu_subpass_attachment *subpass_attachments;
+ 
+    struct tu_render_pass_attachment *attachments;
++   /* Use the generic clear (CCU_RESOLVE BLIT_EVENT_CLEAR) for this pass's
++    * load-op clears; see tu_render_pass_cond_config().
++    */
++   bool generic_clear;
+    bool has_cond_load_store;
+    bool has_fdm;
+    bool allow_ib2_skipping;

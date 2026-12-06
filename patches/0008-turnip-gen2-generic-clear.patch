@@ -1,10 +1,52 @@
 0008: gen2 gets has_generic_clear + QCTDD12766770_r8g8_fc_alignment by
-default (device table in freedreno_devices.py).
+default (device table in freedreno_devices.py), gated per render pass.
 
-Relations: none - touches only the device table.
+The device half: a7xx_gen2 sets has_generic_clear and the QCTDD12766770 quirk
+(the A740 composes its props from a7xx_base + a7xx_gen2).
 
-Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+The gate, folded in on 2026-12-06 after the wrong-colour investigation of
+results/lrz-stale-clear-probe.log: the generic clear - the CCU_RESOLVE
+BLIT_EVENT_CLEAR that replaces the cp_blit of a load-op clear - loses the
+bottom 48 rows of a 1024x1024 colour image exactly when the render pass that
+clears also LOADS an attachment.  It does so on this hardware and on stock
+code with the flag set in the device table, and moving the emission ahead of
+the loads changes nothing (patches/diag/exp-18), so upstream's leaving the
+flag off on a7xx_gen2 has this reason behind it, not only the QCTDD r8g8 one.
+The loss hides under any draw that covers the band, which is why no game
+frame, RP_CHECK hash or earlier probe caught it; tests/a740-lrz-tile-probe.c
+cases one-load-nodraw, clear-load-load and stale-lrz-tiles pin it.  A pass
+may therefore use the generic clear only when no attachment is loaded - the
+all-clears shape two-clear-nodraw proves correct on this device - and passes
+that load keep the cp_blit clears.  pass->generic_clear replaces the device
+flag at four sites: the gmem clear emission, the sysmem clear emission, the
+tu7_emit_subpass_clear call and the in-pass vkCmdClearAttachments route, plus
+tu_render_pass_cond_config, which loses the conditional load/store analysis
+in the same case upstream loses it device-wide.  Clears outside a render pass
+keep the device-wide flag, where most of the measured win lives.
 
+Measured: the gate over the ungated line costs nothing (ABBA 7 rounds at
+680 MHz against release-27.0.0-p67: gpu_ns 6119 -> 6121, record_ns 144218 ->
+131146, every metric inside the same-arm noise floor), while removing the
+flag wholesale costs gpu_ns +100.8% (7/7), cclear_ns +20.0% (7/7) and
+dclear_ns +30.1% (7/7) on the same paired run.  Original 2026-09-30 numbers
+stand: vkmark vertex/shading/texture -61..-65%, RE4 0% (median 12.4 matched,
+n=77).
+
+Verified: 11/11 cases of tests/a740-lrz-tile-probe.c (three fail without the
+gate); the 15-probe battery; scripts/tile-resolve-gate.sh clean;
+rp6-vkd3d-sparse-test stdout identical; rp-bench RP_CHECK frame hashes 0
+diffs of 6 at areas 1, 225 and 899.
+
+Relations: its own gate is what keeps 0025 and 0026 reachable - inside the
+gated shape they stay valid; the gate first landed as candidate 0070 @
+6e42db0c1cf and was folded here at review, so no release carries the ungated
+flag.
+
+Rewritten on 2026-12-06 (was: device table only).  The prose above replaces
+"Relations: none - touches only the device table."; the freedreno_devices.py
+hunk is unchanged from the re-export of 2026-12-03 onto adb5358d556.
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index daf63f36629..970cb448567 100644
 --- a/src/freedreno/common/freedreno_devices.py
 +++ b/src/freedreno/common/freedreno_devices.py
 @@ -849,6 +849,16 @@ a7xx_gen2 = GPUProps(
@@ -24,3 +66,94 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
          QCTDD08049535 = True,
          QCTDD08901551 = True,
          QCTDD08517960 = True,
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+index 47de1edabc7..d6c95b32c56 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -5312,7 +5312,7 @@ tu_CmdClearAttachments(VkCommandBuffer commandBuffer,
+       tu_lrz_disable_during_renderpass<CHIP>(cmd, "CmdClearAttachments");
+    }
+ 
+-   if (cmd->device->physical_device->info->props.has_generic_clear &&
++   if (cmd->state.pass->generic_clear &&
+        /* Both having predication and not knowing layout could be solved
+         * by cs patching, which is exactly what prop driver is doing.
+         * We don't implement it because we don't expect a reasonable impact.
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 2deb4fb0769..b9b28f61b12 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -6927,7 +6927,7 @@ tu_emit_subpass_begin_gmem(struct tu_cmd_buffer *cmd, struct tu_resolve_group *r
+                                     cond_load_allowed, true);
+    }
+ 
+-   if (!cmd->device->physical_device->info->props.has_generic_clear) {
++   if (!cmd->state.pass->generic_clear) {
+       /* Emit gmem clears that are first used in this subpass. */
+       emitted_scissor = false;
+       for (uint32_t i = 0; i < cmd->state.pass->attachment_count; ++i) {
+@@ -6956,8 +6956,7 @@ template <chip CHIP>
+ static void
+ tu_emit_subpass_begin_sysmem(struct tu_cmd_buffer *cmd)
+ {
+-   if (cmd->device->physical_device->info->props.has_generic_clear &&
+-       !cmd->state.subpass->unresolve_count)
++   if (cmd->state.pass->generic_clear && !cmd->state.subpass->unresolve_count)
+       return;
+ 
+    struct tu_cs *cs = &cmd->draw_cs;
+@@ -7161,7 +7160,7 @@ tu_emit_subpass_begin(struct tu_cmd_buffer *cmd)
+    tu_emit_subpass_custom_resolve<CHIP>(cmd);
+    tu_emit_subpass_begin_gmem<CHIP>(cmd, &resolve_group);
+    tu_emit_subpass_begin_sysmem<CHIP>(cmd);
+-   if (cmd->device->physical_device->info->props.has_generic_clear) {
++   if (cmd->state.pass->generic_clear) {
+       tu7_emit_subpass_clear(cmd, &resolve_group);
+    }
+ 
+diff --git a/src/freedreno/vulkan/tu_pass.cc b/src/freedreno/vulkan/tu_pass.cc
+index 613ccf51eac..01c92bfb34f 100644
+--- a/src/freedreno/vulkan/tu_pass.cc
++++ b/src/freedreno/vulkan/tu_pass.cc
+@@ -586,10 +586,25 @@ static void
+ tu_render_pass_cond_config(struct tu_device *device,
+                            struct tu_render_pass *pass)
+ {
++   /* DIAGNOSTIC ONLY (exp-19): decide the generic clear per pass.  On this
++    * device (a7xx_gen2) the generic colour clear loses the bottom band of the
++    * image exactly when the same pass also resolves a depth LOAD
++    * (results/lrz-stale-clear-probe.log), on stock code with the device-table
++    * flag set, so a pass that loads anything must clear the old way.  Passes
++    * that only clear keep the generic clear.
++    */
++   bool generic_clear = device->physical_device->info->props.has_generic_clear;
++   for (uint32_t i = 0; i < pass->attachment_count; i++) {
++      struct tu_render_pass_attachment *att = &pass->attachments[i];
++      if (att->load || att->load_stencil)
++         generic_clear = false;
++   }
++   pass->generic_clear = generic_clear;
++
+    /* With generic clears CmdClearAttachments isn't a draw and doesn't
+     * contribute to bin's geometry.
+     */
+-   if (device->physical_device->info->props.has_generic_clear)
++   if (pass->generic_clear)
+       return;
+ 
+    for (uint32_t i = 0; i < pass->attachment_count; i++) {
+diff --git a/src/freedreno/vulkan/tu_pass.h b/src/freedreno/vulkan/tu_pass.h
+index c1b9f6205fe..cee633db63f 100644
+--- a/src/freedreno/vulkan/tu_pass.h
++++ b/src/freedreno/vulkan/tu_pass.h
+@@ -159,6 +159,10 @@ struct tu_render_pass
+    struct tu_subpass_attachment *subpass_attachments;
+ 
+    struct tu_render_pass_attachment *attachments;
++   /* Use the generic clear (CCU_RESOLVE BLIT_EVENT_CLEAR) for this pass's
++    * load-op clears; see tu_render_pass_cond_config().
++    */
++   bool generic_clear;
+    bool has_cond_load_store;
+    bool has_fdm;
+    bool allow_ib2_skipping;

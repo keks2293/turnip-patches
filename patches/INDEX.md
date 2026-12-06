@@ -8,8 +8,8 @@ column: this table is a map, not a summary.
 
 - `patches/*.patch` (40) - the release set, applied in the order of
   `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries.
-- `patches/candidate/` (13) - measured, not shipped, in no release.
-- `patches/diag/` (29) - instrumented builds that prove a hypothesis or
+- `patches/candidate/` (14) - measured, not shipped, in no release.
+- `patches/diag/` (30) - instrumented builds that prove a hypothesis or
   price a mechanism. Index and verdicts: `patches/diag/README.md`.
 - `patches/armada/` (4) - device-image patches, substituted into the
   mesa spec by `image-build/build.sh`. Not driver work, never in a bundle:
@@ -77,6 +77,7 @@ the `numbers its own header names` column points at them.
 
 | patch | what it does | applies onto the base | numbers its own header names | evidence |
 |---|---|---|---|---|
+| **0008-turnip-gen2-generic-clear** | 0008: gen2 gets has_generic_clear + QCTDD12766770_r8g8_fc_alignment by | yes | `0025`, `0026`, `0070` | `results/lrz-stale-clear-probe.log` `scripts/tile-resolve-gate.sh` `tests/a740-lrz-tile-probe.c` |
 | **0053-turnip-gmem-tile-replay-cost** | Charge GMEM for replaying every draw once per tile (tile_replay autotune flag) | yes | — | `results/rp-mode-patch-check-k2m.log` `results/rp-mode-tile-replay.log` `scripts/rp-mode-map-fit.py` |
 | **0056-turnip-tile-replay-charge-default** | mode: turn the tile-replay charge on by default | after `0053` | — | `results/rp-many-hash.log` `results/rp-mode-map.log` |
 | **0057-turnip-gmem-rmw-coalesce-cost** | mode: credit GMEM only for the destination reads it keeps off memory | after `0056` | — | `results/rp-mode-feature.log` `scripts/rp-mode-flag-ab-report.py` `scripts/rp-mode-rmw-rule.py` |
@@ -90,7 +91,6 @@ the `numbers its own header names` column points at them.
 | patch | what it does | applies onto the base | numbers its own header names | evidence |
 |---|---|---|---|---|
 | **0007-turnip-force-props-env** | 0007: TU_FORCE_PROPS - force driver properties from an environment | yes | — | — |
-| **0008-turnip-gen2-generic-clear** | 0008: gen2 gets has_generic_clear + QCTDD12766770_r8g8_fc_alignment by | yes | — | — |
 | **0015-turnip-init-hw-clear-ccu-invalidates** | 0015: clear A7XX CCU invalidates already performed by tu_init_hw() from pending. | yes | `0004`, `0014` | `patches/0015-turnip-init-hw-clear-ccu-invalidates.patch` |
 | **0023-turnip-narrow-secondary-dirty** | 0023: narrow the dirty-state reset after vkCmdExecuteCommands(). | yes | `0019`, `0022` | `tests/a740-secondary-dirty-probe.c` `patches/0023-turnip-narrow-secondary-dirty.patch` |
 
@@ -117,6 +117,7 @@ the `numbers its own header names` column points at them.
 | **0052-turnip-lrz-flip-once-per-tile-loop** | Emit the LRZ buffer flip once per tile loop instead of once per tile. | yes | `dc235840b19`; — | `results/rp-bench-vehicle.log` `results/rp-lrz-flip-packet-census.log` `scripts/run-lrz-tile-census.sh` `scripts/tile-resolve-gate.sh` |
 | **0065-turnip-bin-ambles-per-submit** | cmd: register the bin-preamble ambles once per submit instead of per command buffer | after `0061` | `adb5358d556`; — | `results/rp-many-cb-amble-hoist.log` `results/rp-many-cb-prologue.log` `docs/a740-driver-optimization-backlog.md` `patches/diag/0035-amble-hoist-probe-arms.patch` |
 | **0069-turnip-gmem-store-layer-setup** | Hoist the invariant CP_BLIT store setup out of the GMEM store layer loop. | after `0062` | the current line; — | `results/region-hoists-p67.log` |
+| **0070-turnip-generic-clear-pass-gate** | SUPERSEDED 2026-12-06: folded into 0008 at review, shipped inside | yes | the current line; gates 0008 (its device flag governs only out-of-pass clears from here); 0025 and 0026 remain valid inside the gated shape; evidence and the full investigation… | `results/lrz-stale-clear-probe.log` `scripts/tile-resolve-gate.sh` `tests/a740-lrz-tile-probe.c` |
 
 A candidate that names another line is a file kept as it was measured: that commit is the tree it was written against, so the `applies onto the base` column is the answer to "what has to happen before this can be measured again" - most of them need nothing beyond a prefix of the release set, and the one marked `not on this base` needs its hunks redone.
 
