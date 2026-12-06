@@ -107,3 +107,41 @@ statement about whether the reported frame skip behaves differently. For the dev
 library supersedes `out/android-both-sdk36/` as the current stack, and the note about identity
 applies: a different `git-<sha>` is a different pipeline-cache UUID, so the first frames after
 swapping either library warm the cache and are not a measurement.
+
+## Round 4: the p67 release set, 42 entries (2026-12-06)
+
+The Linux line gained four files (0036, 0041, 0037 and 0068) and the p67 release set is 40
+files, so this round is the release set of p67 rather than p66:
+`patches/stacks/android-both-p67.txt` = `android-both-p66.txt` plus those four, 42 entries
+(40 release + the two `patches/android/` files). Built with
+`SDK=36 scripts/build-turnip-android.sh patches/stacks/android-both-p67.txt both-p67`.
+
+| round | stack commit | sdk | identity | so size | sha256 of libvulkan_freedreno.so |
+|---|---|---|---|---|---|
+| both-p67 | 2444208e28e5fc4e2b475e2d09ad54e96e8f3384 | 36 | git-2444208e28 | 9837872 | 8efea3cf37fa584e36437fb3d00b10e541e49e1bee8f85696103f0190d4d7e32 |
+
+tree of the stack commit  79ec9eb0485675b236d7b4224a457b4d68c4acef
+
+The same three checks as round 3, `android-both-p67` against `android-both-p66`:
+
+  - `git diff release-27.0.0-p67 android-both-p67 -- src/freedreno/vulkan/tu_clear_blit.cc` is
+    empty, and so is the same diff for `tu_lrz.cc`.  The whole difference between the two
+    cross-built trees and the Linux release tree is 11 files, 664 insertions, all of them on
+    the Android side (`u_gralloc_aimapper.c`, `vk_android.c`, `tu_knl_kgsl.cc` and friends):
+    nothing that the release patches touch moved between the two builds, so the file the
+    Linux prices were taken on is byte-identical to the file the cross compiler saw;
+  - the undefined dynamic symbol set is identical to the p66 round's (2173 undefined of 2174;
+    `diff` of `scripts/elf-undefined-symbols.py --all` lists nothing but its own header line),
+    so no meson option drifted between the two rounds;
+  - `__system_property_get` and `__android_log_write` are `UND FUNC` in it.  The size grew
+    22 832 bytes over round 3, which is the four hoist patches' code, so unlike round 3 this
+    round's size statement carries something.
+
+Still not run, same reason as rounds 1 to 3: no Bionic runtime here and no Android device
+attached (`adb devices -l` empty).  No vulkaninfo, no apiVersion, no frame time for this
+library.  Every number quoted for the four patches it contains was measured on the
+Linux/glibc build of the same source (`results/region-hoists-p67.log`), which is the same
+`tu_clear_blit.cc` but a different libc, a different KMD interface (MSM vs KGSL) and a
+different page owner (the gralloc blob in `u_gralloc_aimapper.c`).  That is why this artefact
+is not a release: it is a build, offered so a device A/B can be run against it, and the
+claims attached to it are the Linux claims until someone runs it on a phone.

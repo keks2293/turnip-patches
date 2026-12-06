@@ -467,6 +467,96 @@ and `c12bba3c9885...` belong to the published files, not to a rebuild - measured
 left as they are: they are the bytes that passed the checks above, and re-uploading them would
 replace a verified artefact to change no code. The next release carries the refactored text.
 
+## Provenance of `27.0.0-devel-p67` (staged 2026-12-06, not published)
+
+Staged with `scripts/make-release.sh`.  Nothing of it is on GitHub: no tag, no release, no
+asset, so the line's `Latest` stays `p65`.
+
+| staged asset | sha256 |
+|---|---|
+| `Turnip_27.0.0-devel_p67.zip` | `acc828de00ce5bbca5f8388bc9e3ee501edf0564180b4fb73e99c80ae9ead6a3` |
+| `turnip-p67-source-bundle.tar.gz` | `cc285b551d03d6353f171ee6d1fa0f912b8531cfc8cdb4719a82ae1101f25dab` |
+
+Library: `sha256 d14a1892f4d328ad95b8bfea940e47f61239255ebd526b26d4edfeafeb31b9e7`, 11 228 144
+bytes, Mesa `27.0.0-devel (git-d06878772a)` @ `adb5358d556`, Vulkan `1.4.368`, aarch64 + MSM
+KMD.  Built twice from the same tree (`out/p67-g`, `out/p67-g2`) and the two `.so` files hash
+identical (checklist 2).  Ship line: branch `release-27.0.0-p67` @ `d06878772ab`, tree
+`22eccfa8ea8d0b279ec1855e73cdee8b911b501b`.  `vulkaninfo` on this library reports
+`deviceName = Turnip Adreno (TM) 740`, `apiVersion = 1.4.368`, `driverVersion = 26.99.99`.
+
+Bundle installed before publishing: 40/40 staged files pass plain `git apply --check` on
+`adb5358d556` with no `--3way` and no fuzz, the applied diff is
+`97fe4783ea0514416f9df374027469cf560d91acfb659dfe759aa2d682dbf75e` over 18 files, and that
+tree is identical to `release-27.0.0-p67` (`--line`).  Both apply orders reproduce it: the
+order of `patches/RELEASE-STACK.txt` and the sorted order (checked in a clean worktree at
+`adb5358d556`, `git write-tree` both times).
+
+What is on the line: the p66 stack plus `0036` (copy_buffer), `0041` (blit), `0037`
+(buffer to image and back) and `0068` (image copy, both paths), 40 files.  `0068` is a hand
+merge of `0034` and `0040`, which were exported against different snapshots of
+`tu_clear_blit.cc` and no apply order takes both; `0034`, `0040` and `0042` stay in the
+repository as records of those exports and must not be applied with `0068`.
+
+Price, 7 ABBA rounds against the p66 library on these exact bytes, every run at the dominant
+680 MHz (`results/region-hoists-p67.log`, `results/raw/region-record/p66-vs-p67g`):
+`record_ns` 164 270 -> 144 844 (-18.9%) and `gpu_ns` 7 006 -> 6 147 (-12.3%), both outside
+their own floor in 7 of 7 rounds.  Per command: `vkCmdCopyBuffer2` 2395 -> 1328 (-45.1%),
+`vkCmdCopyBufferToImage2` 6002 -> 4205 (-30.8%), `vkCmdCopyImageToBuffer2` 5716 -> 4531
+(-26.0%), `vkCmdCopyImage2` 7656 -> 5898 (-22.8%), `vkCmdBlitImage2` 7669 -> 6354 (-19.0%),
+every one 7 of 7 and outside its own floor.  On the staging path, where the batch also
+collapses a clean/invalidate/wait chain into one, `a740-staged-copy-batch` `gpu_ns` falls
+93 281 -> 61 692 (-33.86%, floor 1823) at grid 4 and 198 854 -> 109 114 (-45.13%, floor 4323)
+at grid 8.  The stream facts behind them, in the same file: a 16-region `vkCmdCopyImage2`
+setup writes 247 -> 187 and submit 1373 -> 1223 dwords with `CP_BLIT` unchanged at 19, and
+the staged grid 4 submit drops `CP_WAIT_FOR_IDLE` 4187 -> 872 and `CP_EVENT_WRITE` 11 953 ->
+2008.  `cclear` and `dclear` are inside the floor and are claimed nowhere.
+
+Gates on exactly this library, against the p66 library in the same run
+(`results/test-p67-ship.log` and `/tmp/opencode/p67g-all.txt`): the 15 region, store, mutable,
+LRZ and depth-clear probes print byte-identically and pass; the tile-resolve gate is clean on
+both arms (2 880 000 000 pixels, 0 mismatches each); the sparse/layout suite is 94 EXACT / 0
+MISMATCH with output identical to `results/test-p66-ship.log` apart from the driver path; and
+`a740-rp-bench RP_CHECK=1` frame hashes are unchanged at render areas 1, 225 and 899, 0 diffs
+of 6 lines at each area.  Targeted Vulkan CTS: not run for this release.
+
+Two things were measured and did not make the line.  `0069`, the `CP_BLIT` store layer hoist,
+shrinks the store blit's indirect buffer 452 -> 258 dwords at 16 layers and moves no time
+(`gpu_ns` -104, -365, 0, -104 against floors of 573 on the four forms; paired `cpu_ns` +1458
+inside a floor of 23 073), so it stays in `patches/candidate/`.  `0039`, `0047` and `0033`,
+the clear-family hoists, are likewise inside the floor here (`cclear` -90 against 821,
+`dclear` +273 against 1250).
+
+**`27.0.0-devel-p66` (staged 2026-12-06, held, never published).**  Line
+`release-27.0.0-p66` @ `9ef3e0f0dc0`, tree `e38304d0d43`, 36 files: the p65 stack plus `0066`,
+which keeps LRZ after a depth clear whose render area covers only part of the image.
+Library `sha256 3e5de4794f38a7dc997234c3043c258425cfd297cc0a1de6c9da3e5491638888`
+(`out/p66-a`), staged zip `4dfbf9bbcca6e9711aacf70ae767640e88b89def701e7818c63a8723c278f114`,
+bundle `09ed4068f216e1d3432683207429b8090f0da7767100ea928ad33112c43fc229`
+(`/tmp/opencode/release-p66/`).  Held on request before publication.  Its one new file is in
+this stack, so publishing `p67` publishes `0066` as well; `out/p66-a` is the baseline every
+number above is measured against.
+
+**Android artefact of the same stack (a build, not a release).**
+`patches/stacks/android-both-p67.txt`, 42 entries (the 40 + `patches/android/0901` + `0902`),
+`SDK=36 scripts/build-turnip-android.sh patches/stacks/android-both-p67.txt both-p67` ->
+`out/android-both-p67/libvulkan_freedreno.so`, sha256
+`8efea3cf37fa584e36437fb3d00b10e541e49e1bee8f85696103f0190d4d7e32`, 9 837 872 bytes, identity
+`git-2444208e28`, android api 35 / platform sdk 36.  `tu_clear_blit.cc` and `tu_lrz.cc` are
+byte-identical to the Linux line's, the difference to the cross-built tree is 11 files of
+Android-side plumbing, and the undefined dynamic symbol set equals the p66 round's with
+`__system_property_get` and `__android_log_write` as `UND FUNC`
+(`results/android-both.log`, round 4).  **It has never been executed**: no Bionic runtime here,
+no Android device attached, so no `vulkaninfo`, no `apiVersion`, no frame.  Every number in
+this section was measured on the Linux/glibc MSM build of the same source, and none of it
+transfers to that library until a device run says so.
+
+Before publishing, the checklist above still needs: the tag `27.0.0-devel-p67` on the ship-line
+commit and `git push`, `gh release create` with both assets, and the post-publish re-download
+verification (asset hashes, library hash, the sparse suite and the five region probes on the
+extracted library, and installing the downloaded bundle on its own).  The release notes must
+say the numbers were taken at the locked 680 MHz on a Linux/MSM A740 and that the Android build
+of the same stack is untested.
+
 ## Publishing
 
 The release is created over the API, so it needs a token; SSH alone can push

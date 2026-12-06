@@ -271,7 +271,7 @@ Status 2026-11-30: flush/copy audit was completed in `turnip-patches/docs/a740-f
 ## 0036 copy-buffer region setup hoist (A740, 2026-11-30)
 
 - **Change**: `tu_CmdCopyBuffer2()` already computes one common block size for every region. The A2D format setup and teardown now surround the region loop instead of being emitted per region. `handle_buffer_unaligned_store()` is still resolved once before the setup and `after_buffer_unaligned_buffer_store()` once after the loop, preserving the existing flush ordering. `vkCmdUpdateBuffer()` keeps the single-region wrapper.
-- **Artifact**: `out/copy-buffer-setup/freedreno_icd.hostout.json`; `.so` sha256 `01392e357ab1cc16e52393596f338b3478289bbbb36934d530731b5f8ff160a2`; patch `patches/candidate/0036-turnip-copy-buffer-region-setup.patch` sha256 `17fd58d9c3222db3357c6595d0cf084af35b2957fdde1fb7a5042bac230fb366`. Built from base `dc235840b19` in podman with `-j2`, build/ccache under `/tmp`.
+- **Artifact**: `out/copy-buffer-setup/freedreno_icd.hostout.json`; `.so` sha256 `01392e357ab1cc16e52393596f338b3478289bbbb36934d530731b5f8ff160a2`; patch `patches/0036-turnip-copy-buffer-region-setup.patch` sha256 `17fd58d9c3222db3357c6595d0cf084af35b2957fdde1fb7a5042bac230fb366` (the file moved out of candidate/ when it shipped in p67 and its header gained the p67 price; the hash is of the export as measured here). Built from base `dc235840b19` in podman with `-j2`, build/ccache under `/tmp`.
 - **Probe**: new `tests/a740-copy-buffer-regions-probe.c` submits one `vkCmdCopyBuffer2` with 16 disjoint 4096-byte regions. `OFFSET` 0, 4 and 1 exercise common block sizes 16, 4 and 1. Destination regions are byte-exact and the 64-byte gaps remain untouched on base and candidate.
 - **Packet count**: the five A2D setup register writes drop from 16 to 1; CP_BLIT stays 16 and the CCU clean/invalidate/cache/WFI counts are unchanged (`results/rd-0036-counts.log`).
 - **CTS status**: targeted 953-case subset 553 Pass / 0 Fail / 400 NotSupported, identical to base (`results/cts-0036-targeted.log`).
@@ -280,7 +280,7 @@ Status 2026-11-30: flush/copy audit was completed in `turnip-patches/docs/a740-f
 ## 0037 buffer<->image region setup hoist (A740, 2026-11-30)
 
 - **Change**: `tu_copy_buffer_to_image()` and `tu_copy_image_to_buffer()` are split into prepare, setup, per-region and finish helpers. `tu_CmdCopyBufferToImage2()` and `tu_CmdCopyImageToBuffer2()` now emit one A2D setup/teardown for all regions when they share the same image aspect and have no transform. All other cases keep the original per-region helper path. For image-to-buffer, every `handle_buffer_unaligned_store()` call still runs before the shared setup and `after_buffer_unaligned_buffer_store()` still runs once after the loop.
-- **Artifact**: `out/buffer-image-setup/freedreno_icd.hostout.json`; `.so` sha256 `9f322edba07a32b070aef70b246c2d79ccbeb53d33d477d99db207cc6a03e6b3`; patch `patches/candidate/0037-turnip-buffer-image-region-setup.patch` sha256 `f6e0e9b94a57f82ac52604a68860217a009bf5ea52cda96abfa2ef13f00d46da`. Built from base `dc235840b19` in podman with `-j2`, build/ccache under `/tmp`.
+- **Artifact**: `out/buffer-image-setup/freedreno_icd.hostout.json`; `.so` sha256 `9f322edba07a32b070aef70b246c2d79ccbeb53d33d477d99db207cc6a03e6b3`; patch `patches/0037-turnip-buffer-image-region-setup.patch` sha256 `f6e0e9b94a57f82ac52604a68860217a009bf5ea52cda96abfa2ef13f00d46da` (the file moved out of candidate/ when it shipped in p67 and its header gained the p67 price; the hash is of the export as measured here). Built from base `dc235840b19` in podman with `-j2`, build/ccache under `/tmp`.
 - **Probe**: new `tests/a740-buffer-image-regions-probe.c` submits 16 image rows in one `vkCmdCopyBufferToImage2` and copies them back in one `vkCmdCopyImageToBuffer2`. `UNALIGNED=0` uses 256-pixel 64-byte-aligned rows; `UNALIGNED=1` uses 255-pixel rows plus a 4-byte buffer offset to exercise the unaligned-store path. Readback is byte-exact with untouched prefix/tail on base and candidate in both modes.
 - **Debug note**: an intermediate build passed the probe but segfaulted on a compressed 3D image-to-buffer CTS case because the new store-size helper passed a null offset to `copy_compressed()`. The final build uses a local offset and passes the single case and the full targeted subset.
 - **Packet count**: `RB_A2D_PIXEL_CNTL`, `RB_A2D_BLT_CNTL`, `GRAS_A2D_BLT_CNTL` and `SP_A2D_OUTPUT_INFO` drop 32 -> 2; `TPL1_A2D_BLT_CNTL` drops 48 -> 18 because 16 image-to-buffer destination-buffer writes remain. `CP_BLIT` stays 32, `CCU_CLEAN_COLOR` drops 17 -> 2 and `CP_WAIT_FOR_IDLE` drops 18 -> 3 (`results/rd-0037-counts.log`).
@@ -317,7 +317,7 @@ Status 2026-11-30: flush/copy audit was completed in `turnip-patches/docs/a740-f
 ## 0041 blit region setup hoist (A740, 2026-11-30)
 
 - **Change**: `tu6_blit_image()` is split into prepare, setup, per-region and teardown helpers. `tu_CmdBlitImage2()` shares one setup and teardown for regions with the same aspect masks, formats, filter, transform and derived blit parameters. D32S8 aspect splitting and mixed setup state keep the original per-region path.
-- **Artifact**: `out/blit-setup/freedreno_icd.hostout.json`; `.so` sha256 `84715f30ef8c3b3bff2779e2e93c521c61d99eff3657f5b088c424ff34fc9299`; patch `patches/candidate/0041-turnip-blit-region-setup.patch` sha256 `82d8890967339029b98694da20be52af122225e5d32d43876c1dacdf40166c86`. Built from base `dc235840b19` in podman with `-j2`, build/ccache under `/tmp`.
+- **Artifact**: `out/blit-setup/freedreno_icd.hostout.json`; `.so` sha256 `84715f30ef8c3b3bff2779e2e93c521c61d99eff3657f5b088c424ff34fc9299`; patch `patches/0041-turnip-blit-region-setup.patch` sha256 `82d8890967339029b98694da20be52af122225e5d32d43876c1dacdf40166c86` (the file moved out of candidate/ when it shipped in p67 and its header gained the p67 price; the hash is of the export as measured here). Built from base `dc235840b19` in podman with `-j2`, build/ccache under `/tmp`.
 - **Probe**: new `tests/a740-blit-regions-probe.c` fills two R8 images, submits 16 nearest-filtered row blits in one `vkCmdBlitImage2()` and reads the destination back. Copied rows match the source pattern and untouched rows stay 0xa5 on base and candidate.
 - **Packet count**: in the blit submit the five A2D setup registers drop 16 -> 1; destination/source coordinates, `CP_BLIT` and CCU/cache/WFI counters are unchanged (`results/rd-0041-counts.log`).
 - **CTS status**: targeted 953-case subset 553 Pass / 0 Fail / 400 NotSupported, identical to base (`results/cts-0041-targeted.log`).
@@ -1285,22 +1285,46 @@ What is still open, in the order the evidence ranks it:
    the primary's record time.  The LRZ packet line ends here: item 7's 31 us is the
    last money in it.
 
-9. **The region/range setup hoists: 7 of 9 compose onto p66, bytes unchanged, price
-   unknown** (open, 2026-12-06).  `patches/stacks/candidate-hoists.txt` applies
-   `0036 0039 0041 0047 0033 0037 0040` onto `release-27.0.0-p66` in one file
-   (`tu_clear_blit.cc`, +783/-330); `0042` and `0034` fail in both orders tried, so the
-   family has to be re-exported from one tree rather than concatenated.  Built as
-   `1d4b88b4313` (twice, identical bytes, sha256 `bdd5efce65ada`), all five multi-region
-   probes byte-exact against the p66 library in the same run.  Mechanism confirmed in the
-   decoded stream: one 16-region `vkCmdCopyBuffer2` goes from 48 A2D setup writes to 18
-   with `CP_BLIT` still 16, 704 submit dwords to 554.  Everything is on
-   `results/region-hoists-p67.log`, including the reproduce block.
+9. **The region/range setup hoists: four shipped in 27.0.0-devel-p67, the rest have no
+   price** (closed, 2026-12-06).  The family was re-exported from one tree, as this
+   item's own composition result demanded, and then priced per command.
 
-   What stops it from shipping is that no number exists.  The vehicle in
-   `results/rp-lrz-area.log` issues no multi-region copy, blit or clear-range command, so
-   its frame cannot move; the five probes check bytes and time nothing.  Pricing needs a
-   recording bench on the `record_ns` model that found the 6.5 us in item 8 - reset,
-   begin, N multi-region commands, end, median over iterations, no submit, ABBA against
-   the release library - and a claim about whether per-command CPU work in
-   `vkCmdCopyBuffer2`-class calls matters to a frame at all.  Until that is measured this
-   is a command-stream fact, not a perf result.
+   Ship line: the 36 files of p66 plus `0036` (copy_buffer), `0041` (blit), `0037`
+   (buffer to image and back) and `0068`, a hand merge of `0034` (staged copy) and
+   `0040` (direct copy) into one file with one shared predicate, because the two were
+   written against different snapshots of `tu_clear_blit.cc` and no apply order takes
+   both.  40 files, both the stack order and the sorted order reproduce tree
+   `22eccfa8ea8` = branch `release-27.0.0-p67` @ `d06878772ab`, `.so` sha256
+   `d14a1892f4d328ad95b8bfea940e47f61239255ebd526b26d4edfeafeb31b9e7` from two
+   builds (out/p67-g, out/p67-g2).
+
+   Price, 7 ABBA rounds against the p66 library on the release bytes, every run at
+   the dominant 680 MHz (`results/region-hoists-p67.log`,
+   `results/raw/region-record/p66-vs-p67g`): `record_ns` 164 270 -> 144 844
+   (-18.9%), `gpu_ns` 7 006 -> 6 147 (-12.3%), 7 of 7 rounds for both.  Per command:
+   `vkCmdCopyBuffer2` -45.1%, `vkCmdCopyBufferToImage2` -30.8%,
+   `vkCmdCopyImageToBuffer2` -26.0%, `vkCmdCopyImage2` -22.8%, `vkCmdBlitImage2`
+   -19.0%, every one 7 of 7 and outside its own floor.  On the staging path, where
+   the batch also collapses a clean/invalidate/wait chain into one,
+   `a740-staged-copy-batch` gpu_ns falls -33.86% at grid 4 and -45.13% at grid 8.
+
+   The question this item left open - whether per-command CPU work in a
+   `vkCmdCopyBuffer2`-class call matters to anything - answers itself in two parts.
+   Recording time is a real saving on its own, and here it is not only CPU: the
+   staging batch removes 3 315 `CP_WAIT_FOR_IDLE` and 9 945 `CP_EVENT_WRITE` per
+   submit, so `gpu_ns` moves too.  A hoist that only deletes register writes does not
+   buy GPU time, and `0069` is the control for that claim: the store-layer hoist cuts
+   the store blit IB from 452 to 258 dwords at 16 layers and moves nothing, so it
+   stays a candidate with a stream fact and no number.
+
+   Left in candidate/: `0039`, `0047` (which is `0045` plus `0046`) and `0033`, all
+   clear-family, all priced inside the floor of the same pairing (`cclear` -90 ns
+   against a floor of 821, `dclear` +273 ns against 1250).  `0038` and `0030` do not
+   apply onto the p67 tree and need a re-export.  `0034`, `0040` and `0042` are
+   superseded by `0068` and `0069` and must not be applied with them.
+
+   One finding worth keeping on its own: `tu_copy_image_format_info_init()` reads its
+   `VkImageCopy2` argument only for the perf log, so a homogeneity test between
+   regions does not have to call it again.  The first export of `0068` did call it per
+   region and its own check cost more than the batch saved; the aspect-mask compare
+   turned -1497 ns into -2096 ns per `vkCmdCopyImage2`.
