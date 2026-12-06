@@ -1,0 +1,284 @@
+Hoist the invariant CP_BLIT store setup out of the GMEM store layer loop.
+
+store_cp_blit() emitted the A2D setup and the source texture info for every layer
+of a slow GMEM store, although only the destination view, the layer's GMEM address
+and the CP_BLIT itself move from layer to layer.  Split it the way the multisample
+store is already split: store_cp_blit_setup() once per plane, store_cp_blit_layer()
+per layer.  tu_store_gmem_attachment() takes the split path when the store covers
+more than one layer and every layer would emit the same setup: common store, no
+separate stencil store, no FDM patchpoints, no conditional execution, and no
+fast-path conditional.  Every other case keeps the per-layer emit.
+
+Priced on A740 at the dominant 680 MHz against the p66 release library, medians.
+The path needs TU_DEBUG=gmem, the same steer the shipped 0062 is priced with:
+without it a store takes the fast path and no CP_BLIT is emitted at all.
+
+  - stream, a740-cp-store-bench: the indirect buffer that carries the store blits
+    shrinks from 452 to 258 dwords at 16 layers and from 128 to 90 dwords at 4
+    layers, with CP_BLIT unchanged at 16 and 4 and CCU_CLEAN unchanged at 10.
+  - time: no win.  gpu_ns moved -104 ns at 16 layers and 517x293 (floor 573),
+    -365 ns at 16 layers and 13x11 (floor 573), 0 ns at 4 layers (floor 520) and
+    -104 ns at 1 layer, where the patch cannot apply (floor 260); the paired
+    per-round cpu_ns at 16 layers and 13x11 came out +1458 ns, 5 of 7 rounds
+    (floor 23073).  Every shape is inside its own run-to-run floor.
+
+So this is a smaller command stream with no measured time, which is why it is not
+in a release.  For comparison, 0062 defers a CCU clean on the same vehicle and
+measures 5.5x the floor: the setup writes this hoists are a few dwords of a
+sub-microsecond store group, and the store's cost is the blits and the syncs.
+
+Correctness: a740-gmem-store-layers-probe and a740-msaa-store-layers-probe print
+byte-identically against the p66 library, bad_bytes=0; the tile-resolve gate is
+clean on both arms in gmem-small, gmem-passes8 and sysmem.
+
+Evidence: results/region-hoists-p67.log, results/raw/bench/cpstoreG-p66-vs-p67d
+
+Source base: release-27.0.0-p66 with candidate/0036, candidate/0041, candidate/0037
+and candidate/0068 applied.  This is candidate/0042 re-exported onto that base: the
+layer loop 0068 and 0062 touch, so 0042's hunks no longer fit.  0042 stays as the
+record of the original export.
+
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+index ae6282fbba1..cc1badcc9d3 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -6883,29 +6883,54 @@ tu_emit_gmem_store_sync(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+    tu_cs_emit_wfi(cs);
+ }
+ 
++/* Per-plane part of a slow GMEM store through CP_BLIT.
++ *
++ * The A2D setup and the source texture info describe the attachment and the
++ * tiling, not the layer: only the destination view, the GMEM address of the
++ * layer and the blit itself change from layer to layer.
++ * tu_store_gmem_attachment() emits this once for its layer loop, which is the
++ * same split store_3d_blit_setup() and store_3d_blit_layer() already use for
++ * the multisample store.
++ */
++struct tu_store_cp_blit_setup {
++   const struct fdl6_view *dst_fdl_view;
++
++   /* r2d_dst() takes the source format before fixup_src_format() adjusts it
++    * for the blit, so the two have to be kept apart.
++    */
++   enum pipe_format dst_src_format;
++
++   enum pipe_format src_format;
++   struct tu_native_format fmt;
++   enum a6xx_format format;
++   uint32_t src_width;
++   uint32_t src_height;
++   uint64_t va_base;
++   uint32_t pitch;
++};
++
+ template <chip CHIP>
+-static void
+-store_cp_blit(struct tu_cmd_buffer *cmd,
+-              struct tu_cs *cs,
+-              const struct tu_image_view *src_iview,
+-              const struct tu_image_view *dst_iview,
+-              uint32_t samples,
+-              bool separate_stencil,
+-              enum pipe_format src_format,
+-              enum pipe_format dst_format,
+-              uint32_t layer,
+-              uint32_t gmem_offset,
+-              uint32_t cpp,
+-              bool emit_sync,
+-              bool emit_ccu_clean)
++static struct tu_store_cp_blit_setup
++store_cp_blit_setup(struct tu_cmd_buffer *cmd,
++                    struct tu_cs *cs,
++                    const struct tu_image_view *src_iview,
++                    const struct tu_image_view *dst_iview,
++                    uint32_t samples,
++                    bool separate_stencil,
++                    enum pipe_format src_format,
++                    enum pipe_format dst_format,
++                    uint32_t cpp)
+ {
+-   const struct fdl6_view *dst_fdl_view = tu_image_view_fdl_view(dst_iview, separate_stencil);
++   struct tu_store_cp_blit_setup setup = {
++      .dst_fdl_view = tu_image_view_fdl_view(dst_iview, separate_stencil),
++      .dst_src_format = src_format,
++      .src_format = src_format,
++   };
+ 
+    r2d_setup_common<CHIP>(cmd, cs, src_format, dst_format,
+                           VK_IMAGE_ASPECT_COLOR_BIT, 0, false,
+-                          dst_fdl_view->ubwc_enabled,
++                          setup.dst_fdl_view->ubwc_enabled,
+                           true);
+-   r2d_dst<CHIP>(cs, dst_fdl_view, layer, src_format);
+ 
+    /* Note: we compute the swap here instead of using the color_swap as
+     * programmed when we setup the color attachment because the attachment in
+@@ -6913,14 +6938,13 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
+     * color attachment is linear, we need to use the identity swap even if the
+     * original attachment has a non-identity swap.
+     */
+-   struct tu_native_format fmt =
+-      blit_format_texture<CHIP>(src_format, TILE6_2,
+-                                src_iview->view.is_mutable, true);
+-   enum a6xx_format format = fmt.fmt;
+-   fixup_src_format(&src_format, dst_format, &format);
++   setup.fmt = blit_format_texture<CHIP>(src_format, TILE6_2,
++                                         src_iview->view.is_mutable, true);
++   setup.format = setup.fmt.fmt;
++   fixup_src_format(&setup.src_format, dst_format, &setup.format);
+ 
+-   uint32_t src_width = dst_iview->vk.extent.width;
+-   uint32_t src_height = dst_iview->vk.extent.height;
++   setup.src_width = dst_iview->vk.extent.width;
++   setup.src_height = dst_iview->vk.extent.height;
+ 
+    /* With FDM offset, we may blit from an extra row/column of tiles whose
+     * source coordinates are outside of the attachment. Add an extra tile
+@@ -6928,24 +6952,25 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
+     */
+    if (tu_enable_fdm_offset(cmd)) {
+       const struct tu_tiling_config *tiling = cmd->state.tiling;
+-      src_width += tiling->tile0.width;
+-      src_height += tiling->tile0.height;
++      setup.src_width += tiling->tile0.width;
++      setup.src_height += tiling->tile0.height;
+    }
+ 
+-   uint64_t va = gmem_offset;
++   setup.va_base = 0;
+    if (CHIP < A8XX) {
+       /* For gen8, address is simply gmem_offset if tile_mode is gmem
+        * tiling (TILE6_2)
+        */
+-      va += cmd->device->physical_device->gmem_base;
++      setup.va_base = cmd->device->physical_device->gmem_base;
+    }
++   setup.pitch = cmd->state.tiling->tile0.width * cpp;
+ 
+    tu_cs_emit_regs(cs,
+                    TPL1_A2D_SRC_TEXTURE_INFO(CHIP,
+-                      .color_format = format,
++                      .color_format = setup.format,
+                       .tile_mode = TILE6_2,
+-                      .color_swap = fmt.swap,
+-                      .srgb = util_format_is_srgb(src_format),
++                      .color_swap = setup.fmt.swap,
++                      .srgb = util_format_is_srgb(setup.src_format),
+                       .samples = tu_msaa_samples(samples),
+                       .samples_average = !util_format_is_pure_integer(dst_format) &&
+                                          !util_format_is_depth_or_stencil(dst_format),
+@@ -6953,10 +6978,31 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
+                       .unk22 = 1,
+                       .mutableen = src_iview->view.is_mutable),
+                    TPL1_A2D_SRC_TEXTURE_SIZE(CHIP,
+-                      .width = src_width,
+-                      .height = src_height),
+-                   TPL1_A2D_SRC_TEXTURE_BASE(CHIP, .qword = va),
+-                   TPL1_A2D_SRC_TEXTURE_PITCH(CHIP, .pitch = cmd->state.tiling->tile0.width * cpp));
++                      .width = setup.src_width,
++                      .height = setup.src_height),
++                   TPL1_A2D_SRC_TEXTURE_PITCH(CHIP, .pitch = setup.pitch));
++
++   return setup;
++}
++
++/* Per-layer part of a slow GMEM store: where the layer lives in GMEM and the
++ * blit itself.  See store_cp_blit_setup().
++ */
++template <chip CHIP>
++static void
++store_cp_blit_layer(struct tu_cmd_buffer *cmd,
++                    struct tu_cs *cs,
++                    const struct tu_store_cp_blit_setup *setup,
++                    uint32_t layer,
++                    uint32_t gmem_offset,
++                    bool emit_sync,
++                    bool emit_ccu_clean)
++{
++   r2d_dst<CHIP>(cs, setup->dst_fdl_view, layer, setup->dst_src_format);
++
++   tu_cs_emit_regs(cs,
++                   TPL1_A2D_SRC_TEXTURE_BASE(CHIP,
++                      .qword = setup->va_base + gmem_offset));
+ 
+    if (emit_sync)
+       tu_emit_gmem_store_sync<CHIP>(cmd, cs);
+@@ -6971,6 +7017,30 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
+       tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_CLEAN_COLOR);
+ }
+ 
++template <chip CHIP>
++static void
++store_cp_blit(struct tu_cmd_buffer *cmd,
++              struct tu_cs *cs,
++              const struct tu_image_view *src_iview,
++              const struct tu_image_view *dst_iview,
++              uint32_t samples,
++              bool separate_stencil,
++              enum pipe_format src_format,
++              enum pipe_format dst_format,
++              uint32_t layer,
++              uint32_t gmem_offset,
++              uint32_t cpp,
++              bool emit_sync,
++              bool emit_ccu_clean)
++{
++   struct tu_store_cp_blit_setup setup =
++      store_cp_blit_setup<CHIP>(cmd, cs, src_iview, dst_iview, samples,
++                                separate_stencil, src_format, dst_format, cpp);
++
++   store_cp_blit_layer<CHIP>(cmd, cs, &setup, layer, gmem_offset, emit_sync,
++                             emit_ccu_clean);
++}
++
+ template <chip CHIP>
+ static void
+ store_3d_blit_setup(struct tu_cmd_buffer *cmd,
+@@ -7529,6 +7599,26 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+       if (emit_sync)
+          tu_emit_gmem_store_sync<CHIP>(cmd, cs);
+ 
++      /* The A2D setup and the source texture info describe the attachment and
++       * the tiling, not the layer, so emit them once for the loop too.  The
++       * restriction is the one hoist_ccu_clean below already uses: an FDM
++       * patchpoint replays the per-layer part per bin and a conditional store
++       * may skip the loop, so both keep the original per-layer sequence.  A
++       * separate stencil plane is not hoisted either.
++       */
++      bool hoist_cp_setup = layers > 1 && store_common &&
++                            !store_separate_stencil &&
++                            !cmd->state.pass->has_fdm && !cond_exec &&
++                            !fast_path_conditional;
++
++      struct tu_store_cp_blit_setup common_setup = {};
++      if (hoist_cp_setup) {
++         common_setup =
++            store_cp_blit_setup<CHIP>(cmd, cs, src_iview, dst_iview,
++                                      src->samples, false, src_format,
++                                      dst_format, src->cpp);
++      }
++
+       /* One CCU clean after the last blit flushes all layer writes, so defer
+        * it when the layer loop is simple and every blit targets the common
+        * plane.  FDM patchpoints, conditional stores and separate stencil
+@@ -7573,9 +7663,16 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+                                          fdm_apply_store_coords<CHIP>, state);
+          }
+          if (store_common) {
+-            store_cp_blit<CHIP>(cmd, cs, src_iview, dst_iview, src->samples, false, src_format,
+-                          dst_format, i, tu_attachment_gmem_offset(cmd, src, i), src->cpp,
+-                          false, !hoist_ccu_clean);
++            if (hoist_cp_setup) {
++               store_cp_blit_layer<CHIP>(cmd, cs, &common_setup, i,
++                                         tu_attachment_gmem_offset(cmd, src, i),
++                                         false, !hoist_ccu_clean);
++            } else {
++               store_cp_blit<CHIP>(cmd, cs, src_iview, dst_iview, src->samples,
++                                   false, src_format, dst_format, i,
++                                   tu_attachment_gmem_offset(cmd, src, i),
++                                   src->cpp, false, !hoist_ccu_clean);
++            }
+          }
+          if (store_separate_stencil) {
+             store_cp_blit<CHIP>(cmd, cs, src_iview, dst_iview, src->samples, true, PIPE_FORMAT_S8_UINT,

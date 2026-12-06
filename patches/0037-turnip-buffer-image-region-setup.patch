@@ -7,12 +7,32 @@ parts and use the shared setup for those commands.  The image->buffer
 unaligned-store flush is still resolved before setup and finalized once after
 the loop; every other path keeps the original per-region behavior.
 
-Measured: four common setup writes and SP_A2D_OUTPUT_INFO 32->2, CCU clean 17->2, the
-aligned and unaligned probes byte-exact, targeted CTS green. No benchmark claim.
+In the stream: four common setup writes and SP_A2D_OUTPUT_INFO 32->2, CCU
+clean 17->2, on the aligned and the unaligned probe.
 
-Evidence: results/rd-0037-counts.log
+Priced on A740 at the dominant 680 MHz against the p66 release library,
+medians over 7 ABBA rounds (turnip-patches `results/region-hoists-p67.log`).
+The instrument is `tests/a740-region-record-bench.c`: each cycle records one
+command of every family and reports the per-command nanoseconds.  Both
+families this patch covers moved: vkCmdCopyBufferToImage2 6002->4205 ns per
+command (-30.8%) and vkCmdCopyImageToBuffer2 5716->4531 ns (-26.0%), each
+negative in 7 of 7 rounds (floors 626 and 599).  This is also where the line's
+gpu_ns comes from: the whole seven-family pairing moves gpu_ns 7006->6147 ns
+(-12.3%), 7 of 7, and the buffer-to-image blit is the only family in it that
+renders.  Across all seven families record_ns moved 164270->144844 ns (-18.9%),
+7 of 7.
 
-Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
+Correctness: the multi-region probes print byte-identically against the p66
+library in the same run, the tile-resolve gate is clean on both arms, and the
+sparse/layout suite is 94 EXACT / 0 MISMATCH on the line this patch ships in.
+
+Evidence: results/rd-0037-counts.log, results/region-hoists-p67.log
+
+Source base: release-27.0.0-p66.  The diff is the original one taken on
+dc235840b19 (a740-opt, no 0009); its hunks fit the p66 tree unchanged.  The four
+files 0036, 0041, 0037 and 0068 applied after `patches/RELEASE-STACK.txt` onto
+Mesa 27.0.0-devel adb5358d556 reproduce the tree that built 27.0.0-devel-p67, in
+both the stack order and the sorted order.
 
 diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
 index 7de5d087671..399a641d1bb 100644

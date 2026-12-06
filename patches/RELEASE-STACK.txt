@@ -1,12 +1,18 @@
 # The release set, in the order the commits sit in the ship line, onto Mesa
 # 27.0.0-devel adb5358d556
-# (2026-12-04, line 5aabec2fcda = branch release-27.0.0-p65). Written by
-# scripts/dump-patch-stack.py; the source bundle
+# (2026-12-06, line d06878772ab = branch release-27.0.0-p67). The source bundle
 # carries exactly these files. Applying them in sorted file order - the loop in
-# HOW-TO-APPLY.txt - gives the same tree, and that is the order that is checked.
+# HOW-TO-APPLY.txt - gives the same tree, and that is the order that is checked:
+# both this order and the sorted one were applied onto adb5358d556 and both gave
+# tree 22eccfa8ea8, the tree that built 27.0.0-devel-p67.
 # 0062 sits after 0048 in both orders on purpose: its hunk context is the layer
 # loop 0048 restructures.  0064 is the correctness fix for the format-list
 # predicates introduced by 0004/0005/0010.
+# The last four are the multi-region hoists.  Each was a candidate until it was
+# priced per command on the p66 bytes with tests/a740-region-record-bench.c
+# (results/region-hoists-p67.log), and 0068 replaces candidate/0034 and
+# candidate/0040: those two stay in patches/candidate/ as the record of the
+# original exports and must not be applied together with 0068.
 # Everything else is in a subdirectory: patches/candidate/ (measured, in no
 # release), patches/diag/ (instrumented builds) and patches/armada/ (the image
 # patches). The map of all of it, with the apply constraint measured on the base,
@@ -47,3 +53,7 @@
 0062-turnip-gmem-store-ccu-clean-hoist.patch
 0064-turnip-mutable-list-base-format.patch
 0066-turnip-lrz-keep-after-partial-area-clear.patch
+0036-turnip-copy-buffer-region-setup.patch
+0041-turnip-blit-region-setup.patch
+0037-turnip-buffer-image-region-setup.patch
+0068-turnip-copy-image-region-batch.patch

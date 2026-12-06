@@ -86,3 +86,139 @@ How to reproduce:
     RNN_PATH=$PWD/mesa27-amble0065/src/freedreno/registers \
       /tmp/opencode/mesa27-amble0065-build/build/src/freedreno/decode/cffdump \
       --no-color --no-pager /tmp/opencode/rd-region/p67-hoists/*.rd
+
+
+====================================================================================
+The four priced hoists ship in 27.0.0-devel-p67; the store hoist does not
+====================================================================================
+
+Follow-up to the section above, same day.  The family was re-exported from one tree
+so it composes as a set, every member was priced per command, and the priced ones
+joined the release set.
+
+Why a re-export and not a stack.  0034 (staged) and 0040 (direct) were written
+against different snapshots of tu_clear_blit.cc and no apply order takes both.  They
+were merged by hand into one file, 0068, which carries both batches and one shared
+predicate; 0042 was re-exported by hand as 0069.  0036, 0041 and 0037 needed no
+change: their hunks fit the p66 tree as they stood.
+
+The ship line: the 36 files of patches/RELEASE-STACK.txt plus 0036 0041 0037 0068,
+40 files, onto Mesa 27.0.0-devel adb5358d556.  Both the stack order and the sorted
+file order were applied onto that base in a clean tree and both produced tree
+22eccfa8ea8, the tree of branch release-27.0.0-p67 @ d06878772ab.
+
+Build: scripts/rebuild-candidate.sh, twice, same bytes both times.  The release
+bytes are out/p67-g/libvulkan_freedreno.so and out/p67-g2/, identity
+Mesa 27.0.0-devel (git-d06878772a), sha256
+d14a1892f4d328ad95b8bfea940e47f61239255ebd526b26d4edfeafeb31b9e7, 11228144 bytes.
+
+The first line for this set was committed without the Generated-by: LLM trailer
+the Mesa tree's AGENTS.md asks for, and the gates and prices were taken on it
+(out/p67-e, git-0227da32a6, sha256 1f0bf1763b59243c16db).  The two commits were
+then re-committed with the trailer and with messages that say what the change is;
+the tree is the same 22eccfa8ea8, so only the version string the build embeds
+differs.  Every gate and every price below was then re-taken on the release bytes,
+and the numbers recorded here are those, not the earlier run.
+
+Gates on these bytes, against the p66 release library in the same run:
+
+    fifteen probes (five multi-region, copy-mutable, staged-copy readback, two
+    store-layers, lrz-clear, depth-clear-mips, lrz-tile, depth-sample,
+    image-clear-ranges, query-reset, sparse-layout-gate) byte-identical stdout on
+    both arms and PASS on the candidate; a740-staged-copy-batch identical apart
+    from its own timing lines
+    scripts/tile-resolve-gate.sh  both arms clean in gmem-small, gmem-passes8, sysmem
+    scripts/run-test.sh           94 EXACT, 0 MISMATCH, output identical to
+                                  results/test-p66-ship.log apart from the driver path
+    a740-rp-bench RP_CHECK=1      frame hashes identical at render areas 1, 225, 899
+
+Mechanism in the stream (FD_RD_DUMP=full, cffdump):
+
+    direct path, a740-image-copy-regions-probe at 16 regions:
+      A2D setup writes 247 -> 187, CP_BLIT unchanged at 19, submit 1373 -> 1223 dwords
+    staging path, a740-staged-copy-batch at grid 4:
+      CP_BLIT unchanged at 7076, CP_WAIT_FOR_IDLE 4187 -> 872,
+      CP_EVENT_WRITE 11953 -> 2008, A2D setup writes 91988 -> 65468,
+      354907 -> 265402 dwords
+
+Price, 7 ABBA rounds, every run dominant at 680 MHz, paired medians.  The instrument
+is tests/a740-region-record-bench.c with scripts/run-region-record-ab.sh; each cycle
+records one command of each family, so a family's per-command recording time is its
+own, and the spread column is that arm's own run-to-run floor.
+
+    metric        p66-a     spread  p67-g     spread  paired    delta   same sign
+    record_ns     164270    16771   144844    13906   -31093   -18.9%   7/7
+    gpu_ns          7006       10     6147       27     -860   -12.3%   7/7
+    sync_ns       442448    48646   398855    32603  -48281    -10.9%   7/7  inside
+    cpu_ns        618333    79010   555260    47135  -81251    -13.1%   7/7
+    cb2_ns          2395       38     1328      209    -1080   -45.1%   7/7   0036
+    b2i_ns          6002      626     4205      390    -1849   -30.8%   7/7   0037
+    i2b_ns          5716      599     4531      352    -1484   -26.0%   7/7   0037
+    icopy_ns        7656      482     5898      104    -1745   -22.8%   7/7   0068
+    blit_ns         7669      260     6354      195    -1458   -19.0%   7/7   0041
+    cclear_ns       4219      821     4896      807      -90    -2.1%   5/7   inside
+    dclear_ns       6628      989     7799     1250     +273    +4.1%   6/7   inside
+
+  record_ns and gpu_ns are outside the floor in 7 of 7 rounds, and every one of the
+  five command families the four patches touch is outside its own floor in 7 of 7.
+  sync_ns and cpu_ns are the whole-cycle figures of the same runs, same direction and
+  same sign count.  sync_ns is inside: its delta of 48 281 ns is 365 ns short of the
+  baseline arm's own spread of 48 646.  cpu_ns is outside by 2 241 ns over a floor of
+  79 010, which is the weakest claim in this table and is not repeated anywhere.
+
+    staging path, a740-staged-copy-batch, gpu_ns medians over 7 rounds:
+      grid 4   93281 -> 61692   -31589 (-33.86%), floor 1823
+      grid 8  198854 -> 109114  -89740 (-45.13%), floor 4323
+
+  The clear families are inside their floor, which is what the clear candidates 0039
+  and 0033 and the combined 0047 predict: they hoist the same kind of setup out of a
+  loop over two or three ranges, not sixteen regions.
+
+One cost the first export of 0068 paid for and this one does not.  The direct-path
+homogeneity check called tu_copy_image_format_info_init() once per region, and that
+function reads its region argument only for the perf log, so equal aspect masks
+already imply an equal decision.  Replacing the rerun with an aspect-mask compare
+moved icopy_ns: with the per-region rerun the family moved -1497 ns against the p66
+library (results/raw/region-record/p66-vs-p67b) and with the aspect-mask compare it
+moves -1745 ns (results/raw/region-record/p66-vs-p67g).  The two runs are separate
+pairings against the same baseline, so the size of the correction is approximate;
+that the rerun was the difference is not - the cheap check is what the shipped file
+does.
+
+No price, so not shipped.  0069, the CP_BLIT store layer hoist (0042 re-exported),
+does shrink the stream - the indirect buffer carrying the store blits goes 452 -> 258
+dwords at 16 layers and 128 -> 90 at 4, with CP_BLIT unchanged at 16 and 4, under
+TU_DEBUG=gmem, the steer that reaches this path at all - and every store gate is
+byte-exact, but no time moves: gpu_ns -104 (floor 573) at 16 layers and 517x293,
+-365 (floor 573) at 16 layers and 13x11, 0 at 4 layers, -104 at 1 layer where the
+gate does not hold; paired cpu_ns +1458 ns, 5 of 7 (floor 23073).  Raw logs
+results/raw/bench/cpstoreG-p66-vs-p67d.  It stays in patches/candidate/, and the
+release line does not contain it.
+
+Apply state of the rest of the family on the p67 tree, checked with git apply --check
+in a clean tree built from the 40-file stack:
+
+    applies:  0033 0039 0045 0046 0047 0052 0069 (0045 and 0046 only with 0047
+              absent, they are the same family split in two; 0069 only with 0039
+              0047 0033 absent)
+    does not: 0030 0034 0038 0040 0042 (0034 and 0040 replaced by 0068, 0042 by 0069)
+
+How to reproduce:
+
+    cd /var/home/armada/opencode
+    git -C mesa27-amble0065 checkout -q release-27.0.0-p67
+    SRC=$PWD/mesa27-amble0065 OUT=$PWD/out/p67-g \
+        turnip-patches/scripts/rebuild-candidate.sh
+    # rebuild-candidate.sh does not emit the ICD json; write
+    # out/p67-g/freedreno_icd.hostout.json by hand, the shape is in out/p66-a/
+    BASE_ICD=$PWD/out/p66-a/freedreno_icd.hostout.json \
+    CAND_ICD=$PWD/out/p67-g/freedreno_icd.hostout.json \
+        ROUNDS=7 RG_CYCLES=300 OUTDIR=$PWD/results/raw/region-record/p66-vs-p67g \
+        turnip-patches/scripts/run-region-record-ab.sh
+    turnip-patches/scripts/tile-resolve-gate.sh
+    turnip-patches/scripts/run-test.sh $CAND_ICD results/test-p67-ship.log
+    RP_BIN=$PWD/out/bench/a740-rp-bench RP_AREA=1 RP_CHECK=1 \
+        VK_DRIVER_FILES=$CAND_ICD $PWD/out/bench/a740-rp-bench
+    BENCH=$PWD/build/a740-staged-copy-batch GRID=4 ROUNDS=7 TOP_MHZ=680 \
+        OUTDIR=$PWD/results/raw/bench/staged-p66-vs-p67g/g4 \
+        turnip-patches/scripts/run-ab-bench.sh

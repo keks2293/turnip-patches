@@ -6,9 +6,9 @@ itself says about its dependencies. The reasoning and the measured numbers are
 in each patch header, and the record of a measurement is the log in the last
 column: this table is a map, not a summary.
 
-- `patches/*.patch` (36) - the release set, applied in the order of
+- `patches/*.patch` (40) - the release set, applied in the order of
   `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries.
-- `patches/candidate/` (15) - measured, not shipped, in no release.
+- `patches/candidate/` (13) - measured, not shipped, in no release.
 - `patches/diag/` (29) - instrumented builds that prove a hypothesis or
   price a mechanism. Index and verdicts: `patches/diag/README.md`.
 - `patches/armada/` (4) - device-image patches, substituted into the
@@ -47,6 +47,7 @@ the `numbers its own header names` column points at them.
 | **0011-turnip-ubwc-compat-r16-and-10bit** | 0011: rows for single-channel 16-bit and packed 10-bit in fd6_ubwc_compat_mode(). | yes | `0006`, `0012` | `results/test-0011.log` `results/test-CEIL-base.log` `results/test-CEIL-exp0011.log` `results/test-stack.log` |
 | **0012-turnip-ubwc-compat-sfloat-int** | 0012: _SFLOAT members in the integer UBWC compat classes of fd6_ubwc_compat_mode(). | yes | `0005`, `0006`, `0010`, `0011` | `results/test-0012.log` `results/test-backup-oct2.log` `results/test-stack.log` `tests/rp6-vkd3d-sparse-test.c` |
 | **0014-turnip-mutable-no-list-tiling** | 0014: a mutable image without a format list keeps the tiling its class allows. | after `0009` | `0004`, `0005`, `0009`, `0010`, `0013` | `results/raw/game-patched-imginv4.log` `results/test-0014-final.log` `results/test-0014-ship.log` `tests/rp6-vkd3d-sparse-test.c` |
+| **0041-turnip-blit-region-setup** | Hoist invariant blit setup out of the multi-region loop. | yes | — | `results/rd-0041-counts.log` `results/region-hoists-p67.log` `tests/a740-region-record-bench.c` |
 | **0050-turnip-format-decision-naming** | Name the layout question that ubwc_all_formats_compatible was answering twice. | after `0014` | — | `results/nv12-0009-ab.log` |
 | **0051-turnip-sparse-consistency-combined** | Keep sparse residency self-consistent: one tile mode, one question answered once. | after `0004` | — | `tests/a740-sparse-layout-gate-probe.c` `docs/a740-driver-optimization-backlog.md` |
 | **0064-turnip-mutable-list-base-format** | A mutable image is its own format too: answer layout questions about {base} U list | after `0050` | `0004`, `0005`, `0050` | `results/fmt-list-base-0064.log` `results/fmt-list-base-gate-table.log` `results/test-p65-ship.log` `tests/a740-format-list-base-probe.c` |
@@ -66,8 +67,11 @@ the `numbers its own header names` column points at them.
 | **0024-turnip-hoist-store-sync-batch** | 0024: hoist the GMEM store sync across attachments. | after `0020` | `0020` | `docs/a740-packet-count-evidence.md` `patches/0024-turnip-hoist-store-sync-batch.patch` |
 | **0025-turnip-generic-clear-state-hoist** | 0025: hoist generic clear resolve IDs, format and write mask. | yes | `0021` | `patches/0025-turnip-generic-clear-state-hoist.patch` |
 | **0026-turnip-generic-clear-setup-hoist** | 0026: hoist generic clear layer setup. | after `0025` | `0025` | `docs/a740-packet-count-evidence.md` `patches/0026-turnip-generic-clear-setup-hoist.patch` |
+| **0036-turnip-copy-buffer-region-setup** | Hoist copy_buffer() setup out of the vkCmdCopyBuffer2() region loop. | yes | — | `results/rd-0036-counts.log` `results/region-hoists-p67.log` `tests/a740-region-record-bench.c` |
+| **0037-turnip-buffer-image-region-setup** | Hoist buffer<->image setup out of the multi-region command loops. | after `0022` | — | `results/rd-0037-counts.log` `results/region-hoists-p67.log` `tests/a740-region-record-bench.c` |
 | **0048-turnip-msaa-store-setup-hoist** | Hoist layer-invariant setup out of the MSAA slow GMEM store loop. | yes | — | — |
 | **0062-turnip-gmem-store-ccu-clean-hoist** | Defer the slow GMEM store CCU clean for simple multi-layer stores. | after `0024` | — | `results/bench-0062-cp-store.log` `tests/a740-cp-store-bench.c` `tests/a740-gmem-store-layers-probe.c` `docs/release.md` |
+| **0068-turnip-copy-image-region-batch** | Batch a multi-region vkCmdCopyImage2 behind a single setup. | after `0018` | — | `results/region-hoists-p67.log` |
 
 ### Release set - Render mode, render passes and waits
 
@@ -103,18 +107,16 @@ the `numbers its own header names` column points at them.
 | **0030-turnip-profiled-small-rp** | Let profiled autotune algorithms tune small renderpasses without requiring | yes | `dc235840b19`; — | `results/bench-0030-small-rp.log` |
 | **0033-turnip-d32s8-clear-common-hoist** | Hoist the layer/rect-invariant generic clear setup for D32S8. | after `0026` | `dc235840b19`; — | `results/bench-d32s8-clear.log` |
 | **0034-turnip-staged-copy-batch** | Batch same-format staged vkCmdCopyImage2 regions in one setup/flush/teardown. | after `0018` | `dc235840b19`; — | `results/bench-staged-copy-batch-rerun.log` |
-| **0036-turnip-copy-buffer-region-setup** | Hoist copy_buffer() setup out of the vkCmdCopyBuffer2() region loop. | yes | `dc235840b19`; — | `results/rd-0036-counts.log` |
-| **0037-turnip-buffer-image-region-setup** | Hoist buffer<->image setup out of the multi-region command loops. | after `0022` | `dc235840b19`; — | `results/rd-0037-counts.log` |
 | **0038-turnip-query-reset-write-coalesce** | Coalesce contiguous query reset writes. | not on this base | `dc235840b19`; — | `results/rd-0038-counts.log` |
 | **0039-turnip-lrz-clear-setup-hoist** | Hoist invariant LRZ slow-clear setup out of the buffer loop. | yes | `dc235840b19`; — | `results/rd-0039-counts.log` |
 | **0040-turnip-image-copy-region-setup** | Hoist direct image-copy setup out of the multi-region loop. | after `0018` | `dc235840b19`; — | `results/rd-0040-counts.log` |
-| **0041-turnip-blit-region-setup** | Hoist invariant blit setup out of the multi-region loop. | yes | `dc235840b19`; — | `results/rd-0041-counts.log` |
 | **0042-turnip-gmem-store-layer-setup** | Hoist invariant slow GMEM store setup out of the layer loop. | after `0024` | `dc235840b19`; — | `results/rd-0042-counts.log` |
 | **0045-turnip-image-clear-range-setup** | Hoist invariant generic image clear setup out of the range loop. | yes | `dc235840b19`; alternative to 0046 - both refactor clear_image_event_blit(), so apply one of them; 0047 is the combined form of the two. | `results/rd-0045-counts.log` |
 | **0046-turnip-depth-clear-range-setup** | Hoist invariant generic depth/stencil image clear setup out of the range loop. | yes | `dc235840b19`; alternative to 0045 - both refactor clear_image_event_blit(), so apply one of them; 0047 is the combined form of the two. | `results/rd-0046-counts.log` |
 | **0047-turnip-clear-range-setup-combined** | Hoist invariant generic image and depth/stencil clear range setup. | yes | `dc235840b19`; — | `results/rd-0047-counts.log` |
 | **0052-turnip-lrz-flip-once-per-tile-loop** | Emit the LRZ buffer flip once per tile loop instead of once per tile. | yes | `dc235840b19`; — | `results/rp-bench-vehicle.log` `results/rp-lrz-flip-packet-census.log` `scripts/run-lrz-tile-census.sh` `scripts/tile-resolve-gate.sh` |
 | **0065-turnip-bin-ambles-per-submit** | cmd: register the bin-preamble ambles once per submit instead of per command buffer | after `0061` | `adb5358d556`; — | `results/rp-many-cb-amble-hoist.log` `results/rp-many-cb-prologue.log` `docs/a740-driver-optimization-backlog.md` `patches/diag/0035-amble-hoist-probe-arms.patch` |
+| **0069-turnip-gmem-store-layer-setup** | Hoist the invariant CP_BLIT store setup out of the GMEM store layer loop. | after `0062` | the current line; — | `results/region-hoists-p67.log` |
 
 A candidate that names another line is a file kept as it was measured: that commit is the tree it was written against, so the `applies onto the base` column is the answer to "what has to happen before this can be measured again" - most of them need nothing beyond a prefix of the release set, and the one marked `not on this base` needs its hunks redone.
 

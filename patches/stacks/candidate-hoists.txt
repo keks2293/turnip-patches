@@ -1,23 +1,29 @@
 # Candidate stack: the multi-region / multi-range "hoist the invariant setup out of
-# the loop" family, onto the p66 line (release-27.0.0-p66 @ 9ef3e0f0dc0). Written
-# 2026-12-06. NOT a release stack: none of these files carries a timing number, only
-# packet counts and byte-exact readback gates, and that is the whole reason they are
-# still candidates. This file exists because the family does not compose as a set:
+# the loop" family, onto the p67 line (release-27.0.0-p67 @ d06878772ab). Rewritten
+# 2026-12-06.  Four members of this family left candidacy that day and are in
+# patches/RELEASE-STACK.txt now: 0036, 0041, 0037 and 0068, the last of them a
+# hand merge of 0034 and 0040.  Their prices are in results/region-hoists-p67.log.
 #
-#   applies, in this order, onto release-27.0.0-p66 (all of them in
-#   src/freedreno/vulkan/tu_clear_blit.cc):
-#     0036 0039 0041 0047 0033 0037 0040
-#   does NOT apply, in that order or any other tried:
-#     0042 (tu_clear_blit.cc:6187)  0034 (tu_clear_blit.cc:3549)
+# What is left here is what a per-command price on the p67 bytes could not find, all
+# of it still packet-counted and byte-exact:
 #
-# The two failures are order-sensitive, not order-fixable: with 0034 and 0042 first,
-# 0042 applies and 0040 fails at the same kind of context line instead. Every one of
-# these was written against a different snapshot of tu_clear_blit.cc, so a combined
-# stack has to be re-exported from one tree, not concatenated from nine.
-candidate/0036-turnip-copy-buffer-region-setup.patch
+#   0039 lrz-clear setup hoist, 0047 clear-range setup combined (which is 0045 and
+#   0046 as one), 0033 d32s8 clear common hoist.  These three apply in the order
+#   below onto the p67 tree and were priced as part of the seven-family pairing: the
+#   two clear families came out inside their floor (-51 ns of cclear with a floor of
+#   820, +208 ns of dclear with a floor of 951, results/region-hoists-p67.log).
+#
+#   0045 and 0046 are the same family split in two: they apply only with 0047
+#   absent.  Do not add both to the list below.
+#
+#   0069, the CP_BLIT store layer hoist (0042 re-exported onto this line), applies
+#   only with none of 0039 0047 0033 applied: 0039's context is the same function.
+#   It has a stream win (store blit IB 452 -> 258 dwords at 16 layers) and no time
+#   win, so it stays a candidate; see its header.
+#
+#   0038 and 0030 do not apply onto this tree at all and need a re-export, and
+#   0034 0040 0042 are superseded by 0068 and 0069 and must not be applied with
+#   them.
 candidate/0039-turnip-lrz-clear-setup-hoist.patch
-candidate/0041-turnip-blit-region-setup.patch
 candidate/0047-turnip-clear-range-setup-combined.patch
 candidate/0033-turnip-d32s8-clear-common-hoist.patch
-candidate/0037-turnip-buffer-image-region-setup.patch
-candidate/0040-turnip-image-copy-region-setup.patch

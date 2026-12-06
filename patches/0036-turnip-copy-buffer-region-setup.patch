@@ -6,12 +6,28 @@ the region loop and once tear down afterwards instead of repeating setup and
 teardown per region.  The unaligned-store flush is still performed before the
 single setup and at most once per command.
 
-Measured: the five setup register writes go 16->1, the multi-region probe is byte-exact,
-targeted CTS green. No benchmark claim.
+In the stream: the five setup register writes go 16->1 per command.
 
-Evidence: results/rd-0036-counts.log
+Priced on A740 at the dominant 680 MHz against the p66 release library,
+medians over 7 ABBA rounds (turnip-patches `results/region-hoists-p67.log`).
+The instrument is `tests/a740-region-record-bench.c`: each cycle records one
+command of every family and reports the per-command nanoseconds, so
+vkCmdCopyBuffer2 is priced on its own.  It went 2395->1328 ns per command
+(-45.1%), negative in 7 of 7 rounds, against a run-to-run floor of 209 ns for
+that pair.  Across all seven families the same pairing moved record_ns
+164270->144844 ns (-18.9%), 7 of 7.
 
-Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
+Correctness: the multi-region probes print byte-identically against the p66
+library in the same run, the tile-resolve gate is clean on both arms, and the
+sparse/layout suite is 94 EXACT / 0 MISMATCH on the line this patch ships in.
+
+Evidence: results/rd-0036-counts.log, results/region-hoists-p67.log
+
+Source base: release-27.0.0-p66.  The diff is the original one taken on
+dc235840b19 (a740-opt, no 0009); its hunks fit the p66 tree unchanged.  The four
+files 0036, 0041, 0037 and 0068 applied after `patches/RELEASE-STACK.txt` onto
+Mesa 27.0.0-devel adb5358d556 reproduce the tree that built 27.0.0-devel-p67, in
+both the stack order and the sorted order.
 
 diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
 index 7de5d087671..f6b4128c974 100644
