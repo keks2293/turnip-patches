@@ -43,6 +43,10 @@ gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-preempt-probe a740-pree
 # The NV12 pricing bench for the 0009 revisit gate (patches/0009-*.patch header).  Its shaders
 # come from the a740-nv12-*-spv.h files (scripts/gen-nv12-spv.sh regenerates them).
 gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-nv12-bench a740-nv12-bench.c -lvulkan
+# The record-path price of the multi-region / multi-range commands (backlog 9): seven
+# families, each one vkCmd* call with N regions, timed without submit.  No shaders and
+# no readback - the five *-regions-probe and a740-image-clear-ranges-probe check bytes.
+gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-region-record-bench a740-region-record-bench.c -lvulkan
 ls -l /out/rp6-vkd3d-sparse-test /out/a740-copy-mutable-probe \
       /out/a740-format-list-base-probe \
       /out/a740-staged-copy-batch /out/a740-copy-buffer-regions-probe \
@@ -54,4 +58,5 @@ ls -l /out/rp6-vkd3d-sparse-test /out/a740-copy-mutable-probe \
       /out/a740-image-clear-ranges-probe \
       /out/a740-depth-clear-mips-probe /out/a740-sparse-layout-gate-probe \
       /out/a740-lrz-tile-probe /out/a740-rp-bench /out/a740-tile-resolve-probe \
-      /out/a740-many-cb-bench /out/a740-preempt-probe /out/a740-nv12-bench
+      /out/a740-many-cb-bench /out/a740-preempt-probe /out/a740-nv12-bench \
+      /out/a740-region-record-bench
