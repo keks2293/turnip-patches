@@ -1,0 +1,226 @@
+Reviewer: subagent session ses_db3eb85d8ffemDyNbj38oMmak6 ("Audit copy/blit/store hoists").
+Instrument: docs/a740-safety-lens.md (copy handed to the reviewer as /tmp/opencode/safety-lens.md).
+Tree audited: /var/home/armada/opencode/mesa27-amble0065, branch candidate-0071, HEAD 22358ac37db.
+This file is the reviewer's report verbatim. It is HYPOTHESES: each finding is confirmed or
+refuted in the code before anything narrows the driver (docs/a740-safety-lens.md, "Verifying a
+finding"). My verdicts are in docs/a740-safety-review-2026-12-07.md, not here.
+
+---8<---
+
+## Per patch - claimed invariant, and how it breaks
+
+Shipped set, ship order (`patches/RELEASE-STACK.txt`). Line numbers are tree HEAD `22358ac37db`; the
+shipped line is `602c61b2211`.
+
+**0020 - GMEM store sync out of `store_cp_blit()`.**
+Sync content: `FD_CACHE_INVALIDATE` + `FD_CCU_CLEAN_BLIT_CACHE` + `tu_cs_emit_wfi`
+(`src/freedreno/vulkan/tu_clear_blit.cc:6872-6886`). Moved from inside `store_cp_blit` to once before
+the layer loop (`tu_clear_blit.cc:7529-7530`); per-layer calls pass `emit_sync=false` (`:7575`,
+`:7583`). Producer it used to separate: BV/RB GMEM writes plus the `CP_EVENT_WRITE::BLIT` ops from
+GMEM load/clears. Consumer: that layer's `CP_BLIT` GMEM read (`TPL1_A2D_SRC_TEXTURE_BASE`, `:6958`).
+Break: a GMEM *write* landing between the hoisted sync and a later layer's blit. Only other
+attachments' `BLIT_EVENT_STORE_AND_CLEAR`/resolve writes qualify, and each attachment owns its own
+GMEM range (`tu_attachment_gmem_offset`), so no consumer shares the written range.
+
+**0022 - one blit for unaligned-VA image->buffer.**
+New branch `tu_clear_blit.cc:3548-3577`; invariant is `x = (dst_va & 63) / block_size` being
+row-constant, which needs `!(pitch & 63)` (`:3548`). Units verified: `copy_compressed` puts
+width/height/`dst_width` in blocks (`:3528`), `pitch = dst_width * block_size` in bytes (`:3531`),
+`layer_size = pitch * dst_height` (`:3532`), base advances `layer_size * i` (`:3547`) with
+`dst_buffer` still re-emitted per layer. Overflow blit base `dst_va + clamped_width * block_size` is
+64-aligned because `64 | 16384 * block_size` for every block size and
+`MAX_VIEWPORT_SIZE = (1 << 14)` (`tu_common.h:84`). Break: `x` truncated when `block_size` does not
+divide `(dst_va & 63)` (RGB8, 4-byte `bufferOffset`) - inherited from the fallback at `:3580`, not
+introduced here. Rotation and unaligned pitch keep the per-row path.
+
+**0024 - same sync hoisted to the whole store batch.**
+Guard `emit_gmem_store_sync = any_cp_blit_store && all_can_hoist && !late_gmem_load`
+(`tu_cmd_buffer.cc:2207-2208`), per-store `emit_sync = !emit_gmem_store_sync` (`:2245`), resolves
+`!emit_gmem_store_sync` (`:2234`). `tu_gmem_store_sync_can_hoist` = `CHIP >= A7XX && !pass->has_fdm
+&& !(cond_exec_allowed && src->cond_store_allowed) && may_use_cp_blit`
+(`tu_clear_blit.cc:7183-7186`); MSAA excluded at `:7166`. The guard's resolve loop passes
+`cond_exec_allowed=false`, which matches the only resolve call site
+`tu_store_gmem_attachment(..., false, emit_sync)` (`tu_cmd_buffer.cc:2101-2104`). Break: the
+GMEM->GMEM resolve reload at `tu_cmd_buffer.cc:2106-2116` writes GMEM after the sync point - covered
+by `late_gmem_load` (`:2181`).
+
+**0048 - MSAA slow store setup out of the layer loop.**
+Emitted once instead of per layer: `FD_CACHE_INVALIDATE`+WFI, `reg_to_scratch(RB_CNTL)`,
+`reg_to_scratch(RB_BUFFER_CNTL)`, and all of `r3d_setup` - `RB_CNTL`/`GRAS_SC_BIN_CNTL`/
+`RB_BUFFER_CNTL` buffers_location, full-screen window scissor, `GRAS/RB_BIN_FOVEAT`,
+`RB_MRT_CONTROL(0).component_enable`, `SP_PS_MRT_REG(0)`, `RB/SP_SRGB_CNTL`, depth/stencil/LRZ/VRS
+zeroes, `GRAS_SC_CNTL`, `RB_SAMPLE_COUNTER_CNTL.disable`, prim-counter stop
+(`tu_clear_blit.cc:6976-7010`). Per layer: `r3d_coords`, `r3d_dst`, `r3d_src_gmem(gmem_offset, cpp)`,
+`r3d_run` (`:7014-7037`). Guard `tu_clear_blit.cc:7469-7472`: `layers > 1 && store_common &&
+!store_separate_stencil && !pass->has_fdm && !cond_exec && !fast_path_conditional`. All hoisted
+values come from `dst_iview`/`dst_format`/`dst_samples`; the only per-layer input in the loop is
+`cmd->state.render_areas[i]`, which `r3d_setup` never reads. Break: `store_separate_stencil` would
+alternate two setups - excluded; an FDM patchpoint replays only the layer body - excluded.
+
+**0062 - one CCU clean per slow store.**
+Guard `hoist_ccu_clean` (`tu_clear_blit.cc:7537-7539`), single `FD_CCU_CLEAN_COLOR` after the loop
+(`:7587-7588`), per-blit `emit_ccu_clean = !hoist_ccu_clean` (`:7576`, `:7583`). Break: two planes (a
+clean between the color and stencil blit) - `!store_separate_stencil`; FDM replay - `!pass->has_fdm`;
+conditional store - `!cond_exec && !fast_path_conditional`. Not excluded:
+`tu_attachment_store_unaligned()` stores. Those still stay correct because each layer writes its own
+tile-padded range (`tu_layer_address`), so no 64-byte CCU line is shared between layer i's tail and
+layer i+1's head.
+
+**0036 - `CmdCopyBuffer2` single setup.**
+Hoisted: `r2d_setup` -> `RB_A2D_PIXEL_CNTL`, `RB_A2D_BLT_CNTL`, `GRAS_A2D_BLT_CNTL`,
+`TPL1_A2D_BLT_CNTL`, `SP_A2D_OUTPUT_INFO` (`tu_clear_blit.cc:4671-4678`). Invariant because
+`block_size` is already one command-wide `MIN2` over all regions (`:4748-4762`) and
+`copy_buffer_region` receives that same value (`:4781`). `handle_buffer_unaligned_store` hoisted for
+every region ahead of the setup (`:4766-4772`), `if (pCopyBufferInfo->regionCount)` keeps 0-region
+copies emitting nothing (`:4774`). Break: `copy_buffer_region` writes only
+`RB_A2D_SRC_BUFFER_*`/`DEST`/coords (`:4698-4700`) - no overlap with the setup registers.
+
+**0041 - `CmdBlitImage2` single setup.**
+Guard compares every field of `tu_blit_image_setup` (`:2784-2792`): `ops`, `src_format`,
+`dst_format`, `copy_rot`, `blit_param`, `z_scale` (`:3005-3017`), plus the raw
+`srcSubresource.aspectMask`, and refuses D32S8 (`split_aspects`, `:2995-2996`). `r3d_dst` writes
+`RB_MRT_BUF_INFO/PITCH/ARRAY_PITCH/BASE`, `RB_RENDER_CNTL`; `r2d_dst` writes
+`RB_A2D_DEST_BUFFER_INFO` - none of them setup-written. Break: none found; per-region `filter` is
+command-wide (`VkBlitImageInfo2.filter`), so region-varying filter is impossible.
+
+**0037 - b2i / i2b single setup.**
+b2i guard: aspect equality + both rotations `ROTATE_0` (`:3306-3315`);
+`tu_copy_buffer_to_image_prepare` reads only `dst_image->vk.format`, aspect and rotation
+(`:3096-3127`). i2b: `prepare_store` (the unaligned-store decision + its flush) run for all regions
+before the single setup (`:3674-3682`), matching the per-region order in the wrapper
+(`:3638-3640`); `after_buffer_unaligned_buffer_store` was already outside the loop (`:3694`). Break
+path examined: the unaligned flush moving ahead of regions that previously ran before it. Its content
+cannot change - nothing between the two positions writes `cache->flush_bits` or
+`pending_flush_bits` (the copy paths record nothing about their own CCU writes, self-documented at
+`:3247-3262`) - and the flush is a `CCU_INVALIDATE_COLOR` (`tu_cmd_buffer.cc:6010-6016`), i.e. a
+pre-write invalidation, so moving it earlier is the conservative direction. b2i finish's
+`flush_bits |= CCU_CLEAN_COLOR | WAIT_FOR_IDLE` (`:3275-3276`) is a mark, idempotent, still after all
+regions.
+
+**0068 - `CmdCopyImage2` region batch.**
+Staged batch guards `:4159-4199` (count, `src_image == dst_image`, D32S8, samples, color-only, mip 0,
+layer 0, depth 1, z-offset 0, non-compressed, equal block size, `use_staging_blit && blit_param == 0`)
+and per-region `:4214-4233`; slotting `align(cursor, 4096)` + `layouts[i].size` per region
+(`:4253-4254`) so slots never overlap, `cursor > UINT32_MAX - 4096` before the `(uint32_t)` cast
+(`:4233`); one clean/invalidate/WFI between the two phases (`:4323-4326`), identical to the per-region
+chain (`:4104-4107`). Because phase 1 reads all sources before any destination write, phase reordering
+is only observable if `src_image == dst_image` - excluded at `:4163`. Direct batch guard `:4369-4397`
+compares only the two aspect masks; that is sufficient because `tu_copy_image_format_info_init` reads
+its `info` argument **only** inside `if (perf_log)` (`:3891-3905`), and the per-region flush removal
+is a no-op: `tu_emit_cache_flush_ccu` emits cleans/invalidates only on a state *change*
+(`tu_cmd_buffer.cc:826-845`), and the state is already `TU_CMD_CCU_SYSMEM` after region 0.
+
+**candidate/0034** - same staged batch as shipped, but re-runs the format decision per region and
+compares `src_format`/`dst_format`/`use_staging_blit`/`blit_param`, so strictly narrower. Apply
+constraint: must not be applied with 0068 (`RELEASE-STACK.txt`).
+
+**candidate/0038** - one 6-dword `CP_MEM_WRITE` zeroes `{available, result}`. Contiguous for
+`timestamp_query_slot` (`tu_query_pool.cc:56-59`) and `accel_struct_slot` (`:107-110`), result at
+`sizeof(struct query_slot)` = 8 (`:163-166`), stride = `sizeof` slot (`:334-372`), so the 16 bytes
+written are exactly the two bytes the old loop wrote, and each slot start is 16-aligned -> no page
+crossing. Pipeline-statistics / TF / perf queries keep the loop (`get_result_count`, `:508-533`).
+Break: only if a future slot put `result` outside the first 16 bytes while staying in
+`has_contiguous_reset_slot`.
+
+**candidate/0040** - direct-copy single setup, aspect-equality guard; `tu_copy_image_to_image_prepare`
+reads format/aspect/rotation only, so region 0's `use_staging_blit` holds for all regions. Same flush
+no-op argument as 0068. Superseded by 0068; must not be applied with it.
+
+**candidate/0042** - hoists `store_cp_blit_setup` out of the CP_BLIT store layer loop, *both* planes,
+unconditionally. See finding 1. Superseded by 0069.
+
+**candidate/0045 / 0046 / 0047** - hoist `RB_CLEAR_TARGET(A7XX, .clear_mode = CLEAR_MODE_SYSMEM)` and
+`RB_RESOLVE_CNTL_0 = 0`, both compile-time constants. `use_generic_clear_for_image_clear(cmd, image)`
+depends on neither range nor aspect (`tu_clear_blit.cc:5276-5290`), so the single decision is uniform.
+The only other writers of those registers are `event_blit_setup` (`:2356`), `clear_gmem_attachment`
+(`:5729`) and the GMEM clears (`tu_cmd_buffer.cc:1627`, `:1648`) - none inside the range loop;
+`event_blit_run` (`:5271`) touches neither. 0045 and 0046 edit the same lines and cannot both apply;
+0047 replaces them.
+
+**candidate/0069** - 0042's hoist with the guard `layers > 1 && store_common && !store_separate_stencil
+&& !pass->has_fdm && !cond_exec && !fast_path_conditional`, identical to `hoist_ccu_clean`, so
+`hoist_cp_setup` implies `hoist_ccu_clean` and the deferred clean is never lost. `dst_src_format`
+keeps the pre-`fixup_src_format` value for `r2d_dst`, `src_format` the fixed-up one for `.srgb` -
+matches the original statement order. All hoisted values come from `src_iview`/`dst_iview` and
+`cmd->state.tiling`, which the loop never writes (it is assigned once per batch,
+`tu_clear_blit.cc:7240`).
+
+## Findings
+
+1. `/var/home/armada/opencode/turnip-patches/patches/candidate/0042-turnip-gmem-store-layer-setup.patch:178`:
+   high: two hoisted setups collapse into one register state when both planes store -
+   `if (store_common) common_setup = store_cp_blit_setup(..., false, src_format, dst_format, src->cpp);`
+   then `if (store_separate_stencil) stencil_setup = store_cp_blit_setup(..., true, PIPE_FORMAT_S8_UINT,
+   PIPE_FORMAT_S8_UINT, src->samples);` (`:182`) - the second overwrites the first's
+   `RB_A2D_BLT_CNTL`/`GRAS_A2D_BLT_CNTL`/`SP_A2D_OUTPUT_INFO`/`TPL1_A2D_SRC_TEXTURE_INFO`/`..._PITCH`,
+   and `store_cp_blit_layer` re-emits only `r2d_dst` + `TPL1_A2D_SRC_TEXTURE_BASE`, so the color/depth
+   store blits run with the stencil format, the stencil view's `ubwc_enabled` and
+   `pitch = tile0.width * src->samples`. Class A (predicate too wide): the hoist has no
+   `!store_separate_stencil` gate, unlike `hoist_3d_setup`
+   (`src/freedreno/vulkan/tu_clear_blit.cc:7469-7472`) and `hoist_ccu_clean` (`:7537-7539`) for the
+   same loop; shape unseen = non-MSAA depth/stencil attachment storing both aspects through the slow
+   path (`store_common = dst->store && !resolve_d32s8_s8`,
+   `store_separate_stencil = dst->store_stencil || resolve_d32s8_s8`, `tu_clear_blit.cc:7387-7388`),
+   e.g. an unaligned render area or `TU_DEBUG(UNALIGNED_STORE)`. Gate on `!store_separate_stencil`,
+   which is what candidate/0069 does.
+2. `/var/home/armada/opencode/mesa27-amble0065/src/freedreno/vulkan/tu_clear_blit.cc:4259`: low:
+   `tu_get_scratch_bo(cmd->device, cursor, &staging_bo)` sizes the device-global scratch BO from the
+   **sum** of all region slots, while the per-region path sizes it from one region (`:4061-4063`);
+   `tu_get_scratch_bo` (`tu_device.cc:3618-3631`) returns one never-freed BO per size class shared by
+   every command buffer and thread, so a 64-region batch raises retained internal memory to the batch
+   total and lengthens the window in which two concurrently recorded or concurrently submitted command
+   buffers write the same staging bytes. Class E (lifetime/ordering): the shared BO and the race are
+   pre-existing in the per-region path; the batch widens both. Note the size/window growth in the patch
+   header, or size the request per region.
+3. `/var/home/armada/opencode/turnip-patches/patches/candidate/0047-turnip-clear-range-setup-combined.patch:89`:
+   low: comment claims "the clear target and resolve control state only need one write", but
+   `clear_image_event_setup(cmd);` now runs unconditionally under `if (use_generic_clear)`, so a legal
+   `rangeCount == 0` `vkCmdClearColorImage`/`vkCmdClearDepthStencilImage` (`:110`, and `0045:88`,
+   `0046:98`) writes `RB_CLEAR_TARGET(CLEAR_MODE_SYSMEM)` and `RB_RESOLVE_CNTL_0` where the old code
+   wrote neither. Class D/E shape `rangeCount == 0`; harmless in practice because both registers are
+   rewritten by every consumer (`tu_cmd_buffer.cc:1627`, `:1648`). Say "when `rangeCount > 0`" or guard
+   on it.
+
+No finding for 0020, 0022, 0024, 0036, 0037, 0041, 0048, 0062, 0034, 0038, 0040, 0069.
+
+## Summary lines
+
+```
+0020: clean - the sync is a pure pre-barrier for CP_BLIT GMEM readers (tu_clear_blit.cc:6872-6886) and
+      every GMEM writer that could land inside the window is another attachment's own range.
+0022: clean - x=(dst_va&63)/block_size is row-constant exactly when !(pitch&63), and pitch/layer_size/
+      overflow math is in blocks and bytes consistently (tu_clear_blit.cc:3528-3577).
+0024: clean - guard excludes every late-GMEM-writer case: FDM, cond exec, MSAA, and the GMEM->GMEM
+      resolve reload (tu_cmd_buffer.cc:2181, 2106-2116); resolve cond_exec_allowed matches the call
+      site at 2103.
+0036: clean - block_size is already one command-wide MIN2 over regions, so the single setup format
+      equals every per-region setup (tu_clear_blit.cc:4748-4781).
+0041: clean - the guard compares all seven fields of tu_blit_image_setup plus both aspects, and nothing
+      between regions rewrites a setup-written register.
+0037: clean - the hoisted unaligned flush cannot change content (nothing between the old and new
+      positions touches flush_bits/pending_flush_bits), and CCU_INVALIDATE_COLOR earlier is the
+      conservative direction.
+0048: clean - hoisted values are view/format/sample derived and the loop's only per-layer input,
+      render_areas[i], is never read by r3d_setup (tu_clear_blit.cc:6976-7037).
+0062: clean - one CCU clean after the last blit is a superset of N cleans, and the two cases that
+      needed a mid-loop separator (separate stencil plane, FDM replay) are excluded
+      (tu_clear_blit.cc:7537-7539).
+0068: clean - tu_copy_image_format_info_init reads its region argument only under perf_log
+      (tu_clear_blit.cc:3891-3905), and the dropped per-region flush is a no-op because
+      tu_emit_cache_flush_ccu fires only on a CCU state change (tu_cmd_buffer.cc:826).
+0034: clean - identical staging batch to the shipped one with a stricter per-region format re-check;
+      do not apply together with 0068.
+0038: clean - {available, result} are the first 16 bytes of a 16-aligned timestamp_query_slot /
+      accel_struct_slot, so one 6-dword CP_MEM_WRITE zeroes exactly what the two 4-dword writes did.
+0040: clean - aspect equality is enough because the format decision depends only on the images, the
+      aspects and the sample count; superseded by 0068, must not be applied with it.
+0042: 1 finding - dual-plane hoist clobbers the common store's A2D setup with the stencil's; superseded
+      by 0069, which adds the missing !store_separate_stencil gate.
+0045: 1 finding (same expression as 0046/0047) - hoisted setup is emitted even for rangeCount == 0.
+0046: 1 finding (same expression as 0045/0047) - hoisted setup is emitted even for rangeCount == 0.
+0047: 1 finding - hoisted setup is emitted even for rangeCount == 0; 0045 and 0046 cannot be applied
+      together, 0047 replaces both.
+0069: clean - its guard is identical to hoist_ccu_clean's, so the deferred clean is always emitted, and
+      every hoisted value comes from the two views plus cmd->state.tiling, which the layer loop never
+      writes.
+```

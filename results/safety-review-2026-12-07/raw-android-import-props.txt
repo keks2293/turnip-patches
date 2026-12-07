@@ -1,0 +1,139 @@
+Reviewer: subagent session ses_db3e4d0efffe79lqAfYA7Jpqq6 ("Audit Android/import/props patches").
+Instrument: docs/a740-safety-lens.md (copy handed to the reviewer as /tmp/opencode/safety-lens.md).
+Tree audited: /var/home/armada/opencode/mesa27-amble0065, branch candidate-0071, HEAD 22358ac37db;
+patch files under patches/android/ and patches/armada/.
+This file is the reviewer's report verbatim. It is HYPOTHESES: each finding is confirmed or
+refuted in the code before anything narrows the driver (docs/a740-safety-lens.md, "Verifying a
+finding"). My verdicts are in docs/a740-safety-review-2026-12-07.md, not here.
+Priority note: the published artefact is 27.0.0-devel-android-p67 and it has never been executed,
+so static review is the only instrument for this group.
+
+---8<---
+
+## Findings
+
+**android/0901-android-gralloc-aimapper-ahb-ubwc.patch**
+
+1. `patches/android/0901-android-gralloc-aimapper-ahb-ubwc.patch:507` (patch-file-line): **critical**
+   [D]: the collapse throws away the mapper's own reported data-plane offset
+   (`out->offsets[0] = 0`) and lets `fdl6_layout_image` re-derive the whole UBWC layout, placing its
+   *recomputed* metadata block before the pixels (`src/freedreno/fdl/fd6_layout.c:395-401`). Correct
+   only if fdl's `ubwc_layer_size` byte-for-byte equals what the gralloc allocator reserved (observed
+   128x672=86016); any allocator with different metadata pitch/height/alignment shifts every read and
+   write on the imported buffer, and the recomputed total (`src/freedreno/fdl/fd6_layout.c:405`) can
+   run past the dma-buf -> GPU IOMMU fault. The invalidator the code cannot see: a producer whose UBWC
+   metadata sizing differs from Mesa's - measured only once, on A840 RGBA 1216x2688; this artefact
+   runs first on A740. Fix: cross-check the reported plane-0 offset and `SMT_ALLOCATION_SIZE` (already
+   fetched at patch-file-line 542-545) against the fdl-computed meta size and total size, and reject
+   the import on mismatch.
+
+2. `.../0901-android-gralloc-aimapper-ahb-ubwc.patch:497` (patch-file-line): **critical** [A]:
+   `if (compr_says_compressed || layout_says_ubwc)` has no plane-shape gate on the metadata branch; a
+   2- or 3-plane YUV UBWC import (NV12/YVU420 from camera or video - COMPRESSION metadata is standard
+   and will be set) is forced to `num_planes = 1`, `offsets[1] = 0`, and `offsets[2]` is dropped
+   outright, so `vk_gralloc_to_drm_explicit_layout` (`src/vulkan/runtime/vk_android.c:176,184-187`)
+   hands fdl zero-filled plane-1/2 layouts (pitch 0 passes the check at
+   `src/freedreno/fdl/fd6_layout.c:231`), and the YVU420 swap at `vk_android.c:200-206` permutes those
+   zeros. UV planes address offset 0 -> wrong pixels plus writes past the plane. The guard holds for
+   the measured single-plane RGBA shape only. Fix: gate the collapse on a single-plane fourcc, per
+   format.
+
+3. `.../0901-android-gralloc-aimapper-ahb-ubwc.patch:483-487` (patch-file-line): **high** [A]:
+   `compr_value != 0 || strcmp(compr_name, "android.hardware.graphics.common.Compression") != 0`
+   treats an *unnamed* ExtendableType (empty name, value 0 - a legal encoding of "none") as compressed,
+   because only the standard name counts as none. A plain linear single-plane buffer then gets
+   `out->modifier = DRM_FORMAT_MOD_QCOM_COMPRESSED` (patch-file-line 512) and Mesa writes UBWC metadata
+   into the producer's first pixel rows. Fix: require positive evidence; name `""` or value 0 must mean
+   uncompressed.
+
+4. `.../0901-android-gralloc-aimapper-ahb-ubwc.patch:456-457` (patch-file-line): **high** [D]:
+   `out->offsets[i] = (int)offset_bytes; out->strides[i] = (int)stride_bytes;` narrows unvalidated
+   int64 values from another process to `int`, widens to int64 at `src/vulkan/runtime/vk_android.c:185-186`,
+   re-narrows to `uint32_t` at `src/freedreno/vulkan/tu_image.cc:750-751`
+   (`src/freedreno/fdl/freedreno_layout.h:74-75`) and feeds `layout->size += offset`
+   (`src/freedreno/fdl/fd6_layout.c:405`) and `nblocksy * pitch` (`fd6_layout.c:332`) - negative
+   offsets wrap huge, huge pitches overflow to a too-small size -> GPU addresses outside the imported
+   buffer. The same truncated values feed the UBWC signature at patch-file-line 494, where
+   `offset_bytes = 0x100000000` fakes `offsets[1] == 0`. Fix: range-check each int64 against
+   `alloc_size`/INT32 before storing; reject otherwise.
+
+5. `.../0901-android-gralloc-aimapper-ahb-ubwc.patch:743` (patch-file-line): **high** [A]:
+   `if (hnd->handle->numInts >= 2)` deletes the `'gmsm'` magic word - the only predicate proving
+   `data[numFds+1]` is an msm UBWC flag. Every `native_handle_t` with two or more vendor ints is now
+   interpreted through the msm ABI, and a stray 0x08000000 bit marks a foreign linear buffer
+   QCOM_COMPRESSED; with the bit clear the modifier also changes from `DRM_FORMAT_MOD_INVALID` to
+   explicit LINEAR. `u_gralloc_fallback.c` is shared by every Android import route (`VkNativeBufferANDROID`
+   and AHB both land in `vk_gralloc_to_drm_explicit_layout`), so this applies on any SoC running the
+   .so, not just this device; non-Android builds are unaffected (u_gralloc is Android-only). Fix:
+   replace the magic with a positive per-ABI check, do not delete the predicate.
+
+6. `.../0901-android-gralloc-aimapper-ahb-ubwc.patch:90` (patch-file-line): **medium** [A]:
+   `U_GRALLOC_TYPE_AIMAPPER` is ordered ahead of LIBDRM and QCOM on every Android device; selection is
+   one-shot at create with no per-buffer fallback, and the patch's own header records the vendor mapper
+   answering `modifier = LINEAR` for demonstrably UBWC buffers - that answer is accepted as truth
+   (patch-file-line 376-378; fourcc gets a derive-from-HAL fallback, modifier gets none). On A740,
+   where `u_gralloc_qcom` read the gmsm UBWC word correctly, this is a regression to linear-imported
+   UBWC. Related: `load_vendor_mapper` (patch-file-line 649-674) takes the first `mapper.*.so` in
+   readdir order; a wrong mapper makes every `md_header` check fail, and all imports then fail with the
+   backend already committed. Fix: order aimapper after QCOM (or only when the stub build gates QCOM
+   out), and fall back per-buffer when the mapper's answers fail.
+
+7. `.../0901-android-gralloc-aimapper-ahb-ubwc.patch:783-787` (patch-file-line): **medium** [A]: the
+   vendor UBWC bit is ORed into the `GetPhysicalDeviceImageFormatProperties2` answer
+   (`wn_ahb_usage |= pdevice->ahb_vendor_usage_compressed;`) after `vk_ahb_probe_format(ahb_format,
+   ahb_usage)` probed the *un*modified usage (`src/vulkan/runtime/vk_android.c:1330`-region), so the
+   app is told to allocate with a usage the driver never proved allocatable -> swapchain allocation
+   failure at create on A8XX. Note dead on the target: the bit is set only for
+   `device->info->chip == A8XX` (patch-file-line 64), so the advertised UBWC-swapchain feature is inert
+   on A740 - the patch header claims more than the artefact does there. Fix: probe with the augmented
+   usage before answering.
+
+**armada/0001-disable-turnip-sparse-sync.patch**
+
+8. `patches/armada/0001-disable-turnip-sparse-sync.patch:14-15` (patch-file-line:
+   `+   uint32_t extra_wait_count = 0; +   uint32_t extra_signal_count = 0;`): **critical** [E]: with
+   binds submitted on the one exposed graphics queue (`src/freedreno/vulkan/tu_queue.cc:341
+   queue_submit_sparse`), this removes both ordering edges between `vkQueueBindSparse` page-table
+   updates and command work on the *same* queue: the GFX submit no longer signals
+   `gfx_syncobj @ ++queue->gfx_timepoint` (`src/freedreno/vulkan/tu_knl_drm_msm.cc:1200-1205`, now dead
+   code, `gfx_timepoint` pinned at 0, `src/freedreno/vulkan/tu_queue.h:34`), and `DRM_MSM_VM_BIND` no
+   longer waits on it (`src/freedreno/vulkan/tu_knl_drm_msm.cc:1044-1051`). An unmap/remap therefore
+   yanks page tables while earlier same-queue draws are still reading those pages -> IOMMU page fault
+   -> GPU reset/device lost, or a draw reads a recycled page. Vulkan requires same-queue bind ordering
+   without any app semaphore, so a legal virtual-texturing app hits this; no app-side wait covers the
+   commands->bind direction (bind->commands is still covered by the `vm_bind_fence_fd` chain,
+   `src/freedreno/vulkan/tu_knl_drm_msm.cc:1208-1210,1256`). What is no longer reported to the kernel:
+   both syncobj entries and the `MSM_SUBMIT_SYNCOBJ_IN/OUT` flags that accompany them. Reachable
+   because 0004/0051 advertise sparse residency on the same device image. Fix: replace the timeline
+   pair with whatever sync the device kernel supports (fence-fd chain into the bind submit); zeroing
+   both counts silently un-conforms the queue.
+
+**0007-turnip-force-props-env**
+
+9. `src/freedreno/vulkan/tu_device.cc:1847`: **low** [B]: `tu_force_props(&info);` changes props after
+   `fd_dev_info` but nothing in the pipeline-cache identity follows -
+   `tu_device_get_cache_uuid(device, device->cache_uuid)` (tu_device.cc:1903) is device-derived, so
+   shader binaries compiled before the env is set load verbatim afterwards: the driver then believes a
+   forced prop while running binaries compiled without it. Env change is an invalidator the cache
+   cannot see. Fix: fold `TU_FORCE_PROPS`/`TU_MAX_DRAW_STATES` into the cache UUID or the
+   pipeline-cache key. (Otherwise verified clean: `max_draw_states` has exactly one consumer, the
+   comparison `info->props.max_draw_states > TU_DRAW_STATE_AT_WRITE_RP_HASH` at
+   `src/freedreno/vulkan/tu_autotune.cc:359`, so no array or buffer is sized from the forced value; and
+   the unset path is byte-identical to stock - `getenv` NULL -> immediate return.)
+
+## Per-patch
+
+- 0901: 7 findings
+- 0007: 1 finding
+- 0001: 1 findings
+- 0002: clean - `dev_id_compare` matches a non-wildcard entry only on the exact 32-bit chip_id
+  (`src/freedreno/common/freedreno_dev_info.c`, rule (a)), 0x4405 prefix is the A830 family so the
+  entry's `CHIP.A8XX` block is the right generation, and the existing fuse-wildcard row
+  `0xffff44050000` already matched that same id with identical info (rule (c)) - no GPU, including
+  A740's 0x4305xxxx, changes generation or feature set.
+- 0003: clean - it only narrows the bindless branch of `get_ubo_info`
+  (`src/freedreno/ir3/ir3_nir_analyze_ubo_ranges.c:59-63`) so dynamic-offset bindless loads are never
+  folded into the const-upload plan; a non-lowered load keeps its real descriptor fetch, the sole
+  writer of the upload region is the preamble `copy_ubo_to_uniform_ir3`
+  (`ir3_nir_analyze_ubo_ranges.c:430-466`) so no stale or NaN slot is left where a value was
+  guaranteed, and the whole effect is NIR-rewrite at compile time with no runtime state.

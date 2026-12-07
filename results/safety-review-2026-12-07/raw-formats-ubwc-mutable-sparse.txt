@@ -1,0 +1,144 @@
+Reviewer: subagent session ses_db3f0ce2cffe4hEA1P3BpE8vAZ ("Audit format/UBWC/sparse patches").
+Instrument: docs/a740-safety-lens.md (copy handed to the reviewer as /tmp/opencode/safety-lens.md).
+Tree audited: /var/home/armada/opencode/mesa27-amble0065, branch candidate-0071, HEAD 22358ac37db.
+This file is the reviewer's report verbatim. It is HYPOTHESES: each finding is confirmed or
+refuted in the code before anything narrows the driver (docs/a740-safety-lens.md, "Verifying a
+finding"). My verdicts are in docs/a740-safety-review-2026-12-07.md, not here.
+
+---8<---
+
+Read the shipped tree (branch `candidate-0071`, HEAD `22358ac37db`) rather than the patch prose. 10 findings.
+
+---
+
+## Findings
+
+### 1. `image_is_r8g8() && !is_mutable` models half of the layout rule it mirrors - **0018, high, class D**
+
+State: `tu_clear_blit.cc:3872-3873` claims "the r8g8 tile-class difference is what forces staging, and a mutable r8g8 image is not in that class". Predicate: `image_is_r8g8()` (`tu_clear_blit.cc:3810-3814`) = `image->layout[0].cpp == 2 && vk_format_get_nr_components(image->vk.format) == 2`, qualified by `!layout[0].is_mutable`.
+
+The real rule is `fdl6_is_r8g8_layout()` (`freedreno_layout.h:353-357`), and `fdl6_get_ubwc_blockwidth()` ORs it with a second term: `fdl6_layout.c:40` - `if (fdl6_is_r8g8_layout(layout) || (num_planes == 2 && layout->plane == 1))` -> 16x8 block; `fdl6_layout.c:84-89` gives that class `pitchalign = 1`, `heightalign = 32`.
+
+Ways it stops being true:
+- `image_is_r8g8()` reads **plane 0** and the **base VkFormat**. For NV12 plane 0 is Y8 (`cpp == 1`) -> false, while `fdl6_layout.c:40` forces plane 1 into the special class whatever the copy addresses.
+- Pair `NV12 plane 1` -> `R8G8_UINT` image created with `MUTABLE_FORMAT` (so `is_mutable`, gen3/a8xx): clause evaluates `false != false` -> no staging; swap clause silent; else-branch takes `src_format = dst_format` and reinterprets a 16x8-block, `pitchalign=1` plane as a normal `cpp=2` layout (`pitchalign=2`, `heightalign=16`). Mis-addressed read **and** write.
+- Pre-0018 this pair staged: the unqualified `image_is_r8g8(src) != image_is_r8g8(dst)` gave `false != true`. This patch introduced the regression.
+- Same blindness at level scope: the whole ladder reads `layout[0]`, `fdl_tile_mode()`/`fdl_ubwc_enabled()` answer per level.
+- `is_mutable` requires `ubwc_all_formats_compatible` (`tu_formats.cc:391-397`), so A740 cannot reach it; the regression is on gen3/a8xx, same shipped binary.
+
+### 2. A mutable image with no format list never asks the tiling question - **0014 (+0050, 0064), high, class A/B**
+
+State claimed at `tu_image.cc:576-579`: "a no-list mutable image still loses UBWC. Only the tiling predicates below are answered with the class". Claimed again at `tu_formats.h:61-68` (0050): "tu_image_init() and the format query both ask this ... so the two cannot disagree about a mutable create".
+
+Both are false. `ubwc_list` stays NULL (`tu_image.cc:561`) and `tu6_mutable_format_list_ubwc_compatible()` returns **true** for NULL (`tu_formats.cc:80-83`). Every branch that could set `is_mutable`, `ubwc_enabled = false` or `force_linear_tile` sits inside `if (!tu6_mutable_format_list_ubwc_compatible(...))` (`tu_image.cc:582`) -> skipped. Consequences:
+- The compat class built at `tu_image.cc:568-574` is **dead code in the create**: it is read only inside the skipped block.
+- On A740 `vkCreateImage(RGBA8, MUTABLE_FORMAT, no list, sampled|attachment)` -> `TILE6_3` + UBWC + `is_mutable == false`. The query answers SUCCESS (`tu_formats.cc:978` asks only for sparse) and `VkImageCompressionPropertiesEXT` reports compressed storage.
+- A view from the other swap class (legal: no list => the whole compat class; the class holds both `R8G8B8A8_*` = WZYX and `B8G8R8A8_*` = WXYZ) reads the stored words in a channel rotation, not the spec's bit reinterpretation. The 0050 commit message records that reading as measured ("was measured to read the words transposed").
+- The query answers with the class (`tu_formats.cc:416`), the create with NULL -> the invariant the header states is the one that does not hold. Only an explicit list keeps the two in step.
+- Same machinery, permissive fallback: `tu6_mutable_compat_class()` returns 0 when the class exceeds `compat_list[64]` (`tu_formats.cc:355`), and `tu_mutable_format_list_or_class()` turns that into "no list" - whose first consequence at `tu_formats.cc:421` is "keeps its tiles". The comment calls that the conservative answer. Today's 32-bit class is 59 fd6-present formats; 6 slots of margin.
+
+### 3. One compat-table answer, four questions; two new rows unqualified - **0018 + 0011 + 0012, high, class A**
+
+`fd6_ubwc_compat_mode()` (`freedreno_ubwc.h:34`) is asked:
+1. `tu6_mutable_format_list_ubwc_compatible` -> `tu_image.cc:582` - whether a UBWC image may exist at all;
+2. `tu_formats.cc:901-908` - whether `DRM_FORMAT_MOD_QCOM_COMPRESSED` + a mutable list may be imported;
+3. `fd6_ubwc_formats_compatible` -> `tu_clear_blit.cc:3881-3887` (new in 0018) - whether a copy may skip staging;
+4. `src/gallium/drivers/freedreno/a6xx/fd6_resource.cc:154-158` `valid_ubwc_format_cast` - zink/fd6 image-view casts. None of 0006/0011/0012 mentions consumer 4.
+
+Ways the widened rows stop being true:
+- 0011 returns `FD6_UBWC_R16_INT` / `FD6_UBWC_A2B10G10R10_INT` **unconditionally**, while every other snorm row in the same switch is gated on `ubwc_unorm_snorm_int_compatible`, and `ubwc_possible()` (`tu_image.cc:349-353`) still refuses UBWC for snorm on parts without it, with the reason written in the code ("snorm and unorm are UBWC incompatible for special values such as all 0's or all 1's prior to a740"). On gen1 (a630/a650 - same .so) `R16_SNORM` now carries a compat type, so `{R16_UNORM, R16_SNORM}` keeps UBWC where the driver's own rule says the pair is not compatible.
+- 0012 maps `PIPE_FORMAT_R32_FLOAT -> FD6_UBWC_R32_INT` and deletes upstream's note "a630 blob allows these, but not a660. When is it legal?" - gen2 **is** the a660 family. Same merge for `R16G16_FLOAT`, `R16G16B16A16_FLOAT`, `R32G32_FLOAT`, `R32G32B32A32_FLOAT`. The stated justification is layout identity; the property being claimed is compression identity. The cited measurement is a copy readback, not render-through-one-view/read-through-the-other.
+- Since 0018, a wrong row no longer costs only a staging buffer on the copy path - the same row decides (1) and (2), i.e. whether compressed storage is created. A wrong answer there is silently wrong texels.
+
+### 4. A demotion plus a chosen/forced UBWC modifier meet only at a debug `assert` - **0064 (+0009/0010), high, class D/E**
+
+`tu_image.cc:629-634` sets `force_linear_tile = true` from the mutable list; `tu_image.cc:694-697` turns that into `tile_mode = TILE6_LINEAR`; `tu_image.cc:707-711` then reads:
+
+```c
+   if (modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED) {
+      assert(!force_linear_tile);
+      ubwc_enabled = true;
+```
+
+Ways it stops being true: shipped builds define `NDEBUG`, so the assert is gone and the create proceeds with `ubwc == true` over `tile_mode == TILE6_LINEAR`, and `fdl6_layout_image()` computes UBWC metadata geometry for a linear data layout - in memory the driver does not own when `plane_layouts` is set (`tu_image.cc:745-757`).
+- Modifier sources: turnip picks `QCOM_COMPRESSED` itself from the app's modifier list (`tu_image.cc:999-1004`); explicit-modifier imports take it from the app (`tu_image.cc:1005-1010`); the AHB path takes it from gralloc (`tu_image.cc:1023-1031`).
+- The refusal for this combination exists **only** in the query, and only for `VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT` (`tu_formats.cc:901-908`). For an AHB import the app never supplies the modifier, so there is nothing to query - the driver cannot tell the app that its list and gralloc's UBWC choice conflict.
+- 0064 widened the demote set: `tu6_format_list_has_swaps()` now counts the base format's swap, so `R8G8B8A8_UNORM + {B8G8R8A8_UNORM}` demotes where it previously kept tiles.
+
+### 5. The sparse gate was lifted; only tile mode was put back - **0051 + 0004, medium, class C**
+
+State: `tu_formats.cc:941-981` + `tu_device.cc:501` advertise sparse residency for every 2D single-plane format; `tu_image.cc:829-834` is the only create-side check and it asks one question (`layout[i].tile_mode != TILE6_3`).
+
+Ways it stops being true: `tu_GetPhysicalDeviceSparseImageFormatProperties2()` reuses the properties query and then admits any sample count that query lists - `tu_image.cc:1313` `if (!(pFormatInfo->samples & props->sampleCounts))` - so the driver now reports a granule for samples 2/4/8 on gen2 (`fdl_get_sparse_block_size`, `freedreno_layout.c:96-110`). Before 0004/0051 the gen2 gate made the whole function return zero properties. Multisampled sparse images are not creatable, so this is a granule table for a case that cannot exist and was never exercised; `tu_bind_sparse_image()`'s own `assert(sparse_width % macrotile_width == 0)` (`tu_image.cc:1713`) has no non-UBWC guard either, and sparse images are always non-UBWC (`tu_image.cc:335-336`).
+
+### 6. Query approves a create the same patch refuses - **0051, medium, class A**
+
+State: the patch's own gate table ("CTS asks the query first, gets SUCCESS, and then cannot create the image") claims that failure mode is closed.
+Way it stops being true: `tu_image.cc:527-531` demotes on `extent.width < 16` with `VK_IMAGE_USAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR`. `VkPhysicalDeviceImageFormatInfo2` carries no extent and the sparse block (`tu_formats.cc:941-981`) rejects `FRAGMENT_DENSITY_MAP` but not `FRAGMENT_SHADING_RATE_ATTACHMENT`. Sparse + FSR-attachment + an 8-pixel-wide image -> SUCCESS from the query, `VK_ERROR_FEATURE_NOT_PRESENT` from the create. The mode of failure moved, it was not removed: `force_linear_tile` has more writers than the query can see.
+
+### 7. The new refusal is thrown away by two requirement queries - **0051, medium, class C**
+
+`tu_image.cc:1442` and `tu_image.cc:1460` (`tu_GetDeviceImageMemoryRequirements`, `tu_GetDeviceImageSparseMemoryRequirements`) build `struct tu_image image = {0}` and discard the result of `TU_CALLX(device, tu_image_init)(...)`. When 0051's new `VK_ERROR_FEATURE_NOT_PRESENT` fires (`tu_image.cc:834`), both answer **VK_SUCCESS with `size = 0`, `alignment = 0`** and a zeroed mip tail from the zeroed layout. The temp image is never `vk_image_destroy`ed either. `vkGetDeviceImageMemoryRequirements` is the only way to size a sparse binding before the create, so the app is handed a zero-size answer for an image it cannot create. Fix: check the result and return zero-count / early-out.
+
+### 8. One `image_is_r8g8`, two meanings after 0018 - **0018, medium, class B**
+
+`image_is_r8g8()` has two consumers. `tu_clear_blit.cc:3872-3873` qualifies it with `!layout[0].is_mutable`. `tu_clear_blit.cc:5275-5286`, the `QCTDD12766770_r8g8_fc_alignment` GPU-fault quirk, calls the same function unqualified. On a part where `is_mutable` is set, the copy path says "normal `cpp=2` storage" and the clear path says "the r8g8 class, apply the fast-clear workaround" about the same image. Today the divergence costs a generic clear (the quirk is the conservative direction); the shape is the one where the next edit picks the other way. 0018 also dropped the comment explaining the rule it changed (`tu_clear_blit.cc:3805-3808` survives, its `!=` semantics no longer describe the code).
+
+### 9. NV12 + mutable tiling answered twice, with opposite answers - **0009, medium, class A**
+
+`tu_image.cc:588-601` (0009): drop UBWC only, "the plane geometry does not depend on which view reads it ... so the tiling stays". `tu_formats.cc:429-431`, twelve lines of the same file below the function that decides demotion:
+
+```c
+   if (format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM)
+      return true;   /* forces linear */
+```
+
+`tu6_mutable_format_list_forces_linear()` therefore asserts the opposite of the create. It is dead only by an unrelated accident: the sparse block refuses `vk_format_get_plane_count(info->format) > 1` first (`tu_formats.cc:950`). Anyone giving that predicate a second consumer gets the wrong answer for NV12, and the patch left both statements in the tree unmarked.
+
+### 10. "One layout" returned without comparing the layout - **0010, low, class A**
+
+`tu_formats.cc:246-250`: if no member has more than one channel, `swaps_are_uniform()` returns true **before** the loop that checks `block.bits`, `block.width`, `block.height`. The comment is exact about what was proven - channel order - but the caller (`tu_image.cc:629-634`, `tu_formats.cc:447-449`) reads it as "one tiled layout describes the list". A malformed list of single-channel formats with mixed block sizes therefore keeps tiles: the compat gate only turns UBWC off (`FD6_UBWC_R32_INT` vs `FD6_UBWC_R16_INT`), nothing rejects a block-size mismatch in an explicit list at create. Spec-illegal input, so a wrong-texel outcome rather than a fault - but the driver's last line of defence here is a predicate that short-circuits the check. `ref_format == PIPE_FORMAT_NONE` should still run the block-shape comparison.
+
+---
+
+## Per patch
+
+```
+0004: 1 finding  - F5, gate lifted for every 2D single-plane format, MSAA granules now reported
+0005: clean      - it only removes demotions, and the kept-tiled case is checked against block bits,
+                   block shape, per-channel swizzle and channel size (tu_formats.cc:253-278); it asks
+                   the swap with TILE6_LINEAR, the stricter basis, since a tiled image forces WZYX
+                   (fd6_format_table.c:404-405)
+0006: clean      - gated on ubwc_unorm_snorm_int_compatible exactly like its neighbour rows, and the
+                   merged set stays inside the B8G8R8A8 family: same block size, same swap, same
+                   swizzle, so it can change UBWC and never the tiled layout. Its exposure is the
+                   shared three-consumer issue counted under 0011/0012/0018
+0009: 1 finding  - F9
+0010: 1 finding  - F10
+0011: 1 finding  - F3: rows returned unconditionally, so R16_SNORM gets a compat type on the parts
+                   where ubwc_possible() (tu_image.cc:349-353) still forbids snorm + UBWC
+0012: 1 finding  - F3: R32_FLOAT -> R32_INT deletes the a660 note, on the a660-family device the
+                   stack ships on; verified by copy readback, not by a mixed-view render
+0014: 1 finding  - F2: the compat class it builds in tu_image_init (568-574) is unreachable, and the
+                   comment at 576-579 states the opposite of what the gate at 582 does
+0016: clean      - both spellings evaluate identically on the ship device (is_mutable always false),
+                   and where they can differ the image's own layout is the only correct argument to
+                   is_swapped_format()
+0017: clean      - same; and !dst.ubwc || dst.is_mutable is exactly the MUTABLEEN promise the
+                   hardware makes for that image
+0018: 3 findings - F1 (regression: a pair that staged before now reinterprets across tile classes),
+                   F3 (adds a fourth load-bearing consumer to the compat table), F8
+0050: 1 finding  - F2: it is the commit that writes the false invariant into tu_formats.h:61-68; the
+                   assert it adds (tu_image.cc:771) covers is_mutable => TILE6_3 only, never the
+                   converse, so the gen2 state it describes is unchecked
+0051: 3 findings - F5, F6, F7
+0064: 2 findings - F4 (widened the demote set feeding assert(!force_linear_tile)), F2 (kept the
+                   NULL short-circuit while the message claims the base is always in the comparison:
+                   with no list there is no comparison at all)
+```
+
+Two notes that bear on the whole family, kept out of the findings because no code is wrong on the
+ship device: turnip in Mesa 27 has no CCU fast clear (no `pristine`, no fast-clear value registers),
+so the int<->float merges in 0011/0012 have no clear-value encoding hazard here - the remaining risk
+is the compression metadata itself; and `Z32_FLOAT` staying `FD6_UBWC_UNKNOWN_COMPAT` while
+`FD6_UBWC_R32_FLOAT` is added but unused means no depth format can reach any of the widened rows.

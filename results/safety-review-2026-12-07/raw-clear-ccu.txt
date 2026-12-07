@@ -1,0 +1,111 @@
+Reviewer: subagent session ses_db3ef7163ffeKebuMnXNl7Qtpw ("Audit clear/CCU/generic-clear patches").
+Instrument: docs/a740-safety-lens.md (copy handed to the reviewer as /tmp/opencode/safety-lens.md).
+Tree audited: /var/home/armada/opencode/mesa27-amble0065, branch candidate-0071, HEAD 22358ac37db.
+This file is the reviewer's report verbatim. It is HYPOTHESES: each finding is confirmed or
+refuted in the code before anything narrows the driver (docs/a740-safety-lens.md, "Verifying a
+finding"). My verdicts are in docs/a740-safety-review-2026-12-07.md, not here.
+
+---8<---
+
+## Findings
+
+`src/freedreno/vulkan/tu_pass.cc:1926`: **high**: class A (with E). `tu_setup_dynamic_inheritance()`
+builds `cmd_buffer->dynamic_pass` and never assigns `pass->generic_clear` -
+`tu_render_pass_cond_config()` is called only at `tu_pass.cc:1407` and `tu_pass.cc:1919`. 0008 replaced
+the device-wide `props.has_generic_clear` with this field at three read sites, and one of them is
+`tu_clear_blit.cc:6193` (`if (cmd->state.pass->generic_clear && ...)` in `tu_CmdClearAttachments`),
+which a render-pass-continue secondary reaches with `state.pass == &cmd->dynamic_pass` set at
+`tu_cmd_buffer.cc:4758`. The secondary therefore chooses generic-vs-gmem clear from a field the primary
+never set and never propagates: `tu_CmdExecuteCommands` flushes only the primary's caches
+(`tu_cmd_buffer.cc:6640-6646`). A generic-clear pass (primary decided `generic_clear = true`) gets a
+gmem clear from the secondary, so the store at pass end writes back gmem that was never loaded or
+cleared. Class B also applies: `tu_cmd_buffer.cc:4648` memsets only `state`, not `dynamic_pass`, so
+`vkResetCommandBuffer` + re-record through the other inheritance path carries the previous recording's
+value. The code cannot see the primary's gate decision, nor the secondary's own reset. Fix: assign
+`pass->generic_clear = false` in `tu_setup_dynamic_inheritance()`, the conservative choice lines 1975
+and 1993 already make for `cond_load_allowed`/`cond_store_allowed`.
+
+`src/freedreno/vulkan/tu_clear_blit.cc:3274`: **medium**: class B. 0013 defers its clean
+(`cmd->state.cache.flush_bits |= TU_CMD_FLAG_CCU_CLEAN_COLOR | TU_CMD_FLAG_WAIT_FOR_IDLE`) to the next
+flush point, and the only end-of-command-buffer emitter of that field is guarded out:
+`tu_cmd_buffer.cc:5634` `if (!cmd_buffer->state.pass || cmd_buffer->state.suspend_resume == SR_IN_CHAIN
+|| ...)`. For a command buffer that ends with `state.pass` set - a pass-continue secondary, where
+`state.pass` is assigned at `tu_cmd_buffer.cc:4758` and a secondary never runs `vkCmdEndRenderPass` to
+clear it - the block at 5628-5631 flushes only `renderpass_cache`, so the bit dies with the secondary
+while its copy packets are inlined into the primary. A later blit reader in the same submit then reads
+pre-copy memory, which is the exact defect 0013 fixes. No legal reproduction was found because it needs
+`vkCmdCopyBufferToImage2` recorded into a continued pass; the guard is wrong either way. Fix: flush
+`state.cache` at `tu_EndCommandBuffer` regardless of `state.pass`, or merge
+`secondary->state.cache.flush_bits` in `tu_CmdExecuteCommands`.
+
+`src/freedreno/vulkan/tu_pass.cc:599`: **medium**: class A. The gate's only input is
+`if (att->load || att->load_stencil)`, a per-attachment load-op test, but the driver treats other
+routes to "this pass consumes pre-existing memory" as load-bearing: `tu_cmd_buffer.cc:7074` keeps the
+sysmem path alive for `cmd->state.subpass->unresolve_count`, and `tu_pass.cc:1399-1403` zeroes
+`att->load`/`att->load_stencil` for `!att->gmem` attachments *before* the gate runs at 1407. A pass
+with no load op that still resolves existing content - a depth/color aperture unresolve, or a
+`VK_RENDERING_RESUMING_BIT` continuation whose content survives from the suspending pass - keeps
+`generic_clear = true` and emits the generic clear at `tu_cmd_buffer.cc:7279` beside that resolve, the
+combination 0008's own comment says loses the bottom band. The code cannot see per-subpass unresolves
+or the resuming flag; the probe set (`clear-load-load`, `one-load-nodraw`, `two-clear-nodraw`) has
+neither. Fix: fold `subpass->unresolve_count` and the resuming bit into the predicate.
+
+`src/freedreno/vulkan/tu_clear_blit.cc:6552`: **medium**: class A.
+`use_generic_clear_for_image_clear(cmd, iview->image)` (`tu_clear_blit.cc:5276-5286`, device-wide
+`info->props.has_generic_clear`) still decides *inside* a pass: it converts `BLIT_EVENT_STORE` into
+`BLIT_EVENT_STORE_AND_CLEAR` and emits `RB_RESOLVE_CLEAR_COLOR_DW0` with
+`aspect_write_mask_generic_clear` (6570-6576), reached from the store path at
+`tu_clear_blit.cc:7420`/`7423` whenever `attachment->clear_mask` is set - including on a pass whose
+`pass->generic_clear` is false and whose `clear_mask` came from `vkCmdClearAttachments` rather than a
+load op. 0008's `freedreno_devices.py` hunk switches `has_generic_clear` on for A740, so this site is
+newly live, and the per-pass gate does not cover it. Shape the code cannot see: loadOp=LOAD plus
+`vkCmdClearAttachments` plus STORE. Fix: test `cmd->state.pass->generic_clear` at 6552 as 6193 does.
+
+`src/freedreno/vulkan/tu_clear_blit.cc:2418`: **low** (candidate 0033): class B.
+`event_blit_setup(cs, buffer_id, att, BLIT_EVENT_CLEAR, clear_mask, emit_common)` makes
+`RB_RESOLVE_GMEM_BUFFER_INFO`+`RB_RESOLVE_CNTL_0` (2349-2357) a caller obligation with nothing
+recording it: `tu7_generic_layer_clear(..., emit_setup=true, emit_common=false)` at 6389/6395 (and
+6093/6099 under the patch) emits `RB_RESOLVE_OPERATION` against whatever `samples` field the previous
+`event_blit_setup(…, true)` left in the CP state. Only two call sites satisfy it today, and the value
+is correct only because both callers hoist to the same attachment. Fix: keep the flag internal (a small
+struct or an assert on a per-attachment sequence counter) instead of a bool parameter.
+
+`src/freedreno/vulkan/tu_clear_blit.cc:3624`: **low**: class B. `tu_copy_image_to_buffer_finish()`
+emits no clean, so the shipped 0013 covers only buffer->image (`tu_clear_blit.cc:3274`), while
+`patches/0013-turnip-blit-dont-swallow-ccu-clean.patch` describes uniform coverage including
+`a7xx_flush_blit_dst()` and `TU_ACCESS_BLIT_DST_CCU_COLOR` - both absent from this tree (`grep` = 0
+hits in `src/freedreno/`). Anyone auditing the patch file rather than the tree will believe
+image->buffer and every CCU-reading blit are covered. Fix: re-export the patch from the shipped commit,
+or ship the image->buffer hunk.
+
+## Verdicts
+
+0008: 4 findings (one high: `tu_pass.cc:1926`; also 599, 6552, plus the `tu_pass.cc:1399-1403`
+      ordering that feeds finding 3)
+0013: 2 findings
+0015: clean - `done_flushes` (`tu_cmd_buffer.cc:2624-2630`) masks exactly the events the A7XX prologue
+      emits immediately above (`tu_cmd_buffer.cc:2593-2596`: `FD_CCU_INVALIDATE_COLOR`,
+      `FD_CCU_INVALIDATE_DEPTH`, `FD_CACHE_INVALIDATE`, WFI at 2597), leaves the invalidates the
+      prologue does not perform (`CACHE_INVALIDATE_GMEM`, `CCHE_INVALIDATE`,
+      `BINDLESS_DESCRIPTOR_INVALIDATE`, `WAIT_FOR_ME`) pending, and `tu_init_hw` runs only for a
+      primary command buffer on the general queue (`tu_cmd_buffer.cc:4687-4690`), so no secondary or
+      other queue can lose an invalidate.
+0019: clean - the inlined body (`tu_clear_blit.cc:5880-5952`) keeps the retained per-plane
+      `clear_gmem_attachment()` packets identical, the one merged `tu_resolve_group` per call still
+      fits the ID budget (color `color_buffer_id++ % 8` at 5105-5107 against VK_MAX_COLOR_ATTACHMENTS,
+      depth/stencil on fixed `0x8`/`0x9` at 5100-5103), and the group is closed at 5961, so no
+      `CCU_RESOLVE` is left without `CCU_END_RESOLVE_GROUP`.
+0021: clean - `depth_buffer_id`/`stencil_buffer_id`/`write_mask` (5885-5902) are functions of
+      `att->format` and `attachments[j].aspectMask` only, both loop-invariant, and the D32S8 per-plane
+      write mask is still the literal `0xf` it was before (5941, 5945), so no per-rect value is folded
+      across a writer.
+0025: clean - `tu7_generic_clear_state_init()` (2463-2487) resolves each ID under the same aspect
+      guards as the per-layer calls it replaced (`tu_clear_blit.cc:6388`/`6394`), so `buffer_id` and
+      the `FD_CCU_RESOLVE` that consumes it stay paired, and depth/stencil IDs are constants (5100-5103),
+      not counter-derived, so hoisting cannot reorder them.
+0026: clean - the hoist applies only to single-plane attachments (`6071-6075`, `6367-6371`) and stays
+      inside the `tu_cs_set_writeable(cs, true)` window (6042/6112) that
+      `_tu_create_fdm_bin_patchpoint` asserts on (`tu_cmd_buffer.h:1022`); the per-layer packets
+      (`RB_RESOLVE_SYSTEM_BUFFER_INFO`, `RB_RESOLVE_GMEM_BUFFER_BASE`, `FD_CCU_RESOLVE` at 2379-2397)
+      are untouched, so packet order for layer 0 is byte-identical.
+0033: 1 finding
