@@ -100,4 +100,51 @@ Verdict
    mesa-25.1.  Removing an unexplained upstream wait on the strength of pixel gates is a fork
    decision, not an established safe one.
 
+Origin of the wait: found, and it is not arbitrary
+--------------------------------------------------
+A partial clone (`--filter=blob:none`) of mesa, then
+
+  git log --oneline --reverse -S "RM6_BIN_RENDER_END" -- src/freedreno/vulkan/tu_cmd_buffer.cc
+
+returns exactly one commit, and its diff adds the wait and the marker in the same hunk:
+
+  b6432a6c66ed9cb0a1d613b2b1dbee61bf1de721
+  Jonathan Marek, 2022-12-01
+  "freedreno/a6xx: add missing USES_GMEM flag and BIN_RENDER_END markers"
+
+  Add USES_GMEM flag to indicate that GMEM is in use, so that preemption can know it needs save
+  and restore GMEM contents.
+  The missing BIN_RENDER_END markers are also added, their purpose is to clear the USES_GMEM flag
+  once GMEM is no longer in use.
+
+  +   tu_cs_emit_wfi(cs);
+  +
+  +   tu_cs_emit_pkt7(cs, CP_SET_MARKER, 1);
+  +   tu_cs_emit(cs, A6XX_CP_SET_MARKER_0_MODE(RM6_BIN_RENDER_END));
+
+MR https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/30544, which also touches
+fd6_gmem.cc for the same reason.
+
+So the wait exists to close the GMEM-live window after the tile's stores have landed: the marker is
+what clears USES_GMEM, and the wait makes sure the stores are done before that flag says GMEM is no
+longer in use.  It is a protocol wait, added for preemption, and the missing comment in today's
+tree is a comment that was never written, not one that was lost.
+
+That converts the scope question into a question about the kernel half of the protocol:
+
+  - a6xx/a7xx: the kernel sets USES_GMEM and SKIP_SAVE_RESTORE unconditionally and therefore never
+    saves GMEM, which is consistent with never switching inside a binned batch.  Removing the wait
+    there does not break the protocol; it relies on the kernel not exploiting the window, which is
+    what the trace above shows it does not do.
+  - a8xx: the kernel enables RB_CONTEXT_SWITCH_GMEM_SAVE_RESTORE and leaves the three control
+    values zero, i.e. it does act on the window.  The wait is load-bearing there by construction.
+  - KGSL: unknown level, unknown save/restore.  Turnip cannot tell from `has_preemption`, which is
+    false both when preemption is off and when the backend never asked.
+
+A gate of the form `CHIP != A7XX` is therefore wrong in both directions: it restores the wait on
+A6xx, where the kernel half matches A7xx, and it keeps the removal on A8xx, where the kernel half
+does not.  The condition the evidence supports is "keep the wait where the kernel can save GMEM,
+and where the backend cannot answer" - a compile-time `CHIP == A8XX` plus a runtime "this knl knows
+the answer" flag, not a generation proxy.
+
 Generated-by: LLM
