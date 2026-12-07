@@ -626,6 +626,68 @@ no file of the release set creates a new source file).  The undefined dynamic sy
 **Not executed on a device** - no Bionic runtime here - and the release notes say so; the
 first device run of this library is the user's own.
 
+## Provenance of `27.0.0-devel-p68` (published 2026-12-07)
+
+The first Linux release since the line reset.  `p67` was staged and never published, so this
+is that line plus the fold, published under its own number rather than resurrecting a staged
+artefact.
+
+| staged asset | sha256 |
+|---|---|
+| `Turnip_27.0.0-devel_p68.zip` | `3b3fb41bf3a3056d231707d452c1c7762aa36899676f72864a870792cba2332f` |
+| `turnip-p68-source-bundle.tar.gz` | `140b405672e76cad8781fb9b131cbd5cd06f1d7e5cca9b82c93ec767afec65c5` |
+
+Library: `sha256 eb889f042d9a621d0acb9e93c7569ab31ec53ce1d2a417f9f2e44f08552b81f5`, 11 228 144
+bytes, Mesa `27.0.0-devel (git-8629d43e6b)` @ `adb5358d556`, aarch64 + MSM KMD, built against a
+Vulkan 1.4 header request.  Built twice from the same tree (`out/p68`, `out/p68-rebuild`) with
+identical `.so` hashes (checklist 2).  Ship line: branch `release-27.0.0-p68` @ `8629d43e6b3`,
+tree `0dda762f8ef88a56d26bb6645a6751e06420063d`.  `vulkaninfo` on these bytes reports
+`deviceName = Turnip Adreno (TM) 740`, `apiVersion = 1.4.368`, `driverVersion = 26.99.99`.
+
+Bundle installed before publishing (checklist 7): the 40 files of
+`patches/RELEASE-STACK.txt` - the list `scripts/build-line.sh ours` composes, which is
+`patches/RELEASE-STACK.txt` exactly - apply to `adb5358d556` with plain `git apply`, no
+`--3way` and no fuzz, and the applied diff is
+`2cf2b7523ccd80eaf54691c45e8ce3a69a8bf6e3cd68a915bcce3207c2857790` over 20 files.  That is the
+same hash as the tracked line diff `git diff adb5358d556 0ba8f0bd6e6`, so this bundle
+reconstructs the ship line from the patches alone and not from a remembered tree.
+
+What is on the line: the p65 lineage plus `0063` (the clock lock), `0066`/`0067` (WINE and
+DGC-off-by-default), `0064`, and the folded `0061` (an `image->layout` field plus its
+maintenance), rewritten on 2026-12-07 from candidate `0069` at final scope - it patches the
+four files of the `0056`/`0057`/`0060`/`0049` pair it replaces.  `0034`, `0040` and `0042`
+remain in the repository as records of exports that were merged into `0068` and must not be
+added back; `0061` is in that state too, as a candidate.  The Android gralloc import
+(`0901`/`0903`) is out of this path: the release is a Linux driver and its `0902` is now
+`#ifdef __ANDROID__`-inert for `DRI_PLATFORM_ANDROID`.  The published
+`27.0.0-devel-android-p67` predates that split and still ships `0901` + `0902`; the next
+Android release, built with `scripts/build-line.sh android`, will not.
+
+Difference from the staged `p67` bytes (`out/p67-h`, library `ae55b8ca7c22f617…`): one comment
+block in `tu_cmd_buffer.cc` - the rationale for the `0061` fold, 24 inserted and 7 deleted
+lines, no code.  The two libraries differ in 136 bytes, 49 of them the immediate of an AArch64
+`mov wN, #imm16`, each raised by exactly 17: those are the `__LINE__` constants of
+`tu_locheader` (`tu_util.h:116`), shifted by the 17 net lines, plus the build-id note.  No
+opcode changed.  Because the delta is comment-only, the whole `p67` gate set applies to these
+bytes unchanged: the region-hoist prices (`results/region-hoists-p67.log`, 7/7), the LRZ tile
+probe 11/11, `scripts/tile-resolve-gate.sh` in both `TU_CCU_FASTPATH` modes, and the RP_CHECK
+render-pass hashes.
+
+Gates run on `out/p68` directly:
+
+- ship suite 94 cases, every line byte-identical to `results/test-p67-ship.log` apart from the
+  driver path - `results/test-p68-ship.log`, with provenance in its header;
+- the probe battery, 21 probes, 19 PASS.  `a740-clear-attachments-probe` (a clear value not
+  visible through a D24S8 input attachment, and a non-constant colour clear) and
+  `a740-pass-continue-clean-probe` (`VK_SUBPASS_CONTENTS_CONTINUE`) FAIL, and FAIL the same way
+  on the unpatched baseline `out/stock27` and on the published `p67-h` bytes: probe-shape
+  artefacts, not regressions of this line, recorded rather than silenced;
+- `grep -rn "TU_IMG_INV\|TU_B2I_SYNC"` on the tree: nothing (checklist 1).
+
+Timings on this machine are taken with the GPU held at 680 MHz (`mobiclock` does not support
+`--set-devfreq` on this kernel; `min_freq`/`max_freq` plus the `performance` governor do), so
+clock numbers quoted from the benchmarks in the patch headers are 680-MHz numbers.
+
 ## Publishing
 
 The release is created over the API, so it needs a token; SSH alone can push
@@ -660,3 +722,5 @@ that the release points at a commit that exists on the remote.
 | `27.0.0-devel-p63` | 04.12.2026 | the p62 stack plus 0062 (was candidate 0043): the multi-layer slow GMEM store defers its CCU clean to after the layer loop. 34 patches, same base `adb5358d556`, `.so` `4bbd4fb62879` built three times byte-identical, sparse and layout suite 94/94 on exactly that library plus both layer probes byte-exact, CTS not run. Priced on this base before shipping: -0.96% gpu_ns at 8 layers/517x293, -1.04% and -7.63% at 16 layers, neutral at 4 layers and in every SYSMEM control - `results/bench-0062-cp-store.log`, packets `results/rd-0062-counts.log`. Renumbered 0043 -> 0062 so the sorted apply order keeps it after 0048 - see "Provenance of `27.0.0-devel-p63`". |
 | `27.0.0-devel-p64` | 04.12.2026 | the same 34 patches as p63, text-only: the NV12 comment and the `TU_DEBUG=perf` message in 0009 now describe what 0009 does (UBWC off, tiles kept), with 0014 and 0050 re-exported because their hunks sit in that comment's context. `.so` `304b3e86fee3` built twice byte-identical, 94/94 on exactly that library - `results/test-p64-ship.log`. No behaviour or measurement change. |
 | `27.0.0-devel-p65` | 04.12.2026 | the p64 stack plus 0064 (a mutable image's own format counts in its format-list layout decision): 35 patches, same base `adb5358d556`, `.so` `40859994d9c1` built twice byte-identical, sparse and layout suite 94/94 on exactly that library, CTS not run, no timing claim - the gate is byte-exactness (`results/fmt-list-base-0064.log`, `results/test-p65-ship.log`). First release on the squashed history; the tags and assets of the rows above were deleted on 2026-12-04 and are not downloadable - see "Provenance of `27.0.0-devel-p65`". |
+| `27.0.0-devel-android-p67` | 06.12.2026 | the line reset: at the maintainer's request every published release was deleted (`p65`, the four `bisect-*` groups, `bisect-clean`, `android-both`) and one release was created for Android from the folded line - 42 files, the 40 of the release set with the rewritten `0008` plus `android/0901` + `android/0902`, `.so` `ac1fcd942975`, Bionic + KGSL, api target 35, `minApi` 28. Not executed on a device, and the notes say so. The releases that carried the generic-clear wrong-colour bug (backlog item 10) are gone. |
+| `27.0.0-devel-p68` | 07.12.2026 | first Linux release since the reset: the 40 files of `patches/RELEASE-STACK.txt` on `adb5358d556` - the p65 lineage plus `0063`, `0064`, `0066`/`0067` and the folded `0061` - with the Android gralloc import kept out of the path. `.so` `eb889f042d9a`, built twice byte-identical; applied diff `2cf2b7523ccd`, the same hash as the tracked line diff, so the bundle rebuilds the shipped tree from the patches alone. Ship suite 94/94 byte-identical to the staged p67 log; probe battery 19/21, the two FAILs reproduced on the unpatched baseline; the only difference to the staged p67 bytes is a comment block. Timings taken with the GPU locked at 680 MHz. |

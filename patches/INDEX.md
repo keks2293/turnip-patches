@@ -143,6 +143,10 @@ gap is a decision:
 - `0043` was renamed `0062` when it joined the release set, which is why a number
   from further along the line had to be taken for it.
 - `0063` was withdrawn before it was released.
+- `0901` and `0903` were the imported Adreno-Tools gralloc/AHB work and its import
+  checks. They were built into `27.0.0-devel-android-p67` and withdrawn from the
+  recipes on 2026-12-07: no measured difference (docs/a740-safety-review-2026-12-07.md).
+  `patches/android/0902`, which is upstream cross-build fixes only, stays.
 - The next free number is `0072` (the highest in use, `0071`).
 
 `patches/diag/` numbers are a separate series and may repeat a release number -
