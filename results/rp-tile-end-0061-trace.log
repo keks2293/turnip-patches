@@ -81,18 +81,14 @@ Verdict
    :377-379, "TODO: make this configurable?"), so the hardware is told not to switch while GMEM is
    live and not to save it.
 
-3. The generation axis is therefore not "A7XX vs the rest".  Two facts point the other way:
-   a6xx and a7xx share the same three settings, and chips below A7xx do not enable preemption by
-   default at all (the parameter's own help text).  A8xx is the one generation with a different
-   mechanism: a8xx_preempt_hw_init() leaves preempt_level/uses_gmem/skip_save_restore at zero and
-   enables RB_CONTEXT_SWITCH_GMEM_SAVE_RESTORE (a8xx_preempt.c:141), i.e. it can switch with GMEM
-   live and save it - and its preemption support is new enough to have had a preempt_record_size
-   bug that faults when it saves GMEM.
+3. There is no kernel-side difference between the generations to key a scope on (see the correction
+   at the end of this file - an earlier revision of this paragraph claimed there was, and it was
+   wrong).  The same init path sets the same three values on a6xx, a7xx and a8xx, so the only
+   defensible scope is "measured", not "a chip whose kernel half differs": none does.
 
-4. Consequently a `CHIP != A7XX` gate would restore the wait on A6xx for no measured reason and
-   give back the 8.4-18% there.  If 0061 is scoped at all, the scope the evidence supports is
-   "restore the wait where the kernel saves and restores GMEM" (A8xx), not "restore it everywhere
-   we did not measure".
+4. Consequently the honest scope is the measured configuration and nothing more.  Restoring the
+   wait elsewhere is not a regression - it is what upstream ships today - so a positive test
+   (`CHIP == A7XX && the backend reports the preemption level`) loses only a win we never proved.
 
 5. What this does not settle: whether the wait is load-bearing for something other than
    preemption.  Upstream main still emits it unconditionally before RM6_BIN_RENDER_END
@@ -132,19 +128,33 @@ tree is a comment that was never written, not one that was lost.
 
 That converts the scope question into a question about the kernel half of the protocol:
 
-  - a6xx/a7xx: the kernel sets USES_GMEM and SKIP_SAVE_RESTORE unconditionally and therefore never
-    saves GMEM, which is consistent with never switching inside a binned batch.  Removing the wait
-    there does not break the protocol; it relies on the kernel not exploiting the window, which is
-    what the trace above shows it does not do.
-  - a8xx: the kernel enables RB_CONTEXT_SWITCH_GMEM_SAVE_RESTORE and leaves the three control
-    values zero, i.e. it does act on the window.  The wait is load-bearing there by construction.
+  - a6xx/a7xx/a8xx: the kernel sets USES_GMEM | SKIP_SAVE_RESTORE for every chip with more than
+    one ring, because a6xx_gpu_init() calls a6xx_preempt_init() (a6xx_gpu.c:2796) and a8xx_gpu_funcs
+    uses that same init - the three values are not per-generation.  a6xx_preempt_hw_init() also
+    writes RB_CONTEXT_SWITCH_GMEM_SAVE_RESTORE_ENABLE = 1 (a6xx_preempt.c:160), and a8xx does the
+    same in its own init (a8xx_preempt.c:141).  So all three declare "GMEM is live, do not save it"
+    and are expected not to switch inside a binned batch.  A8xx differs in register layout, the
+    keepalive vote and the postamble, not in this protocol.
   - KGSL: unknown level, unknown save/restore.  Turnip cannot tell from `has_preemption`, which is
     false both when preemption is off and when the backend never asked.
 
-A gate of the form `CHIP != A7XX` is therefore wrong in both directions: it restores the wait on
-A6xx, where the kernel half matches A7xx, and it keeps the removal on A8xx, where the kernel half
-does not.  The condition the evidence supports is "keep the wait where the kernel can save GMEM,
-and where the backend cannot answer" - a compile-time `CHIP == A8XX` plus a runtime "this knl knows
-the answer" flag, not a generation proxy.
+There is therefore no generation whose kernel half justifies keeping the wait for a documented
+reason.  The condition the evidence supports is "remove it only where it was measured, keep what
+upstream ships everywhere else", plus the runtime question of whether the backend answered at all:
+a compile-time `CHIP == A7XX` and a "this knl knows the answer" flag, not a guess about hardware.
+
+Correction, same day
+--------------------
+An earlier revision of this section claimed that a8xx leaves preempt_level/uses_gmem/
+skip_save_restore at zero and therefore saves GMEM, and singled it out for the wait.  That was
+wrong, and the check that refutes it is two lines: a6xx_preempt_init() is called from
+a6xx_gpu_init() (a6xx_gpu.c:2796), and a8xx_gpu_funcs.init is a6xx_gpu_init, so the same 1/1/1 is
+written for a8xx; a6xx_preempt_hw_init() enables the GMEM save/restore register on a6xx as well
+(a6xx_preempt.c:160).  The a8xx preempt_record_size bugfix thread ("faults in cases where
+preemption needs to save GMEM contents") describes the same protocol, not a different one.
+
+What survives from the correction: a8xx preemption is newer code that has had a bug of its own,
+which is a reason to prefer the status quo there - but that is the "only measured" rule again, not
+a claim about the mechanism.
 
 Generated-by: LLM
