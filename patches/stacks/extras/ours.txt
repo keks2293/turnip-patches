@@ -1,0 +1,3 @@
+# The `ours` path adds nothing: the release set of patches/RELEASE-STACK.txt is the whole
+# recipe.  This file exists so the three paths are enumerated in one place and a reader can
+# see that the default path carries no third-party patch at all.

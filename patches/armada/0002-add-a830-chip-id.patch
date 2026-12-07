@@ -16,19 +16,27 @@ KGSL base `0x44050000`. The old form is kept next to it as
 (`image-build/build.sh`, Mesa 26.2.3) applies that one; the rebase is
 recorded in docs/archive/mesa-27-rebase.md.
 
+Re-anchored on 2026-12-07 onto 27.0.0-devel adb5358d556. The hunk had stopped
+applying, to the base and to the ship line alike, because upstream added
+`GPUId(chip_id=0x44050100, ... 831) # KGSL` after `0x44050001` and that row
+was the hunk's trailing context; the id this patch adds was still missing.
+The content is unchanged - one row - only the context and the line numbers
+moved, and `git apply --check` on adb5358d556 is what the armada path of
+scripts/build-line.sh checks before every build.
+
 Not testable here: no A830 on the bench, the A740 does not read these ids.
 The change is a table row in freedreno_devices.py; the generated
 freedreno_dev_info.h is what carries it into the driver.
 
 diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
-index a1ec052..27e20ea 100644
+index daf63f36629..0a1cc62f64c 100644
 --- a/src/freedreno/common/freedreno_devices.py
 +++ b/src/freedreno/common/freedreno_devices.py
-@@ -1503,6 +1503,7 @@ add_gpus([
+@@ -1569,6 +1569,7 @@ add_gpus([
  add_gpus([
          GPUId(chip_id=0xffff44050000, name="Adreno (TM) 830"),
-         GPUId(chip_id=0xffff44050001, name="Adreno (TM) 830v1"),
+         GPUId(chip_id=0xffff44050001, name="Adreno (TM) 830"),
 +        GPUId(chip_id=0x44050000, name="Adreno (TM) 830"), # KGSL
          GPUId(chip_id=0x44050001, name="Adreno (TM) 830"), # KGSL
+         GPUId(chip_id=0x44050100, name="Adreno (TM) 831"), # KGSL
      ], A6xxGPUInfo(
-         CHIP.A8XX,

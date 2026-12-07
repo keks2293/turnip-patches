@@ -1,3 +1,9 @@
+# WITHDRAWN 2026-12-07, kept as a record. The Android path is composed now:
+# `scripts/build-line.sh android` = patches/RELEASE-STACK.txt + patches/stacks/extras/android.txt,
+# which is the release set plus 0902 only. 0901 and 0903 were dropped the same day (no difference
+# seen on the device), so this 43-entry list is no longer any recipe - it is what out/android-p68
+# (`out/android-both-p68` at the time) was built from, and the files it names exist only in the
+# git history now.  The p66 and p67 snapshots next to it stay as the records they are.
 # Android artefact, p68 line: the p67 stack plus 0903, the aimapper import checks of
 # docs/a740-safety-review-2026-12-07.md. Published release stays android-p67 until a device run.
 # Android stack p67: the release set of p67 (40 files: the 36 of p66 plus the four

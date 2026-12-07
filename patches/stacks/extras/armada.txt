@@ -1,0 +1,9 @@
+# The `armada` path: the release set plus the device-image patches.  Applied after the release
+# set, in this order.  0002 is the Mesa 27 form (0002-add-a830-chip-id.patch); the rpm image
+# build of image-build/build.sh, which packages Mesa 26.2.3, takes the -mesa26 form instead -
+# that pipeline is packaging, not one of these three paths.
+# Verified 2026-12-07 with git apply --check, after the 40 files of patches/RELEASE-STACK.txt,
+# onto adb5358d556.
+armada/0001-disable-turnip-sparse-sync.patch
+armada/0002-add-a830-chip-id.patch
+armada/0003-ir3-disable-bindless-ubo-const-lowering.patch

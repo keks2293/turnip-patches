@@ -52,8 +52,18 @@ What follows is my verification, finding by finding, in the order the actions we
 ## 0901 (the published Android artefact): three holes fixed, four recorded
 
 All seven findings confirmed in code. The three that need no device to fix became
-`patches/android/0903-android-gralloc-aimapper-import-checks.patch` (requires 0901; new stack
-`patches/stacks/android-both-p68.txt` = `android-both-p67` + 0903):
+`patches/android/0903-android-gralloc-aimapper-import-checks.patch` (requires 0901; the stack
+`patches/stacks/android-both-p68.txt` of that hour was `android-both-p67` + 0903).
+
+**Withdrawn later the same day, at the user's decision.** No difference was seen on the device with
+the import, so it is out of the Android build path: `scripts/build-line.sh android` composes the
+release set plus `patches/android/0902` only, and the two files named above were deleted from
+`patches/android/`. What is *not* undone: the branch `android-both-p68` (commit `df88f50d6a6`), the
+library built from it and quoted below, the older `android-both*` branches and the tag
+`27.0.0-devel-android-p67`. The analysis stays, because three of the seven findings are properties of
+that imported code rather than of this repository's arrangement, and the next fork bump imports the
+same functions: a hole that is documented and not built is still better than one that has to be found
+again.
 
 1. **int64 to int without a check** (`u_gralloc_aimapper.c`, the plane loop). The mapper reports
    `offsetInBits`/`strideInBits` per plane as int64 from another process;
@@ -288,9 +298,10 @@ each is a lead rather than a conclusion:
 
 ## Decisions and open items
 
-1. **0903 is the one change that ships regardless of the others**: it is the only artefact anyone
-   else can run, and it removes three ways for another process's numbers to become an address in our
-   mapping. It needs the same treatment as any release (notes: unmeasured on device).
+1. **0903 shipped into one artefact and was then withdrawn with the import it fixes** (see the status
+   note in its section). The trade to keep in mind, if the import is ever rebuilt: those three checks
+   remove ways for another process's numbers to become an address in our mapping, and no other change
+   in this review touches a code path anyone outside this bench can run.
 2. **0071 is a product decision, not an open defect.** The five-pass gate exists, every arm passes
    it, and the only build that fails anything fails the shape where the *first* write is skipped -
    which the memo never does. Either fold it into p68 on that evidence, or hold it; the price

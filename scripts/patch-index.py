@@ -392,17 +392,24 @@ def build(facts, lint, tested):
                  f"\n- `patches/diag/` ({len(diag)}) - instrumented builds that prove a hypothesis or"
                  "\n  price a mechanism. Index and verdicts: `patches/diag/README.md`."
                  f"\n- `patches/armada/` ({len(image)}) - device-image patches, substituted into the"
-                 "\n  mesa spec by `image-build/build.sh`. Not driver work, never in a bundle:"
-                 "\n  `patches/PATCHES.md`."
-                 f"\n- `patches/android/` ({len(android)}) - the two files the Android artefact needs"
-                 "\n  and a Linux build cannot compile at all: `-Dplatforms=android` is what pulls in"
-                 "\n  the gralloc and AHB code. In `patches/stacks/android-both.txt`, built by"
-                 "\n  `scripts/build-turnip-android.sh`, never in a release: `docs/build.md`.")
+                 "\n  mesa spec by `image-build/build.sh`, and the extras of the `armada` build path."
+                 "\n  Not driver work, never in a bundle: `patches/PATCHES.md`."
+                 f"\n- `patches/android/` ({len(android)}) - the cross-build fixes the Bionic artefact"
+                 "\n  needs and a Linux build cannot compile at all: `-Dplatforms=android` is what pulls"
+                 "\n  in the gralloc and AHB code. The extras of the `android` path, never in a Linux"
+                 "\n  release: `docs/build.md`.")
     lines.append(f"- `patches/external/` ({len(external)} `.patch` files, plus the python editors"
                  "\n  that shipped with them) - verbatim copies of another project's patches, kept so"
                  "\n  an import can be re-diffed against its source. No recipe here applies them:"
                  "\n  `patches/external/adreno-tools-v40/FILES-SHA256.txt` is their identity, and what"
-                 "\n  we took from that set is `patches/android/0901`.")
+                 "\n  we took from that set (`patches/android/0901`, and its follow-up 0903) was dropped"
+                 "\n  on 2026-12-07: no difference was seen on the device with them. Both files stay in"
+                 "\n  the git history, as do the branches and the tag built with them.")
+    lines.append("")
+    lines.append("Three build paths, one list: `scripts/build-line.sh <ours|armada|android>` builds"
+                 "\n`patches/RELEASE-STACK.txt` - the release set, which is the whole of the `ours` path"
+                 "\n- then the extras of `patches/stacks/extras/<path>.txt`. `stack-compose.sh` prints"
+                 "\nthe list; `build-line.sh --apply-only` lands it in a scratch tree and stops.")
     lines.append("")
     if tested:
         lines.append("`applies onto the base` is computed by `git apply --check` in a clean tree:"
@@ -485,13 +492,15 @@ def build(facts, lint, tested):
                             lambda named, written, rel: written + (
                                 f"; {rel}" if rel else "")),
                    "Android artefact (never in a Linux release)", CANDIDATE_COLS)
-    lines.append("The Android pair is all that artefact class has beyond the release set, so it is"
+    lines.append("One file is all the Android path adds beyond the release set, so it is"
                  " tabulated here rather than in a document of its own: the recipe, and the checks"
                  " that decide whether a library is an Android driver, are in `docs/build.md`.")
     lines.append("")
     lines.append("Diagnostic and image patches are indexed where they are explained:"
                  " `patches/diag/README.md` (what each probe isolates and what it answered)"
                  " and `patches/PATCHES.md` (where the four image patches come from).")
+    used = sorted(int(n[:4]) for n in names + cand if n[:4].isdigit())
+    nxt = used[-1] + 1 if used else 1
     lines += ["", "## Numbering", "",
               "The `00NN` numbers are this repository's queue, not upstream's: a commit in the mesa",
               "fork carries no number. A number is never reused, so the sequence has gaps and each",
@@ -504,17 +513,18 @@ def build(facts, lint, tested):
               "- `0043` was renamed `0062` when it joined the release set, which is why a number",
               "  from further along the line had to be taken for it.",
               "- `0063` was withdrawn before it was released.",
-              "- The next free number is `0065`.",
+              f"- The next free number is `{nxt:04d}` (the highest in use, `{used[-1]:04d}`).",
               "",
               "`patches/diag/` numbers are a separate series and may repeat a release number -",
               "`0028-`, `0029-` and `0031-` each name two diagnostic files - because nothing orders",
               "them and no release contains them.",
               "",
               "`patches/android/` is a third series, numbered `09NN`: it belongs to the Android "
-              "artefact of `scripts/build-turnip-android.sh`, its order comes from "
-              "`patches/stacks/android-both.txt`, and no Linux release or source bundle contains "
-              "it. `0901` is the imported work, `0902` the cross-build fixes that file needs, so "
-              "the two travel together.",
+              "artefact of `scripts/build-line.sh android`, its order comes from "
+              "`patches/stacks/extras/android.txt`, and no Linux release or source bundle contains "
+              "it. `0902` is all that path adds beyond the release set since `0901` (the imported "
+              "gralloc and AHB work) and `0903` (its import checks) were dropped on 2026-12-07; both "
+              "stay in the git history, with the branches and the tag built from them.",
               "",
               "## Applying the set", "",
               "Sorted file name order is the release order, and the release order is what a bundle"
@@ -569,9 +579,9 @@ def main():
         andr = [os.path.join("android", f) for f in
                 sorted(os.listdir(os.path.join(pdir, "android")))
                 if f.endswith(".patch")]
-        # The android pair is a stack of its own, tested in that order: 0902 goes onto 0901,
-        # and the release set is behind both because patches/stacks/android-both.txt puts it
-        # there. Without these the column would say "not on this base" about files that do.
+        # The android files are tested as the build path lays them: in the order of
+        # patches/stacks/extras/android.txt, with the release set behind them. Without these the
+        # column would say "not on this base" about files that do.
         targets += [(os.path.basename(a), os.path.join(pdir, a),
                      [os.path.join(pdir, b) for b in andr[:i]] +
                      [os.path.join(pdir, p) for p in names])

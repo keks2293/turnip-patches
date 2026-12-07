@@ -3,9 +3,11 @@
 Provenance of the three **ArmadOS image patches**, which live in
 [`armada/`](armada/) and are **not** part of a Turnip release: they are
 substituted into the mesa RPM spec by `../image-build/build.sh` when the device
-image is built (see `../image-build/README.md`). Patches 0004 and up are the
-driver stack — see the README; they are applied to the source tree and they are
-what a release carries.
+image is built (see `../image-build/README.md`), and the extras of the `armada`
+build path (`../scripts/build-line.sh armada`, `stacks/extras/armada.txt`), which
+is the Mesa 27 form of the same thing: the release set plus these three. Patches
+0004 and up are the driver stack — see the README; they are applied to the source
+tree and they are what a release carries.
 
 Patches are applied on top of the version pinned in `../image-build/BASE.env`.
 Each entry's `source` is an upstream URL pinned to a commit, or `armada` if it
@@ -19,7 +21,11 @@ modified.
   `0cc0e786e096dca8cfd88d7088ab7e1a0147d045`
 - `patches/armada/0002-add-a830-chip-id.patch`
   source: https://github.com/ROCKNIX/distribution/blob/e485495a942daba186d4a8543e18a1ad09c9a5d5/projects/ROCKNIX/packages/graphics/mesa/patches/SM8750/0001-add-a830-chip-id.patch
-  notes: modified — ported from ROCKNIX, chip-id additions verbatim
+  notes: modified — ported from ROCKNIX, chip-id additions verbatim. Re-anchored
+  2026-12-07 onto `adb5358d556`: the hunk had stopped applying to the base and to
+  the ship line alike because upstream added the `0x44050100` (830 family, KGSL)
+  row that was its trailing context, and the id this patch adds was still missing.
+  One row either way.
 - `patches/armada/0002-add-a830-chip-id-mesa26.patch`
   the Mesa 26.2.3 form of the same patch, kept for the image recipe, which pins
   26.2.3; upstream 27 rejects it (`git apply --check` fails, and two of its

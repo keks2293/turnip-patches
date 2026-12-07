@@ -14,11 +14,15 @@ reproduces.
 
 Each of the four is claimed for the NDK's clang 21, and this repository builds with the
 distro's clang (image-build/Containerfile.android-cross says why), so the set is what was
-tested: no round has been built with one of the four removed. Both 0901 and this file apply
-onto the base on their own - `scripts/patch-index.py` computes that - and
-patches/stacks/android-both.txt keeps 0901 first because that is the order upstream derives
-them in. They are useful together: without this file the cross build does not compile,
-without 0901 the imported Android work is not in the driver.
+tested: no round has been built with one of the four removed. This file goes onto the base on
+its own - `git apply --check` on adb5358d556, re-run 2026-12-07 by `scripts/build-line.sh
+android --apply-only` - which is what lets it stand alone now that 0901, the imported gralloc
+and AHB-UBWC work it used to travel with, is out of the Android path: no difference was seen on
+the device, and the artefact then carries no forked gralloc code. The record of what that import
+did is docs/a740-safety-review-2026-12-07.md.
+
+What is claimed and what is measured: upstream says the cross build does not compile without this
+file, and no round here has removed one of the four to test that, so treat the four as one unit.
 
 
 diff --git a/include/android_stub/cutils/native_handle.h b/include/android_stub/cutils/native_handle.h

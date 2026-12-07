@@ -44,10 +44,16 @@ if [[ -n "$(git status --porcelain)" ]]; then
 fi
 
 for number in "$@"; do
-    matches=("$dir"/${number}-*.patch)
-    [[ -e "${matches[0]}" ]] || die "no patch matching $number in $dir"
-    [[ ${#matches[@]} -eq 1 ]] || die "$number matches ${#matches[@]} files: ${matches[*]##*/}"
-    patch="${matches[0]}"
+    if [[ -f "$dir/${number}.patch" ]]; then
+        # Exact name, with or without a directory: a variant path names files outside patches/
+        # (android/0902-...), whose stem does not end in a number followed by a dash.
+        patch="$dir/${number}.patch"
+    else
+        matches=("$dir"/${number}-*.patch)
+        [[ -e "${matches[0]}" ]] || die "no patch matching $number in $dir"
+        [[ ${#matches[@]} -eq 1 ]] || die "$number matches ${#matches[@]} files: ${matches[*]##*/}"
+        patch="${matches[0]}"
+    fi
 
     # --check first: git apply is all-or-nothing per invocation, but the message says which
     # hunk failed, which is the information needed to resolve it against a moved upstream.
@@ -58,6 +64,10 @@ for number in "$@"; do
     fi
 
     git apply "$patch"
+    # `-a` alone does not stage a file the patch creates, and a commit missing a new file is
+    # exactly the silent drift this script exists to prevent (no release-set patch adds a file
+    # today, so nothing has caught it yet).
+    git add -A
     # The commit message is the patch header. Drop the mail-style trailer block and the
     # diffstat that format-patch would have produced; keep prose and Relations.
     msg="$(awk '

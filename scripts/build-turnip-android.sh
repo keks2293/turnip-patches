@@ -19,7 +19,7 @@
 # report can become a stack trace, and the loader does not care about the size.
 #
 # Usage: build-turnip-android.sh <stack-file> <slug> [ndk-dir]
-#   stack file  patches-relative list, applied in order onto the base commit below
+#   stack file  patches-relative (or absolute) list, applied in order onto $BASE
 #   slug        names the branch (android-<slug>), the build dir and out/android-<slug>/
 set -euo pipefail
 REPO=/var/home/armada/opencode/turnip-patches
@@ -31,6 +31,10 @@ BUILD=${BUILD:-/tmp/opencode/android-build}
 OUTROOT=${OUTROOT:-/var/home/armada/opencode/out}
 IMG=localhost/mesa-build-fedora44-android-cross
 stack="$1"; slug="$2"
+# An absolute stack path is accepted as well, so scripts/stack-compose.sh can hand over a
+# composed list without a copy being placed in the repository.
+[[ "$stack" = /* ]] && STACK_FILE="$stack" || STACK_FILE="$REPO/$stack"
+[[ -f "$STACK_FILE" ]] || { echo "no stack file $STACK_FILE" >&2; exit 1; }
 NDKROOT=${3:-/var/home/armada/opencode/android-ndk-r29}/toolchains/llvm/prebuilt/linux-x86_64
 [[ -d "$NDKROOT/sysroot/usr/include/android" ]] || { echo "no NDK sysroot at $NDKROOT" >&2; exit 1; }
 
@@ -40,10 +44,10 @@ git checkout -f "$BASE" -q; git clean -qdf
 while read -r name; do
     [[ "$name" =~ ^#.*$ || -z "$name" ]] && continue
     git apply "$REPO/patches/$name"
-done < "$REPO/$stack"
+done < "$STACK_FILE"
 git add -A
 git -c user.name="Ruslan Mitkov" -c user.email="rusik2293@gmail.com" \
-    commit -qm "android stack $slug ($(grep -c '\.patch$' "$REPO/$stack") patches on $BASE)" || true
+    commit -qm "android stack $slug ($(grep -c '\.patch$' "$STACK_FILE") patches on $BASE)" || true
 sha="$(git rev-parse HEAD)"
 git branch -f "android-$slug" HEAD
 echo "tree $slug at $sha"

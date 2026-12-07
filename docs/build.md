@@ -136,6 +136,42 @@ nm -D --undefined-only /tmp/opencode/mesa27-build/src/freedreno/vulkan/libvulkan
   | grep -q drmGetVersion && echo "KMD=msm, ok"
 ```
 
+## Three build paths, one patch list
+
+The driver ships three ways and they differ only in which extras go on top of the release set:
+
+| path | extras | artefact | recipe |
+|---|---|---|---|
+| `ours` | none | glibc/MSM `.so`, the release line | `scripts/build-line.sh ours 68` |
+| `armada` | `patches/stacks/extras/armada.txt`: the three device-image patches | glibc/MSM `.so` with the image workarounds | `scripts/build-line.sh armada 68` |
+| `android` | `patches/stacks/extras/android.txt`: `android/0902` | Bionic/KGSL library | `scripts/build-line.sh android 68` |
+
+`scripts/stack-compose.sh <path>` prints the list - `patches/RELEASE-STACK.txt`, then the extras -
+and `build-line.sh` lays it onto a worktree of its own under `/var/home/armada/opencode/trees/`,
+builds it, and writes `BUILD.txt` next to the artefact with the stack file, the sha256 of the
+stack, the sha256 of `git diff <base>` of the applied tree, and the sha256 of the `.so`: the four
+numbers that tie a library to patch files (`docs/release.md`, "Provenance"). The glibc paths get
+one commit per patch file, so `git log` on the line reads as the patch list.
+
+Two rules the design encodes:
+
+- **The release set is written once.** `patches/stacks/android-both.txt` carried its own copy of
+  the 40 files and had fallen behind the release set by five of them - 0066 and the four
+  multi-region hoists - without anything noticing. A full copy belongs only in a per-release
+  snapshot (`patches/stacks/android-both-p66.txt`, `-p67.txt`), because a snapshot is meant to stop
+  moving; those two stay as the record of two published artefacts, and `android-both.txt` and its
+  p68 twin were replaced by the composed path.
+- **Nothing but the extras differs, and that is checkable in seconds.** `--apply-only` lands a
+  path's list in the shared scratch tree and stops. Run after touching any patch file. The first
+  run found two things: `armada/0002` had stopped applying to the base and to the line alike
+  (upstream added the `0x44050100` 831 KGSL row that was the hunk's trailing context; re-anchored,
+  content unchanged), and the composed `ours` list reproduces the ship line exactly - the diff of
+  the applied tree equals `git diff adb5358d556 0ba8f0bd6e6`, sha256
+  `2cf2b7523ccd80eaf54691c45e8ce3a69a8bf6e3cd68a915bcce3207c2857790`.
+
+`build-line.sh` gates nothing: the gates of `docs/release.md` apply to whatever the path changed,
+and the commands to run next are printed at the end.
+
 ## Android build (a different artefact class)
 
 `scripts/build-turnip-android.sh` produces the library that an Android Vulkan loader opens.
@@ -158,9 +194,21 @@ headers from clang 21 works; the script proves the pair compiles and links a sha
 before meson runs.
 
 ```sh
-scripts/build-turnip-android.sh patches/stacks/android-both.txt both
-# tree android-both at <sha>, android api 35, ~8 min cold at -j2, out/android-both/
+scripts/build-line.sh android 68          # = build-turnip-android.sh <composed list> p68
+# tree android-p68 at <sha>, android api 35, ~8 min cold at -j2, out/android-p68/
 ```
+
+The path has been `patches/RELEASE-STACK.txt` + `android/0902` since 2026-12-07. Before that it
+also carried `0901` (the imported gralloc and AHB-UBWC work of Adreno-Tools-Drivers v40) and `0903`
+(the import checks written against it); no difference was seen on the device with them, so the
+artefact now contains no forked gralloc code, only upstream's AHB path. The files, the branches
+`android-both*` and the tag `27.0.0-devel-android-p67` are kept as built, and what the import did
+to safety is recorded in `docs/a740-safety-review-2026-12-07.md`.
+
+`android/0902` is not part of that import and stays: four edits to upstream files that the Bionic
+cross build needs (`buffer_handle_t` as `void*` in the stub header, two casts, and dropping
+`-Werror=gnu-empty-initializer` for NDK clang r29). It applies onto the base on its own, which
+`scripts/build-line.sh android --apply-only` re-checks.
 
 The API level is the highest one the NDK has a clang wrapper for (r29: 35 for aarch64) and is
 also `-Dplatform-sdk-version`. Flags otherwise match upstream's recipe (`-Degl=disabled`,
