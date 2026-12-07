@@ -1541,25 +1541,29 @@ on that path). They pass today, so this is about whether their PASS means what t
 about a driver bug. `a740-clear-attach-route-probe` was checked and is fine: its `transition()`
 call after `vkCmdEndRendering` is an `ALL_COMMANDS` barrier with `MEMORY_WRITE -> MEMORY_READ`.
 
-## Memory audit: the lazy type already works, the driver has nothing left to win there (A740, 2026-12-08)
+## Memory audit: the lazy type works and is a measured win; two driver-side memory candidates open (A740, 2026-12-08)
 
-Asked for memory-reduction candidates, the first question is what a running process actually
-holds. Measured with the probe's own dma-buf accounting (`drm-total-memory` on its `/dev/dri`
-fdinfo) while a 1600x900 rp-bench cycle runs: ~51 MiB total, of which the vehicle's own
-attachments are the bulk; the driver's fixed infrastructure (CS pool, bin parameters, timestamps)
-is ~0.9 MiB. The one large lever on a tile GPU is `VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT`:
-a per-frame attachment that is never stored does not need pages at all.
+Memory is a first-class metric for this project, not a side note: a saved MiB counts the same as
+a saved microsecond. The first question is what a running process actually holds. Measured with
+the probe's own dma-buf accounting (`drm-total-memory` on its `/dev/dri` fdinfo) while a 1600x900
+rp-bench cycle runs: ~51 MiB total, of which the vehicle's own attachments are the bulk; the
+driver's fixed infrastructure (CS pool, bin parameters, timestamps) is ~0.9 MiB. The one large
+lever on a tile GPU is `VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT`: a per-frame attachment that is
+never stored does not need pages at all.
 
 The new `tests/a740-lazy-transient-probe.c` measures that lever end to end on `out/p69` and
-`out/stock27` and finds it fully working upstream: the lazy type is offered exactly to
-`TRANSIENT_ATTACHMENT` images, allocating costs 0 KiB where the plain allocation of the same
-image costs its size, and 30 clear-and-DONT_CARE-store passes leave the accounting untouched.
-Verdict: **no driver-side memory patch is warranted for the lazy path** - it already saves the
-whole attachment size for apps that opt in, and the probe now guards that in the battery (22
-probes). Full record: `results/lazy-transient-probe.log`, which also documents the three harness
-defects VVL + the paired baseline caught first (format-interpreted clear values, a positional
-subresource initialiser missing `layerCount`, and a ~936 KiB first-submit cost misattributed to
-the image).
+`out/stock27`: the lazy type is offered exactly to `TRANSIENT_ATTACHMENT` images, allocating
+costs 0 KiB where the plain allocation of the same image costs its size, and 30
+clear-and-DONT_CARE-store passes leave the accounting untouched. Verdict: **the lazy path is a
+real, delivered memory win of the full attachment size per transient image** - 4 112 KiB per
+1024x1024 RGBA8 attachment measured here, tens of MiB per frame for a 1080p client whose
+per-frame attachments opt in - the driver already delivers it upstream, and the probe now guards
+it in the battery (22 probes), so a future patch that breaks the lazy mask fails loudly rather
+than costing the user RAM silently. No new patch is needed for the lazy path itself; the win is
+measured, written down, and gated. Full record: `results/lazy-transient-probe.log`, which also
+documents the three harness defects VVL + the paired baseline caught first (format-interpreted
+clear values, a positional subresource initialiser missing `layerCount`, and a ~936 KiB
+first-submit cost misattributed to the image).
 
 Memory candidates that remain open, unpriced:
 

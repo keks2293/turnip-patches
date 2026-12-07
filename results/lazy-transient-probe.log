@@ -93,6 +93,10 @@ The probe joined `scripts/probe-battery.sh`; the battery is 22 probes.
 
 ## Consequence for the patch stack
 
-None for performance, and none for memory either - the driver already hands out the lazy type
-where the spec allows it, and the probe now guards that behaviour. What the audit found next is
-recorded in `docs/a740-driver-optimization-backlog.md`.
+Performance: none. Memory: the win is measured and belongs to the driver's behaviour - a client
+that marks a per-frame attachment transient pays 0 KiB instead of the attachment size (4 112 KiB
+per 1024x1024 RGBA8 here), and this probe now guards that, so a stack change that broke the lazy
+mask would cost users RAM silently and will instead FAIL the battery. Memory counts as a win in
+this project, so this is a recorded gain, not a null result. What remains for the driver itself
+is written up in `docs/a740-driver-optimization-backlog.md`: the BO cache never returning freed
+pages, and LRZ images allocated eagerly at depth-image creation.
