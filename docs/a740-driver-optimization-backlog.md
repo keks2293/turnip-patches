@@ -1586,3 +1586,23 @@ Memory candidates that remain open, unpriced:
   allocated eagerly. 0071 made its *clearing* once per image; its *allocation* still happens at
   image creation whether the image ever forfeits or not. Small per image, but it makes a
   depth-heavy allocation set ~1/16 larger than depth alone.
+
+## Readback-dependency audit of the remaining instruments (A740, 2026-12-08)
+
+Follow-up to `results/d32s8-attach-clear-probe.log`: the three instruments whose readbacks were
+flagged as "no dependency visible at the read site" were audited.
+
+* `tests/a740-rp-bench.c` - legal: the readback transition carries `COLOR_ATTACHMENT_OUTPUT /
+  COLOR_ATTACHMENT_WRITE -> TRANSFER / TRANSFER_READ` (its `xition` helper, ~line 600 and the
+  copy path ~line 696). Its PASS means what its name says.
+* `tests/a740-tile-resolve-probe.c` - legal: same access pair before `vkCmdCopyImageToBuffer`
+  (~line 405); the `SPLIT_CB` arm's cross-submit read stays sound because the barrier makes the
+  writes available before the first submit ends and same-queue execution order is guaranteed.
+  Its PASS means what its name says.
+* `tests/a740-secondary-tessellation-suspend-probe.c` - was the third case of the d32s8 class:
+  the final readback transitioned `COLOR_ATTACHMENT_OPTIMAL -> TRANSFER_SRC` with
+  `srcAccessMask = 0` from `TOP_OF_PIPE`, so the attachment write was never made available - a
+  data race per spec that passed only because this driver flushes at pass end (and VVL is silent:
+  no VUID for missing availability). Fixed with a dedicated `transition_to_read` carrying the real
+  dependency; PASS on p70, p69 and `out/stock27` before and after the fix, so the probe verdicts
+  recorded against it stand and now rest on a legal shape.

@@ -242,6 +242,36 @@ transition(struct ctx *c, VkCommandBuffer cb, VkImage image,
                         0, 0, NULL, 0, NULL, 1, &barrier);
 }
 
+/* The readback-side transition, with the dependency this probe used to lack: a
+ * layout transition makes only ALREADY-AVAILABLE writes visible (spec 1.4), so
+ * reading the attachment after the render pass needs the attachment write in
+ * srcAccessMask, exactly as results/d32s8-attach-clear-probe.log established for
+ * a740-clear-attachments-probe and a740-rp-bench already does here. Before this,
+ * the probe's final copy read through a TOP_OF_PIPE/srcAccessMask=0 transition:
+ * a data race per spec that only ever passed because this driver flushes at pass
+ * end - a driver-behaviour pin, not evidence an app may do this. PASS with the
+ * real dependency means what the name says. */
+static void
+transition_to_read(struct ctx *c, VkCommandBuffer cb, VkImage image,
+                   VkImageLayout old_layout, VkImageLayout new_layout)
+{
+   (void) c;
+   VkImageMemoryBarrier barrier = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+      .oldLayout = old_layout,
+      .newLayout = new_layout,
+      .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+      .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+      .subresourceRange = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                            .baseMipLevel = 0, .levelCount = 1,
+                            .baseArrayLayer = 0, .layerCount = 1 },
+      .image = image,
+   };
+   vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        0, 0, NULL, 0, NULL, 1, &barrier);
+}
+
 static int
 test_tessellation_suspend(struct ctx *c)
 {
@@ -555,7 +585,7 @@ test_tessellation_suspend(struct ctx *c)
    vkCmdEndRendering(primary);
 
    STEP("transition-to-src");
-   transition(c, primary, image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+   transition_to_read(c, primary, image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
    VkBufferImageCopy copy = {
       .imageSubresource = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
