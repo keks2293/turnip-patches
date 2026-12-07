@@ -1218,8 +1218,8 @@ What is still open, in the order the evidence ranks it:
        recover nothing at RP_AREA=1, where the 3.3 points are.
    `results/depth-readback.log`.
 
-7. **A per-image "LRZ memory is initialised" bit** (measured 2026-12-06, ship-candidate
-    `patches/candidate/0071-turnip-lrz-memory-initialised-memo.patch`; from item 6):
+7. **A per-image "LRZ memory is initialised" bit** (measured 2026-12-06, shipped in
+    27.0.0-devel-p69 as `patches/0071-turnip-lrz-memory-initialised-memo.patch`; from item 6):
    give `struct tu_image` one bit meaning "the LRZ buffers of this image hold
    depth consistent with the depth buffer", write the whole LRZ image on the
    first clear that needs it and skip `tu6_clear_lrz()` on every later one.  It is

@@ -6,9 +6,9 @@ itself says about its dependencies. The reasoning and the measured numbers are
 in each patch header, and the record of a measurement is the log in the last
 column: this table is a map, not a summary.
 
-- `patches/*.patch` (40) - the release set, applied in the order of
+- `patches/*.patch` (41) - the release set, applied in the order of
   `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries.
-- `patches/candidate/` (15) - measured, not shipped, in no release.
+- `patches/candidate/` (14) - measured, not shipped, in no release.
 - `patches/diag/` (30) - instrumented builds that prove a hypothesis or
   price a mechanism. Index and verdicts: `patches/diag/README.md`.
 - `patches/armada/` (4) - device-image patches, substituted into the
@@ -31,7 +31,7 @@ Three build paths, one list: `scripts/build-line.sh <ours|armada|android>` build
 - then the extras of `patches/stacks/extras/<path>.txt`. `stack-compose.sh` prints
 the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 
-10 further names do not resolve and are reported as advisory: they are in an archived report or a dated audit section, they name a patch file that was deleted on purpose (see Numbering above), or they are paths in another project's tree.
+11 further names do not resolve and are reported as advisory: they are in an archived report or a dated audit section, they name a patch file that was deleted on purpose (see Numbering above), or they are paths in another project's tree.
 
 ### Release set - Image layout, formats and UBWC compatibility
 
@@ -49,6 +49,7 @@ the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 | **0050-turnip-format-decision-naming** | Name the layout question that ubwc_all_formats_compatible was answering twice. | n/a | — | `results/nv12-0009-ab.log` |
 | **0051-turnip-sparse-consistency-combined** | Keep sparse residency self-consistent: one tile mode, one question answered once. | n/a | — | `tests/a740-sparse-layout-gate-probe.c` `docs/a740-driver-optimization-backlog.md` |
 | **0064-turnip-mutable-list-base-format** | A mutable image is its own format too: answer layout questions about {base} U list | n/a | `0004`, `0005`, `0050` | `results/fmt-list-base-0064.log` `results/fmt-list-base-gate-table.log` `results/test-p65-ship.log` `tests/a740-format-list-base-probe.c` |
+| **0071-turnip-lrz-memory-initialised-memo** | turnip: remember that an image's LRZ memory has been written | n/a | — | `results/lrz-memo-0071.log` `results/lrz-stale-clear-probe.log` `results/rp-lrz-area.log` `scripts/tile-resolve-gate.sh` |
 
 ### Release set - Copy, clear and resolve
 
@@ -116,7 +117,6 @@ the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 | **0065-turnip-bin-ambles-per-submit** | cmd: register the bin-preamble ambles once per submit instead of per command buffer | n/a | `adb5358d556`; — | `results/rp-many-cb-amble-hoist.log` `results/rp-many-cb-prologue.log` `docs/a740-driver-optimization-backlog.md` `patches/diag/0035-amble-hoist-probe-arms.patch` |
 | **0069-turnip-gmem-store-layer-setup** | Hoist the invariant CP_BLIT store setup out of the GMEM store layer loop. | n/a | the current line; — | `results/region-hoists-p67.log` |
 | **0070-turnip-generic-clear-pass-gate** | SUPERSEDED 2026-12-06: folded into 0008 at review, shipped inside | n/a | the current line; gates 0008 (its device flag governs only out-of-pass clears from here); 0025 and 0026 remain valid inside the gated shape; evidence and the full investigation… | `results/lrz-stale-clear-probe.log` `scripts/tile-resolve-gate.sh` `tests/a740-lrz-tile-probe.c` |
-| **0071-turnip-lrz-memory-initialised-memo** | turnip: remember that an image's LRZ memory has been written | n/a | the current line; — | `results/lrz-memo-0071.log` `results/lrz-stale-clear-probe.log` `results/rp-lrz-area.log` `scripts/tile-resolve-gate.sh` |
 
 A candidate that names another line is a file kept as it was measured: that commit is the tree it was written against, so the `applies onto the base` column is the answer to "what has to happen before this can be measured again" - most of them need nothing beyond a prefix of the release set, and the one marked `not on this base` needs its hunks redone.
 

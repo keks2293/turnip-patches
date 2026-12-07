@@ -278,6 +278,15 @@ a second `VkImage` aliasing the same memory is outside what a usage whitelist ca
 an atomic bool away from being moot; the second is a list of the mechanisms that can move bytes under
 an image, to be stated in the patch header rather than modelled.
 
+**Decided (2026-12-08): shipped in 27.0.0-devel-p69.** The product call was to ship the memo with
+its risk written down rather than gate it, on these grounds: the full gate on the p68 line is clean
+(21/21 battery, tile-resolve gate clean on both arms and both modes, ship suite byte-identical,
+RP_CHECK hashes identical at RP_AREA=1/225/899), and the price re-measured against `out/p68` on the
+same ABBA vehicle reproduces the effect: `gpu_ns` -20 469 ns, -2.9%, the only delta outside its own
+run-to-run spread (section 7 of `results/lrz-memo-0071.log`). The residual risk is the one stated
+above - a hidden consumer of per-tile LRZ values after a forfeit, which pixel tests cannot rule
+out - and it carries the documented escape `TU_DEBUG=no_lrz_memo`.
+
 ## Recorded and not yet verified
 
 These are the reports whose findings I have not walked in the tree. They are stored, complete, and

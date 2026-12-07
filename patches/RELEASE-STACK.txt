@@ -60,3 +60,4 @@
 0041-turnip-blit-region-setup.patch
 0037-turnip-buffer-image-region-setup.patch
 0068-turnip-copy-image-region-batch.patch
+0071-turnip-lrz-memory-initialised-memo.patch

@@ -155,3 +155,41 @@ risk is the one the design is built around: a hidden dependency on the per-tile
 LRZ values of a pass that forfeits the fast clear, which pixels cannot rule out.
 Mitigations in the patch: usage whitelist, sparse images excluded, promotion at
 submit, bind clears the bit, A7XX gate, the knob.
+
+7. Re-gate and price on the p68 line (2026-12-08)
+--------------------------------------------------
+Candidate rebuilt on top of release-27.0.0-p68 (tree commit d510bd366a8, library
+4a236bc3c7d4ea559be0ff46e3e9e96e8d4f4602461f79fae9ad4864d11f94ec, identity Mesa
+27.0.0-devel (git-d510bd366a)); the patch applied to 8629d43e6b3 with git apply --check clean
+first.  GPU locked 680 MHz, performance governor.
+
+Gates, all against these bytes:
+  - probe battery (21 probes, scripts/probe-battery.sh, now including
+    a740-d32s8-attach-clear-probe under D32_LEGAL_ONLY=1): 21 of 21 PASS.
+  - a740-lrz-clear-probe: depth_bits=0x3e800000 bad_words=0 PASS.
+    a740-lrz-tile-probe: PROBE-PASS, 0 expectation mismatches, all cases including
+    memo-stale-gap.
+  - scripts/tile-resolve-gate.sh BASE=out/p68 CAND=out/cand-0071: both arms PASS in
+    both forced modes (gmem, gmem-split, gmem-big, gmem-small, gmem-passes8, sysmem);
+    2 880 000 000 pixels per gmem case, 0 mismatches.
+  - ship suite (scripts/run-test.sh): stdout byte-identical to the p68 ship-suite
+    body, 94 EXACT / 0 MISMATCH.
+  - a740-rp-bench RP_CHECK=1 at RP_AREA=1, 225, 899: hashes identical between
+    out/p68 and out/cand-0071 in the same session, 0 of 6 differ at each area.
+
+Price, same vehicle and method as section 3 (a740-rp-bench, 1600x900, RP_AREA=1,
+RP_CYCLES=24, scripts/run-rp-bench-ab.sh, ROUNDS=5, ABBA, median of run medians,
+ENVNAME=lrz-memo-p68, raw in results/raw/rp-bench/lrz-memo-p68):
+
+  metric       baseline(p68)  spread   candidate   spread     delta   delta %
+  gpu_ns            711718     5209      691249     3073    -20469    -2.9% *
+  cpu_ns            839792    61876      830885    33125     -8907    -1.1%
+  sync_ns           794271    38334      781979    26302    -12292    -1.5%
+
+Only gpu_ns carries a '*' (delta larger than the widest same-driver spread), so the
+claim is -20 469 ns, -2.9% on the GPU side; the cpu_ns and sync_ns deltas sit inside
+their own spreads and are reported as nothing.  This reproduces the -19 635 ns /
+-2.8% of section 3 on a different base, which is what a mechanism claim should do.
+
+Verdict unchanged and now priced on the shipped line: ship with the written risk of
+section 6.  Release 27.0.0-devel-p69 = p68 + 0071.
