@@ -685,16 +685,62 @@ Gates run on `out/p68` directly:
 
 - ship suite 94 cases, every line byte-identical to `results/test-p67-ship.log` apart from the
   driver path - `results/test-p68-ship.log`, with provenance in its header;
-- the probe battery, 21 probes, 19 PASS.  `a740-clear-attachments-probe` (a clear value not
-  visible through a D24S8 input attachment, and a non-constant colour clear) and
-  `a740-pass-continue-clean-probe` (`VK_SUBPASS_CONTENTS_CONTINUE`) FAIL, and FAIL the same way
-  on the unpatched baseline `out/stock27` and on the published `p67-h` bytes: probe-shape
-  artefacts, not regressions of this line, recorded rather than silenced;
+- the probe battery.  At ship time this reported 19 of 21, with `a740-clear-attachments-probe`
+  case `d32s8/two-rects` among the FAILs; that reading was wrong and was corrected the same day:
+  the probe read the attachment back after `vkCmdEndRenderPass` with no dependency, so it raced
+  its own readback, on this line and on the unpatched baseline alike.  With the dependency in
+  place the battery is 21 of 21 on `out/p68` (`results/probe-battery-p68.log`), 19 of 21 on the
+  unpatched `out/stock27`, the two baseline FAILs being the shapes `0064` and `0004` fix.  The
+  measurement, the shape table and the spec basis are in `results/d32s8-attach-clear-probe.log`;
 - `grep -rn "TU_IMG_INV\|TU_B2I_SYNC"` on the tree: nothing (checklist 1).
 
 Timings on this machine are taken with the GPU held at 680 MHz (`mobiclock` does not support
 `--set-devfreq` on this kernel; `min_freq`/`max_freq` plus the `performance` governor do), so
 clock numbers quoted from the benchmarks in the patch headers are 680-MHz numbers.
+
+## Provenance of `27.0.0-devel-p69` (published 2026-12-08)
+
+The p68 line plus exactly one patch: `0071`, the per-image "LRZ memory is initialised" memo -
+`tu6_clear_lrz()` writes the whole LRZ image the first time a pass forfeits the fast clear on a
+trusted image and skips it on every later forfeit of the same image.  Shipped with the risk
+written down, at the maintainer's call: the gate cannot prove the memo's central claim (a stale
+per-tile LRZ value after a forfeit is invisible to pixel tests in every shape tried, section 6
+of `results/lrz-memo-0071.log` says why), so the mitigation is the usage whitelist with sparse
+and alias exclusions, submit-time promotion, the A7XX gate, and `TU_DEBUG=no_lrz_memo` to turn
+it off inside one library.  Decision text: `docs/a740-safety-review-2026-12-07.md`.
+
+| staged asset | sha256 |
+|---|---|
+| `Turnip_27.0.0-devel_p69.zip` | `34f8058c954a3bcb76d9f4e8d41d3fb7fddf12ac5e01e7fa0a901709a21809e9` |
+| `turnip-p69-source-bundle.tar.gz` | `d00adba46b73511ac2d3dd5c30ff3f0f4851b7aa4adc252990ab1e5162dd53ef` |
+
+Library: `sha256 536513d314d32a2f094987f5502df8e0f179e8fb2f8504c654e9f189b695d1ac`, 11 228 248
+bytes, Mesa `27.0.0-devel (git-7e2f136259)` @ `adb5358d556`, aarch64 + MSM KMD, Vulkan 1.4
+header request.  Built twice from the same tree (`out/p69`, `out/p69-rebuild`) with identical
+`.so` hashes (checklist 2).  Ship line: branch `release-27.0.0-p69` @
+`7e2f136259f4b11b17a1ba8cf4af1372ea208fcc`.  `tests/vkver.c` on these bytes reports
+`deviceName = Turnip Adreno (TM) 740`, `apiVersion = 1.4.368`, `driverVersion = 26.99.99`.
+
+Bundle installed before publishing (checklist 7): the 41 files of `patches/RELEASE-STACK.txt`
+apply to `adb5358d556` with plain `git apply` - no `--3way`, no fuzz - and the applied diff is
+`360be5897b101d1fe4aa9312953a0b2c2288672d053e6d3fd45a1af6160c106b` over 22 files, equal to the
+`tree-diff-sha256` `scripts/build-line.sh` recorded, so the bundle reconstructs the ship line
+from the patches alone.  The composed tree's diff to the already-gated candidate tree
+(`d510bd366a8`, `out/cand-0071`) is 0 lines: the same source carries both sets of gates.
+
+Gates re-run on `out/p69` bytes (`results/test-p69-ship.log`): probe battery 21 of 21;
+`a740-lrz-clear-probe` and `a740-lrz-tile-probe` (13 cases, the three memo cases included)
+PASS; `scripts/tile-resolve-gate.sh` against `out/p68` 12 cases / 0 FAIL in both forced modes;
+`a740-rp-bench RP_CHECK=1` frame hashes identical to `out/p68` at render areas 1, 225 and 899,
+0 diffs of 6 at each; ship suite 94 EXACT / 0 MISMATCH with stdout byte-identical to the p68
+body.  `make-release.sh` refuses measurement code, and did not (checklist 1).
+
+Price of the one patch, measured on this base (`results/lrz-memo-0071.log` section 7):
+`a740-rp-bench` 1600x900, render area one pixel, `RP_CYCLES=24`, `ROUNDS=5`, ABBA against
+`out/p68` - `gpu_ns` -20 469 ns, -2.9%, the only delta outside its own run-to-run spread
+(5209 ns baseline, 3073 ns candidate); `cpu_ns` and `sync_ns` deltas sit inside their spreads
+and are claimed nowhere.  Reproduces the -19 635 ns / -2.8% of the pre-p68 measurement.  GPU
+held at 680 MHz.
 
 ## Publishing
 
@@ -732,3 +778,4 @@ that the release points at a commit that exists on the remote.
 | `27.0.0-devel-p65` | 04.12.2026 | the p64 stack plus 0064 (a mutable image's own format counts in its format-list layout decision): 35 patches, same base `adb5358d556`, `.so` `40859994d9c1` built twice byte-identical, sparse and layout suite 94/94 on exactly that library, CTS not run, no timing claim - the gate is byte-exactness (`results/fmt-list-base-0064.log`, `results/test-p65-ship.log`). First release on the squashed history; the tags and assets of the rows above were deleted on 2026-12-04 and are not downloadable - see "Provenance of `27.0.0-devel-p65`". |
 | `27.0.0-devel-android-p67` | 06.12.2026 | the line reset: at the maintainer's request every published release was deleted (`p65`, the four `bisect-*` groups, `bisect-clean`, `android-both`) and one release was created for Android from the folded line - 42 files, the 40 of the release set with the rewritten `0008` plus `android/0901` + `android/0902`, `.so` `ac1fcd942975`, Bionic + KGSL, api target 35, `minApi` 28. Not executed on a device, and the notes say so. The releases that carried the generic-clear wrong-colour bug (backlog item 10) are gone. |
 | `27.0.0-devel-p68` | 07.12.2026 | first Linux release since the reset: the 40 files of `patches/RELEASE-STACK.txt` on `adb5358d556` - the 35 of `p65` plus `0066` and the four multi-region hoists `0036`/`0041`/`0037`/`0068`, with `0008` re-exported to carry its per-pass gate - and nothing else: `scripts/build-line.sh ours` adds no file, so no ArmadOS patch, no Android cross-build patch, no gralloc import. `.so` `eb889f042d9a`, built twice byte-identical; applied diff `2cf2b7523ccd`, the same hash as the tracked line diff, so the bundle rebuilds the shipped tree from the patches alone. Ship suite 94/94 byte-identical to the staged p67 log; probe battery 21/21 after the readback-dependency fix of 2026-12-07 (the battery reported 19/21 at ship time and the unpatched baseline fails the two the line fixes, `results/probe-battery-p68.log`); the only difference to the staged p67 bytes is the tile-end-wait comment. Timings taken with the GPU locked at 680 MHz. |
+| `27.0.0-devel-p69` | 08.12.2026 | the p68 stack plus `0071` (per-image "LRZ memory is initialised" memo: the whole-LRZ write a forfeited fast clear pays happens once per image, not once per pass): 41 files, same base `adb5358d556`, `.so` `536513d314d3` built twice byte-identical, applied diff `360be5897b10`, probe battery 21/21, tile-resolve gate 12/12 in both forced modes, RP_CHECK hashes identical at render areas 1/225/899, ship suite byte-identical to the p68 body. Priced against `p68` on the one-pixel-render-area vehicle: `gpu_ns` -20 469 ns, -2.9%, the only delta outside its spread; the memo's unprovable-by-pixels risk ships written down with `TU_DEBUG=no_lrz_memo` - `results/lrz-memo-0071.log`, `docs/a740-safety-review-2026-12-07.md`. CTS not run. |
