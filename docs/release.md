@@ -652,20 +652,28 @@ Bundle installed before publishing (checklist 7): the 40 files of
 same hash as the tracked line diff `git diff adb5358d556 0ba8f0bd6e6`, so this bundle
 reconstructs the ship line from the patches alone and not from a remembered tree.
 
-What is on the line: the p65 lineage plus `0063` (the clock lock), `0066`/`0067` (WINE and
-DGC-off-by-default), `0064`, and the folded `0061` (an `image->layout` field plus its
-maintenance), rewritten on 2026-12-07 from candidate `0069` at final scope - it patches the
-four files of the `0056`/`0057`/`0060`/`0049` pair it replaces.  `0034`, `0040` and `0042`
-remain in the repository as records of exports that were merged into `0068` and must not be
-added back; `0061` is in that state too, as a candidate.  The Android gralloc import
-(`0901`/`0903`) is out of this path: the release is a Linux driver and its `0902` is now
-`#ifdef __ANDROID__`-inert for `DRI_PLATFORM_ANDROID`.  The published
-`27.0.0-devel-android-p67` predates that split and still ships `0901` + `0902`; the next
-Android release, built with `scripts/build-line.sh android`, will not.
+What is on the line: the 35 files of `p65` plus five - `0066` (keep LRZ for the next renderpass
+after a depth clear over a partial render area) and the four multi-region hoists `0036`
+(`vkCmdCopyBuffer2`), `0041` (blit), `0037` (buffer to image and back) and `0068`
+(`vkCmdCopyImage2`, both paths) - with `0008` re-exported to carry its per-pass gate on
+`has_generic_clear`, folded in at review from what was exported as candidate `0070`.  `0068` is
+a hand merge of candidates `0034` and `0040`, which were exported against different snapshots
+of `tu_clear_blit.cc` and no apply order takes both; `0034`, `0040` and `0042` stay in
+`candidate/` as records of those exports and must not be applied together with `0068`.  `0061`
+on this line is the tile-end `CP_WAIT_FOR_IDLE` removed by default - the msm preemption
+granularity argument, its trace and the risk it accepts are in the patch header and in
+`docs/wait-tile-end-hazard.md`.
+
+These bytes are `patches/RELEASE-STACK.txt` verbatim: `scripts/build-line.sh ours` adds nothing
+(`patches/stacks/extras/ours.txt` is empty), so neither the ArmadOS trio (`extras/armada.txt`)
+nor the Android NDK cross-build patch (`extras/android.txt`) nor the withdrawn gralloc import
+is in them.  The published `27.0.0-devel-android-p67` predates that split and still ships
+`android/0901` + `android/0902`; the next Android release, built with
+`scripts/build-line.sh android`, will not.
 
 Difference from the staged `p67` bytes (`out/p67-h`, library `ae55b8ca7c22f617…`): one comment
-block in `tu_cmd_buffer.cc` - the rationale for the `0061` fold, 24 inserted and 7 deleted
-lines, no code.  The two libraries differ in 136 bytes, 49 of them the immediate of an AArch64
+block in `tu_cmd_buffer.cc` - the rationale for removing the tile-end wait, `0061` - 24 inserted
+and 7 deleted lines, no code.  The two libraries differ in 136 bytes, 49 of them the immediate of an AArch64
 `mov wN, #imm16`, each raised by exactly 17: those are the `__LINE__` constants of
 `tu_locheader` (`tu_util.h:116`), shifted by the 17 net lines, plus the build-id note.  No
 opcode changed.  Because the delta is comment-only, the whole `p67` gate set applies to these
@@ -723,4 +731,4 @@ that the release points at a commit that exists on the remote.
 | `27.0.0-devel-p64` | 04.12.2026 | the same 34 patches as p63, text-only: the NV12 comment and the `TU_DEBUG=perf` message in 0009 now describe what 0009 does (UBWC off, tiles kept), with 0014 and 0050 re-exported because their hunks sit in that comment's context. `.so` `304b3e86fee3` built twice byte-identical, 94/94 on exactly that library - `results/test-p64-ship.log`. No behaviour or measurement change. |
 | `27.0.0-devel-p65` | 04.12.2026 | the p64 stack plus 0064 (a mutable image's own format counts in its format-list layout decision): 35 patches, same base `adb5358d556`, `.so` `40859994d9c1` built twice byte-identical, sparse and layout suite 94/94 on exactly that library, CTS not run, no timing claim - the gate is byte-exactness (`results/fmt-list-base-0064.log`, `results/test-p65-ship.log`). First release on the squashed history; the tags and assets of the rows above were deleted on 2026-12-04 and are not downloadable - see "Provenance of `27.0.0-devel-p65`". |
 | `27.0.0-devel-android-p67` | 06.12.2026 | the line reset: at the maintainer's request every published release was deleted (`p65`, the four `bisect-*` groups, `bisect-clean`, `android-both`) and one release was created for Android from the folded line - 42 files, the 40 of the release set with the rewritten `0008` plus `android/0901` + `android/0902`, `.so` `ac1fcd942975`, Bionic + KGSL, api target 35, `minApi` 28. Not executed on a device, and the notes say so. The releases that carried the generic-clear wrong-colour bug (backlog item 10) are gone. |
-| `27.0.0-devel-p68` | 07.12.2026 | first Linux release since the reset: the 40 files of `patches/RELEASE-STACK.txt` on `adb5358d556` - the p65 lineage plus `0063`, `0064`, `0066`/`0067` and the folded `0061` - with the Android gralloc import kept out of the path. `.so` `eb889f042d9a`, built twice byte-identical; applied diff `2cf2b7523ccd`, the same hash as the tracked line diff, so the bundle rebuilds the shipped tree from the patches alone. Ship suite 94/94 byte-identical to the staged p67 log; probe battery 19/21, the two FAILs reproduced on the unpatched baseline; the only difference to the staged p67 bytes is a comment block. Timings taken with the GPU locked at 680 MHz. |
+| `27.0.0-devel-p68` | 07.12.2026 | first Linux release since the reset: the 40 files of `patches/RELEASE-STACK.txt` on `adb5358d556` - the 35 of `p65` plus `0066` and the four multi-region hoists `0036`/`0041`/`0037`/`0068`, with `0008` re-exported to carry its per-pass gate - and nothing else: `scripts/build-line.sh ours` adds no file, so no ArmadOS patch, no Android cross-build patch, no gralloc import. `.so` `eb889f042d9a`, built twice byte-identical; applied diff `2cf2b7523ccd`, the same hash as the tracked line diff, so the bundle rebuilds the shipped tree from the patches alone. Ship suite 94/94 byte-identical to the staged p67 log; probe battery 19/21, the two FAILs reproduced on the unpatched baseline; the only difference to the staged p67 bytes is the tile-end-wait comment. Timings taken with the GPU locked at 680 MHz. |
