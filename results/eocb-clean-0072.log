@@ -1,7 +1,9 @@
 # 0072: end-of-command-buffer CCU clean only when the command buffer could have dirtied the CCU
 
-Date 2026-12-08. Candidate `trees/cand-eocb-clean` @ `f72511dcde3` (base `release-27.0.0-p69` @
-`7e2f136259f`), rebuilt with the `TU_DEBUG=no_eocb_clean` escape knob. Upstream comment at the
+Date 2026-12-08. Candidate `trees/cand-eocb-clean`: `ee7f0c527ff` (gate, sha256 f209754be15b),
+`f72511dcde3` (+ `TU_DEBUG=no_eocb_clean` escape knob, sha256 bdf69e530b43), `376581a207c`
+(message-only amend, the exported `0072` header). Base `release-27.0.0-p69` @ `7e2f136259f`.
+Upstream comment at the
 site (`tu_cmd_buffer.cc:5639`): "TODO: We could definitely do better than this, since these
 flushes aren't required by Vulkan" - this is that "better", narrowed in userspace without the
 kernel support the TODO asks for.
