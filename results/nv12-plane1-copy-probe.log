@@ -1,0 +1,285 @@
+NV12 plane-1 copies: does the patch line classify the plane from the wrong layout?
+==============================================================================
+
+Date: 2026-12-08.  Device: Adreno A740 (a7xx gen2).  Mesa 27.0.0-devel.
+GPU clock locked at 680 MHz (min_freq=max_freq=680000000, governor=performance),
+checked before every timing run.
+
+Claim under test
+-----------------
+docs/a740-safety-review-2026-12-07.md recorded, without verifying it, that
+tu_copy_image_format_info_init() decides the plane-1 copy of a multi-planar image
+from image->layout[0] - plane 0's layout - while every other consumer of plane
+indices uses tu6_plane_index(), and that patch 0018 (copy-image-ubwc-compat-staging)
+could therefore send an NV12 plane-1 copy down the wrong branch of the ladder when
+plane 0 and plane 1 differ in tile class.
+
+Arms
+------
+out/stock27  upstream 27.0.0-devel, no patches (baseline)
+out/p69      shipped line without patch 0072
+out/p70      shipped line, 42 patches, tag 27.0.0-devel-p70
+
+1. Functional result - tests/a740-nv12-plane1-copy-probe
+---------------------------------------------------------
+21 rows: NV12 extents 64/16/8, plane 0 and plane 1, R8G8_UNORM / R16_UNORM /
+R8_UNORM / NV12 as the other side, both directions, plus mutable variants, plus a
+64x64 other-side image so a row can straddle the 16-texel linear fallback classes.
+Every row writes a deterministic pattern into the source, performs the copy, reads
+the destination back and compares all bytes; the source is read back as a control.
+Runs under the Khronos validation layer (apiVersion 1.1, all planes transitioned
+UNDEFINED -> GENERAL, one barrier entry per plane).
+
+out/stock27, 0 validation errors:
+  ROW 64-p1-r8g8               NV12->R8G8 plane=1 32x32 other=32x32 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:T other:T memreq=20480
+  ROW 64-p1-r8g8-in            R8G8->NV12 plane=1 32x32 other=32x32 dir=in  src_rb=OK dst=OK   class nv12 p0:T p1:T other:T memreq=20480
+  ROW 64-p1-r16                NV12->R16  plane=1 32x32 other=32x32 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:T other:T memreq=20480
+  ROW 64-p1-r16-in             R16 ->NV12 plane=1 32x32 other=32x32 dir=in  src_rb=OK dst=OK   class nv12 p0:T p1:T other:T memreq=20480
+  ROW 64-p0-r8                 NV12->R8   plane=0 64x64 other=64x64 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:T other:T memreq=20480
+  ROW 64-p0-r8-in              R8  ->NV12 plane=0 64x64 other=64x64 dir=in  src_rb=OK dst=OK   class nv12 p0:T p1:T other:T memreq=20480
+  ROW 64-p1-nv12               NV12->NV12 plane=1 32x32 other=32x32 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:T other:T memreq=20480
+  ROW 64-p0-nv12               NV12->NV12 plane=0 64x64 other=64x64 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:T other:T memreq=20480
+  ROW 16-p1-r8g8-T             NV12->R8G8 plane=1 8x8 other=64x64 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:L other:T memreq=12288
+  ROW 16-p1-r8g8-T-in          R8G8->NV12 plane=1 8x8 other=64x64 dir=in  src_rb=OK dst=OK   class nv12 p0:T p1:L other:T memreq=12288
+  ROW 16-p1-r16-T              NV12->R16  plane=1 8x8 other=64x64 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:L other:T memreq=12288
+  ROW 16-p1-r16-T-in           R16 ->NV12 plane=1 8x8 other=64x64 dir=in  src_rb=OK dst=OK   class nv12 p0:T p1:L other:T memreq=12288
+  ROW 16-p1-r8g8-L             NV12->R8G8 plane=1 8x8 other=8x8 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:L other:L memreq=12288
+  ROW 16-p1-r16-L              NV12->R16  plane=1 8x8 other=8x8 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:L other:L memreq=12288
+  ROW 16-p0-r8                 NV12->R8   plane=0 16x16 other=64x64 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:L other:T memreq=12288
+  ROW 16-p0-r8-in              R8  ->NV12 plane=0 16x16 other=64x64 dir=in  src_rb=OK dst=OK   class nv12 p0:T p1:L other:T memreq=12288
+  ROW 8-p1-r8g8-T              NV12->R8G8 plane=1 4x4 other=64x64 dir=out src_rb=OK dst=OK   class nv12 p0:L p1:L other:T memreq=8192
+  ROW mut-64-p1-r8g8           NV12->R8G8 plane=1 32x32 other=32x32 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:T other:T memreq=8192 mutable
+  ROW mut-16-p1-r8g8-T         NV12->R8G8 plane=1 8x8 other=64x64 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:L other:T memreq=8192 mutable
+  ROW mut-16-p1-r16-T          NV12->R16  plane=1 8x8 other=64x64 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:L other:T memreq=8192 mutable
+  ROW mut-16-p1-r16-T-in       R16 ->NV12 plane=1 8x8 other=64x64 dir=in  src_rb=OK dst=OK   class nv12 p0:T p1:L other:T memreq=8192 mutable
+  SUMMARY pass=21 fail=0 skip=0
+
+out/p70, 0 validation errors:
+  ROW 64-p1-r8g8               NV12->R8G8 plane=1 32x32 other=32x32 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:T other:T memreq=20480
+  ROW 64-p1-r8g8-in            R8G8->NV12 plane=1 32x32 other=32x32 dir=in  src_rb=OK dst=OK   class nv12 p0:T p1:T other:T memreq=20480
+  ROW 64-p1-r16                NV12->R16  plane=1 32x32 other=32x32 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:T other:T memreq=20480
+  ROW 64-p1-r16-in             R16 ->NV12 plane=1 32x32 other=32x32 dir=in  src_rb=OK dst=OK   class nv12 p0:T p1:T other:T memreq=20480
+  ROW 64-p0-r8                 NV12->R8   plane=0 64x64 other=64x64 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:T other:T memreq=20480
+  ROW 64-p0-r8-in              R8  ->NV12 plane=0 64x64 other=64x64 dir=in  src_rb=OK dst=OK   class nv12 p0:T p1:T other:T memreq=20480
+  ROW 64-p1-nv12               NV12->NV12 plane=1 32x32 other=32x32 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:T other:T memreq=20480
+  ROW 64-p0-nv12               NV12->NV12 plane=0 64x64 other=64x64 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:T other:T memreq=20480
+  ROW 16-p1-r8g8-T             NV12->R8G8 plane=1 8x8 other=64x64 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:L other:T memreq=12288
+  ROW 16-p1-r8g8-T-in          R8G8->NV12 plane=1 8x8 other=64x64 dir=in  src_rb=OK dst=OK   class nv12 p0:T p1:L other:T memreq=12288
+  ROW 16-p1-r16-T              NV12->R16  plane=1 8x8 other=64x64 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:L other:T memreq=12288
+  ROW 16-p1-r16-T-in           R16 ->NV12 plane=1 8x8 other=64x64 dir=in  src_rb=OK dst=OK   class nv12 p0:T p1:L other:T memreq=12288
+  ROW 16-p1-r8g8-L             NV12->R8G8 plane=1 8x8 other=8x8 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:L other:L memreq=12288
+  ROW 16-p1-r16-L              NV12->R16  plane=1 8x8 other=8x8 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:L other:L memreq=12288
+  ROW 16-p0-r8                 NV12->R8   plane=0 16x16 other=64x64 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:L other:T memreq=12288
+  ROW 16-p0-r8-in              R8  ->NV12 plane=0 16x16 other=64x64 dir=in  src_rb=OK dst=OK   class nv12 p0:T p1:L other:T memreq=12288
+  ROW 8-p1-r8g8-T              NV12->R8G8 plane=1 4x4 other=64x64 dir=out src_rb=OK dst=OK   class nv12 p0:L p1:L other:T memreq=8192
+  ROW mut-64-p1-r8g8           NV12->R8G8 plane=1 32x32 other=32x32 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:T other:T memreq=12288 mutable
+  ROW mut-16-p1-r8g8-T         NV12->R8G8 plane=1 8x8 other=64x64 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:L other:T memreq=8192 mutable
+  ROW mut-16-p1-r16-T          NV12->R16  plane=1 8x8 other=64x64 dir=out src_rb=OK dst=OK   class nv12 p0:T p1:L other:T memreq=8192 mutable
+  ROW mut-16-p1-r16-T-in       R16 ->NV12 plane=1 8x8 other=64x64 dir=in  src_rb=OK dst=OK   class nv12 p0:T p1:L other:T memreq=8192 mutable
+  SUMMARY pass=21 fail=0 skip=0
+
+out/p69: identical table, 21 pass / 0 fail.
+
+The two tables differ in one row.  The field that moves
+is memreq on the mutable row, which is the size of the image, not the copy; section 4
+explains it.  Both arms move every byte correctly in every shape tried, including the
+rows where plane 0 is tiled and plane 1 falls back to linear (class p0:T p1:L).
+
+2. Which branch each arm took - TU_DEBUG=perf witness
+-----------------------------------------------------
+The r16 pair (NV12 plane 1 <-> R16_UNORM, 512x512 NV12) on both arms.  Message
+counts over a 2-iteration run of tests/a740-nv12-plane1-copy-bench, which submits two
+copies, so 2 iterations are 4 copies:
+
+  out/stock27  4x  TODO: Do in-place UBWC decompression for UBWC->UBWC blits
+  out/p70      2x  copy_image_to_image: staging between UBWC formats
+                       r8g8_unorm -> r16_unorm (src ubwc=1 tile=3, dst ubwc=1
+                       tile=3, 256x256x1, 1 layers)
+                   2x  the same pair in the other direction
+  both arms, the r8g8 pair: no message at all - the same-format branch takes it direct
+
+Both arms stage.  The wording differs only because patch 0018 replaced upstream's
+TODO line with a message that names the two formats and their tile modes; the line it
+removed is in the patch, at
+patches/0018-turnip-copy-image-ubwc-compat-staging.patch:146.  An earlier reading of
+these counts, which took different wording for a different path, was wrong.
+
+3. Why the claim cannot fire on this device - the code
+------------------------------------------------------
+The clause 0018 changed is
+
+    } else if ((image_is_r8g8(src_image) && !src_image->layout[0].is_mutable) !=
+               (image_is_r8g8(dst_image) && !dst_image->layout[0].is_mutable)) {
+           use_staging_blit = true;
+
+On a7xx gen2, layout[0].is_mutable is false for every image.  tu_image.cc sets it in
+one branch only, guarded by tu6_tiled_layout_is_format_independent(), which gen2 does
+not claim.  The assert at src/freedreno/vulkan/tu_image.cc:771 states the pairing, and
+the comment above it says that on gen2 "is_mutable stays false and this cannot fire":
+
+    assert(!is_mutable || tile_mode == TILE6_3);
+
+With is_mutable false, the new clause reduces to upstream's
+image_is_r8g8(src) != image_is_r8g8(dst), so the two arms take the same branch for
+every input on this hardware.  The layout dumps agree: no layout printed by either arm
+carries the "mutable" field fdl_dump_layout emits when layout->is_mutable is set.
+
+The other clause 0018 added can only widen the direct path, and only for a pair that
+shares a UBWC compatibility type.  NV12 plane 1 is R8G8, which fd6_ubwc_compat_mode()
+answers FD6_UBWC_R8G8_INT, and R16_UNORM is FD6_UBWC_R16_INT
+(src/freedreno/common/freedreno_ubwc.h:87).  Different types, so
+fd6_ubwc_formats_compatible() is false and the pair stages on both arms, which is what
+section 2 measured.
+
+Verdict on the claim: closed as a measured negative.  Patch 0018 does not change the
+plane-1 copy decision on this device, and the copies are byte-exact on all three arms,
+in the mixed tile-class shapes as well as the uniform ones.
+
+4. The layout difference that is real, and which patch it belongs to
+--------------------------------------------------------------------
+TU_DEBUG=layout, the 64x64 pair of the memory sweep: the first image is created
+without MUTABLE_FORMAT_BIT, the second with MUTABLE_FORMAT_BIT and a format list.
+Plane 0 is Y8_400_UNORM, plane 1 is R8G8_UNORM; "size=" is size0 and ubwc size0:
+
+  arm          shape     plane 0                    plane 1
+  out/stock27  immutable  stride=128 size=8192,4096 UBWC   stride=128 size=4096,4096 UBWC
+  out/stock27  mutable    stride= 64 size=4096,   0 linear stride=128 size=4096,   0 linear
+  out/p70      immutable  stride=128 size=8192,4096 UBWC   stride=128 size=4096,4096 UBWC
+  out/p70      mutable    stride=128 size=8192,   0 tiled  stride=128 size=4096,   0 tiled
+
+The difference is not in the copy path but in the layout of a mutable multi-planar
+image.  Upstream answers the layout questions about such an image with a worst case (a
+format list that reinterprets R8G8 as R16 might exist), demotes it to linear and loses
+UBWC.  Patch 0014 (mutable-no-list-tiling), with 0064, describes the actual class of
+formats instead, and the class of NV12 contains no R8G8/R16 reinterpretation, so the
+image keeps its tiles and its UBWC.  That is the patch responsible, not 0018.
+
+Its price in bytes, from vkGetImageMemoryRequirements, immutable and mutable NV12:
+
+  extent       stock27 immutable/mutable   p70 immutable/mutable   mutable delta
+  64x64          20480 / 8192               20480 / 12288          +4096 B
+  320x240       155648 / 126976            155648 / 147456         +20480 B
+  1280x720     1445888 / 1384448          1445888 / 1433600        +49152 B
+  1920x1080    3153920 / 3117056          3153920 / 3133440        +16384 B
+  3840x2160   12591104 / 12443648        12591104 / 12533760       +90112 B
+
+A mutable NV12 image costs more on our line and gains UBWC: +4 KiB (+50%) at 64x64,
++20 KiB (+16.1%) at 320x240, +49 KiB (+3.6%) at 1280x720, +16 KiB (+0.53%) at
+1920x1080 and +90 KiB (+0.72%) at 3840x2160.  The relative price is large only for
+images too small for UBWC to pay for itself, which is the shape the video decoder does
+not make.  That is 0014's known trade - it shipped to get large sampled images out of
+linear - and this table is its per-image price in the multi-planar case.
+
+5. What the staged copy costs - tests/a740-nv12-plane1-copy-bench
+-----------------------------------------------------------------
+Two workloads in one instrument.  NCB_SHAPE=r16 is NV12 plane 1 <-> R16_UNORM, the
+pair that stages.  NCB_SHAPE=r8g8 is NV12 plane 1 <-> R8G8_UNORM, the plane's own
+format on both sides, which the same-format branch takes direct on either arm; it is
+the inert arm.  Each submit holds two independent copies in opposite directions, with
+no overlapping subresources and no barrier between them, and every run verifies all
+bytes before it times anything.
+
+Price of the staging path measured against itself: one .so (out/p70), the two shapes
+as the two arms, ABBA, ROUNDS=5, medians recomputed from the raw per-iteration logs:
+
+  baseline  (r8g8, direct) medians  9843  9479  9739  9583  9427   spread 416 ns
+  candidate (r16, staged)  medians 29322 29427 29635 29531 29427   spread 313 ns
+  gpu_ns median 9583 -> 29427  (+19844 ns, +207.08%)   floor 416 -> 47.70x
+
+Patch line against upstream on the same staged pair (512x512 NV12), ABBA, ROUNDS=5:
+
+  baseline  (stock27)      medians 29583 29270 29687 29374 29583   spread 417 ns
+  candidate (p70)          medians 29322 29322 29374 29322 29531   spread 209 ns
+  gpu_ns median 29583 -> 29322  (-261 ns, -0.88%)   floor 417 -> 0.63x
+
+Inside the floor, so not a result, which is what section 2 and section 3 predict: both
+arms stage, so there is nothing for the line to win.
+
+How the penalty splits.  out/p70, one submit of two copies, median of 60 iterations:
+
+  plane bytes/copy    r8g8 direct    r16 staged      penalty
+       2048 B         2552 ns       5677 ns    +3125 ns (122%)
+       8192 B         2812 ns       6510 ns    +3698 ns (132%)
+      32768 B         3802 ns      11510 ns    +7708 ns (203%)
+     131072 B         9479 ns      29374 ns    +19895 ns (210%)
+     524288 B        35416 ns      92708 ns    +57292 ns (162%)
+
+The penalty is mostly traffic, not the flush.  At 2 KiB per copy, where traffic is
+nothing, it is 3.1 us; it then grows with the extent.  The staged path writes a linear
+scratch image and reads it back, so it pays the source read and the destination write
+twice, plus the CCU clean, CCU invalidate, cache invalidate and WFI that
+tu_copy_image_to_image() emits between the two blits (tu_clear_blit.cc:4111-4114, and
+4329-4333 in the batched path of patch 0068).  Dropping that sequence could recover
+part of the 3.1 us fixed part and nothing of the traffic, about 15% of the penalty at
+512x512, and it is a synchronisation change, so it is not taken up.
+
+6. What is not being changed, and why
+---------------------------------------
+The direct path for this pair would need R8G8_UNORM and R16_UNORM declared to share
+UBWC storage - the step fd6_ubwc_formats_compatible() already takes for a pair with
+one compatibility type.  Both are 2 bytes per texel and both get UBWC metadata, and
+our own comment in freedreno_ubwc.h argues that the tiled layout is a function of the
+block size alone.  That is an argument about the layout, not about the metadata.  The
+compat table exists precisely because the blob does not say whose compression records
+the hardware may read for which formats, and the single-channel 16-bit family has no
+row in the blob table at all.  A wrong answer corrupts a sampled image in a way a
+blit-and-compare probe would not necessarily show, because the probe reads back with a
+blit rather than through a sampler.  It is therefore not shipped: the prize is 20 us on
+a copy shape this device was not measured taking in any workload, and the risk is
+silent colour corruption in video decoding.
+
+7. Instrument notes
+-------------------
+Three defects were found in this probe before it measured anything.  All three are
+recorded because each produced a plausible-looking wrong result:
+
+1. Multi-planar images cannot have mipmaps at all (VUID-VkImageCreateInfo-format-06410),
+   so the first version, which reached for the mixed tile-class case through mip
+   levels, was illegal.  The class split has to come from the image extent.
+2. VK_IMAGE_LAYOUT_GENERAL is not a legal initialLayout (VUID-VkImageCreateInfo-
+   initialLayout-00993 allows UNDEFINED, PREINITIALIZED and ZERO_INITIALIZED only).
+   The second version created its images in GENERAL, so every row ran on images the
+   driver had been told nothing about.
+3. The first version's between-commands barrier passed zero barrier structs.  That is
+   an execution dependency with no availability operation, so nothing one command
+   wrote was made visible to the next.  It reported 21 of 21 rows as a mismatch, with
+   a byte count that looked like real corruption (2048 bytes, 8 accidental matches).
+   The fix is a VkMemoryBarrier with TRANSFER_WRITE -> TRANSFER_READ|TRANSFER_WRITE.
+
+The bench carries the same barrier for the same reason, and refuses to time a run whose
+verification pass does not match.
+
+8. Reproduce
+------------
+Build either instrument:
+  podman run --rm -v $PWD/turnip-patches/tests:/work:Z -v $PWD/build:/out:Z \
+    localhost/mesa-build-fedora44-wsi-glslang-vulkan bash -c \
+    'cd /work && gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/<name> <name>.c -lvulkan'
+
+Probe, one arm, with the validation layer:
+  VK_LAYER_PATH=$PWD/vvl VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
+  LD_LIBRARY_PATH=$PWD/vvl VK_DRIVER_FILES=$PWD/out/stock27/freedreno_icd.hostout.json \
+  NVP_VERBOSE=1 build/a740-nv12-plane1-copy-probe
+
+Branch witness:
+  TU_DEBUG=layout VK_DRIVER_FILES=$PWD/out/p70/freedreno_icd.hostout.json build/a740-nv12-plane1-copy-probe
+  TU_DEBUG=perf   VK_DRIVER_FILES=$PWD/out/p70/freedreno_icd.hostout.json build/a740-nv12-plane1-copy-bench
+
+Price of the staging path, one .so, two shapes:
+  BENCH=$PWD/build/a740-nv12-plane1-copy-bench \
+  BASE_ICD=$PWD/out/p70/freedreno_icd.hostout.json CAND_ICD=$PWD/out/p70/freedreno_icd.hostout.json \
+  BASE_ENV='NCB_SHAPE=r8g8' CAND_ENV='NCB_SHAPE=r16' ROUNDS=5 OUTDIR=... scripts/run-ab-bench.sh
+
+Patch line against upstream:
+  BENCH=$PWD/build/a740-nv12-plane1-copy-bench \
+  BASE_ICD=$PWD/out/stock27/freedreno_icd.hostout.json CAND_ICD=$PWD/out/p70/freedreno_icd.hostout.json \
+  NCB_SHAPE=r16 ROUNDS=5 OUTDIR=... scripts/run-ab-bench.sh
+
+Extent sweep of section 5:
+  for w in 64 128 256 512 1024; do for s in r8g8 r16; do \
+    NCB_SHAPE=$s NCB_W=$w NCB_ITERS=60 NCB_WARMUP=10 \
+    VK_DRIVER_FILES=$PWD/out/p70/freedreno_icd.hostout.json build/a740-nv12-plane1-copy-bench; done; done
+
+The probe is in scripts/probe-battery.sh.  With it included, the battery is 24 probes
+and passes 24 of 24 on out/p70.
+

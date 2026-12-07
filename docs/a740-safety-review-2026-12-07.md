@@ -295,8 +295,14 @@ each is a lead rather than a conclusion:
 - **formats/UBWC/mutable/sparse** (10): the largest cluster, and the one with the most plausible
   regressions because `fd6_ubwc_compat_mode()` now answers four different questions (create, import,
   copy-staging, fd6 image-view casts) and 0018 added a fourth consumer. The claimed regression - an
-  NV12 plane-1 pair that staged before 0018 and now reinterprets across tile classes - is a concrete,
-  checkable claim and is the first one to take.
+  NV12 plane-1 pair that staged before 0018 and now reinterprets across tile classes - **is now
+  walked and closed as a measured negative** (`results/nv12-plane1-copy-probe.log`,
+  `tests/a740-nv12-plane1-copy-probe.c`, in the battery since 2026-12-08): on gen2
+  `layout[0].is_mutable` is false for every image, so 0018's `is_mutable` clause reduces to
+  upstream's, and `R8G8`/`R16` are different UBWC compatibility types, so the pair stages on both
+  arms - `TU_DEBUG=perf` shows staging on both, and 21/21 plane-0 and plane-1 copy rows are
+  byte-exact on stock27, p69 and p70 with the validation layer quiet. The other nine findings of
+  this cluster are still leads.
 - **copy/blit/store hoists** (3): only candidate-only findings (0042's dual-plane hoist, already
   superseded by 0069's missing gate) plus two low ones; the shipped hoists were traced to their
   invariants by the reviewer and produced no finding.
