@@ -15,6 +15,13 @@
  * the clear rectangles.  The depth case starts with a known clear value and
  * likewise clears only two rects.  Any wrong rectangle or stale register
  * state shows up as a mismatch in the readback.
+ *
+ * Every readback here is preceded by barrier_pass_to_copy(): a render pass instance ends with
+ * an implicit dependency that orders its own layout transition, and that is not visibility for
+ * a later TRANSFER read of the attachment.  Without it the readback raced the pass and the
+ * d32s8 case reported a partial depth clear on the ship line and on the unpatched baseline
+ * alike; with it the case is exact.  See results/d32s8-attach-clear-probe.log for the paired
+ * measurement and tests/a740-d32s8-attach-clear-probe.c for the instrument that isolated it.
  */
 
 #include <stdbool.h>
@@ -281,6 +288,44 @@ submit_and_wait(struct ctx *c)
    CHECK(vkQueueWaitIdle(c->queue));
 }
 
+/* A read outside a render pass instance needs a dependency of its own: the implicit
+ * dependency at the end of the instance orders the pass's layout transition, it does
+ * not make the attachment writes visible to a later TRANSFER read.  Without this the
+ * readback races the pass and the mismatch says nothing about the driver - which is
+ * what it did here until this helper was added (see results/d32s8-attach-clear-probe.log
+ * for the paired measurement: every shape with the dependency is exact).
+ * a740-gmem-store-layers-probe has had the same barrier since it was written.
+ */
+static void
+barrier_pass_to_copy(struct ctx *c, VkImage image, VkImageAspectFlags aspect,
+                     uint32_t layer_count, VkAccessFlags src_access)
+{
+   VkMemoryBarrier mb = {
+      .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+      .srcAccessMask = src_access,
+      .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+   };
+   VkImageMemoryBarrier ib = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+      .srcAccessMask = src_access,
+      .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+      .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+      .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .image = image,
+      .subresourceRange = {
+         .aspectMask = aspect,
+         .levelCount = 1,
+         .baseArrayLayer = 0,
+         .layerCount = layer_count,
+      },
+   };
+   vkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, NULL, 1,
+                        &ib);
+}
+
 static uint32_t
 pack_color(float r, float g, float b, float a)
 {
@@ -448,6 +493,10 @@ test_two_attachments(struct ctx *c)
    vkCmdClearAttachments(c->cb, 2, clears, 3, rects);
    vkCmdEndRenderPass(c->cb);
 
+   for (uint32_t i = 0; i < 2; i++)
+      barrier_pass_to_copy(c, images[i], VK_IMAGE_ASPECT_COLOR_BIT, layer_count,
+                           VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+
    for (uint32_t i = 0; i < 2; i++) {
       VkBufferImageCopy copy = {
          .bufferOffset = i * bytes,
@@ -593,6 +642,9 @@ test_multiview(struct ctx *c)
    vkCmdBeginRenderPass(c->cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
    vkCmdClearAttachments(c->cb, 1, &clear, 2, rects);
    vkCmdEndRenderPass(c->cb);
+
+   barrier_pass_to_copy(c, image, VK_IMAGE_ASPECT_COLOR_BIT, layers,
+                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
 
    copy = (VkBufferImageCopy) {
       .imageSubresource = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
@@ -805,6 +857,10 @@ test_d32s8(struct ctx *c)
    vkCmdBeginRenderPass(c->cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
    vkCmdClearAttachments(c->cb, 1, &clear, 2, rects);
    vkCmdEndRenderPass(c->cb);
+
+   barrier_pass_to_copy(c, image,
+                        VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
+                        1, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
 
    VkBufferImageCopy copies[2] = {
       { .bufferOffset = 0,

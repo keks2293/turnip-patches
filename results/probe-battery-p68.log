@@ -1,0 +1,54 @@
+# Probe battery on 27.0.0-devel-p68 (Adreno A740, host Vulkan 1.4 ICD, 2026-12-07)
+#
+# library  eb889f042d9a621d0acb9e93c7569ab31ec53ce1d2a417f9f2e44f08552b81f5  libvulkan_freedreno.so
+#          line release-27.0.0-p68 @ 8629d43e6b3, base adb5358d556
+# command  PROBE_DIR=/var/home/armada/opencode/build scripts/probe-battery.sh \
+#            /var/home/armada/opencode/out/p68/freedreno_icd.hostout.json <this file>
+# paired   the same battery against the unpatched baseline is results/probe-battery-stock27.log:
+#          p68 21 of 21, stock27 19 of 21, so the line closes two upstream FAILs and opens none.
+#          The two the baseline fails are a740-format-list-base-probe ("D base-omitted vs E
+#          control: 512 of 2048 words differ"), which is 0064, and a740-sparse-layout-gate-probe
+#          (vkCreateDevice -> -8, VK_ERROR_FEATURE_NOT_PRESENT), which is 0004.
+# verdict  clean. 21 of 21.
+#
+# corrected  an earlier version of this file recorded a740-clear-attachments-probe as FAIL and
+#            called it "a race in the D32S8 generic clear, upstream". That was wrong and the
+#            reason is now measured: the probe read the attachment back after vkCmdEndRenderPass
+#            without a dependency, so it raced the pass instead of testing it. With
+#            barrier_pass_to_copy() between the pass and each readback it passes on this library
+#            and on the unpatched baseline. The instrument that proved it, the shape table and the
+#            TU_DEBUG matrix are in results/d32s8-attach-clear-probe.log.
+#
+# entries   a740-d32s8-attach-clear-probe is in this battery with D32_LEGAL_ONLY=1, which runs only
+#            the shapes that carry the dependency the reader needs; its other family is a probe
+#            defect by construction and would report FAIL on any driver.
+#            a740-pass-continue-clean-probe is not in this battery. Its source became
+#            a740-b2i-ccu-clean-probe in f86b95f: the old shape recorded vkCmdCopyBufferToImage
+#            inside a render pass instance, forbidden by VUID-vkCmdCopyBufferToImage-renderpass, so
+#            its 24-of-56 FAIL described the probe, not the driver.
+#
+#PASS_MARKER
+#
+a740-b2i-ccu-clean-probe           exit=0   RESULT: PASS (0 failing verdict case-runs of 48)
+a740-blit-regions-probe            exit=0   regions=16 bad_bytes=0 RESULT: PASS
+a740-buffer-image-regions-probe    exit=0   RESULT: PASS
+a740-clear-attach-route-probe      exit=0   RESULT: PASS (0 failing case-runs of 64)
+a740-clear-attachments-probe       exit=0   RESULT: PASS
+a740-copy-buffer-regions-probe     exit=0   RESULT: PASS
+a740-copy-mutable-probe            exit=0   SUMMARY: 0 FAIL, 0 SKIP
+a740-d32s8-attach-clear-probe      exit=0   RESULT: PASS
+a740-depth-clear-mips-probe        exit=0   mips=8 depth_clear=0.25 bad_bytes=0 RESULT: PASS
+a740-depth-sample-probe            exit=0   RESULT: PASS (3 of 3 cases sampled what the pass wrote)
+a740-format-list-base-probe        exit=0   
+a740-gmem-store-layers-probe       exit=0   layers=4 render_area=13x11 bad_bytes=0 RESULT: PASS
+a740-image-clear-ranges-probe      exit=0   layers=8 clear=64 bad_bytes=0 RESULT: PASS
+a740-image-copy-regions-probe      exit=0   regions=16 bad_bytes=0 RESULT: PASS
+a740-lrz-clear-probe               exit=0   depth_bits=0x3e800000 bad_words=0 RESULT: PASS
+a740-lrz-tile-probe                exit=0   PROBE-PASS: 0 expectation mismatch(es)
+a740-msaa-store-layers-probe       exit=0   layers=4 samples=4 render_area=13x11 bad_bytes=0 hash=7eccacea860c9703 RESULT: PASS
+a740-query-reset-probe             exit=0   RESULT: PASS
+a740-secondary-dirty-probe         exit=0   RESULT: PASS
+a740-sparse-layout-gate-probe      exit=0   PROBE-PASS: 0 expectation mismatch(es)
+a740-unaligned-i2b-probe           exit=0   RESULT: PASS
+#
+# PASS=21 of 21

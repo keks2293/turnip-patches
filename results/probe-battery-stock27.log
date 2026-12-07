@@ -1,0 +1,41 @@
+# Probe battery on the unpatched baseline, for comparison with results/probe-battery-p68.log
+#
+# library  out/stock27 = Mesa 27.0.0-devel @ adb5358d556, no patch of this repository
+# command  PROBE_DIR=/var/home/armada/opencode/build scripts/probe-battery.sh \
+#            /var/home/armada/opencode/out/stock27/freedreno_icd.hostout.json <this file>
+# verdict  19 of 21. The two probes the release set fixes fail here and pass on p68:
+#          a740-format-list-base-probe ("D base-omitted vs E control: 512 of 2048 words differ")
+#          is 0064, the mutable image as its own format in the format-list layout decision;
+#          a740-sparse-layout-gate-probe (vkCreateDevice -> -8, VK_ERROR_FEATURE_NOT_PRESENT)
+#          is 0004, the sparse-residency gate lift.
+#          Everything else passes here, including a740-clear-attachments-probe once that probe
+#          reads the attachment through a dependency: the depth-clear loss it used to report was
+#          the probe racing its own readback, present identically on this baseline and on the ship
+#          line, which is exactly the signature of a probe defect rather than a regression. See
+#          results/d32s8-attach-clear-probe.log.
+#
+#PASS_MARKER
+#
+a740-b2i-ccu-clean-probe           exit=0   RESULT: PASS (0 failing verdict case-runs of 48)
+a740-blit-regions-probe            exit=0   regions=16 bad_bytes=0 RESULT: PASS
+a740-buffer-image-regions-probe    exit=0   RESULT: PASS
+a740-clear-attach-route-probe      exit=0   RESULT: PASS (0 failing case-runs of 64)
+a740-clear-attachments-probe       exit=0   RESULT: PASS
+a740-copy-buffer-regions-probe     exit=0   RESULT: PASS
+a740-copy-mutable-probe            exit=0   SUMMARY: 0 FAIL, 0 SKIP
+a740-d32s8-attach-clear-probe      exit=0   RESULT: PASS
+a740-depth-clear-mips-probe        exit=0   mips=8 depth_clear=0.25 bad_bytes=0 RESULT: PASS
+a740-depth-sample-probe            exit=0   RESULT: PASS (3 of 3 cases sampled what the pass wrote)
+a740-format-list-base-probe        exit=1   D base-omitted vs E control: 512 of 2048 words differ - MISMATCH
+a740-gmem-store-layers-probe       exit=0   layers=4 render_area=13x11 bad_bytes=0 RESULT: PASS
+a740-image-clear-ranges-probe      exit=0   layers=8 clear=64 bad_bytes=0 RESULT: PASS
+a740-image-copy-regions-probe      exit=0   regions=16 bad_bytes=0 RESULT: PASS
+a740-lrz-clear-probe               exit=0   depth_bits=0x3e800000 bad_words=0 RESULT: PASS
+a740-lrz-tile-probe                exit=0   PROBE-PASS: 0 expectation mismatch(es)
+a740-msaa-store-layers-probe       exit=0   layers=4 samples=4 render_area=13x11 bad_bytes=0 hash=7eccacea860c9703 RESULT: PASS
+a740-query-reset-probe             exit=0   RESULT: PASS
+a740-secondary-dirty-probe         exit=0   RESULT: PASS
+a740-sparse-layout-gate-probe      exit=2   FATAL a740-sparse-layout-gate-probe.c:239 vkCreateDevice(pd, &(VkDeviceCreateInfo){ .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &dq, .pEnabledFeatures = &feats }, NULL, &dev) -> -8
+a740-unaligned-i2b-probe           exit=0   RESULT: PASS
+#
+# PASS=19 of 21

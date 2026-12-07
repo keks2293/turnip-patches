@@ -14,12 +14,32 @@
 # host:     Fedora Atomic desktop, host Vulkan 1.4 ICD (freedreno_icd.hostout.json); each case
 #           runs in a fresh process with a fresh device, 120 s timeout per case
 #
-# Two probes report FAIL: a740-clear-attachments-probe (a clear value not visible through a
-# D24S8 input attachment, and a non-constant color clear) and a740-pass-continue-clean-probe
-# (CCU clean state after VK_SUBPASS_CONTENTS_CONTINUE). Both fail identically on the unpatched
-# baseline out/stock27 and on the published p67-h bytes, so they are probe-shape artefacts and
-# not regressions of this line: the probes set a shape the driver has always taken here.
-# Recorded rather than silenced.
+# Probe battery: 21 probes (scripts/probe-battery.sh), 21 PASS on this library. Corrected entry:
+# the run made at ship time reported 1 FAIL, a740-clear-attachments-probe case d32s8/two-rects,
+# part of the depth clear missing (bad_stencil always 0, bad_depth between 2048 and 5632 pixels of
+# 39936, count moving between runs of the SAME library). That verdict was wrong and the reason is
+# now measured: the probe read the attachment back with vkCmdCopyImageToBuffer recorded straight
+# after vkCmdEndRenderPass, with no dependency in between. The implicit dependency at the end of a
+# render pass instance orders the pass's own layout transition; it does not make the attachment
+# writes visible to a later TRANSFER read. So the probe raced the pass and reported its own race,
+# on the ship line and on the unpatched baseline alike.
+#
+# The instrument that shows this is tests/a740-d32s8-attach-clear-probe.c: every shape WITHOUT the
+# dependency loses part of the depth on both arms, every shape WITH it is exact (0 failures in 6
+# repeats for seven shapes on stock27 and on p68, 84 recordings). TU_DEBUG=syncdraw, which injects
+# CP_WAIT_MEM_WRITES and CP_WAIT_FOR_IDLE, clears the whole under-synchronized family too, while
+# 3d_load, noconcurrentresolves, wait_tile_end and sysmem change nothing - so the missing thing was
+# memory visibility for the reader, not the GMEM load, not LRZ, not the tile end, not D32S8 itself.
+# Full matrix and repro commands: results/d32s8-attach-clear-probe.log.
+#
+# Fixed in the same commit: a740-clear-attachments-probe now puts a barrier between the pass and
+# each of its three readbacks, and passes on both arms. Nothing about the driver changed.
+#
+# The battery no longer runs a740-pass-continue-clean-probe. Its source was replaced by
+# a740-b2i-ccu-clean-probe in f86b95f, because it recorded vkCmdCopyBufferToImage inside a
+# render pass instance, which VUID-vkCmdCopyBufferToImage-renderpass forbids; the 24 of 56 FAIL
+# it reported came from a stale binary of that illegal shape, not from the driver. The legal
+# replacement, a740-b2i-ccu-clean-probe, passes 48 of 48 case-runs on this library.
 #
 # Repro:
 sparseProperties: std2DBlock=1 std2DMultisample=1 std3DBlock=0 alignedMip=0 nonResidentStrict=1

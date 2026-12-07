@@ -1,0 +1,144 @@
+# Does the driver lose part of an in-render-pass depth clear?  No: the readback did.
+#
+# device    Adreno A740 (chip_id 0x43050a01), GPU locked 680 MHz
+# arms      out/stock27  = Mesa 27.0.0-devel @ adb5358d556, no patch of this repository
+#           out/p68      = 27.0.0-devel-p68, libvulkan_freedreno.so
+#                          sha256 eb889f042d9a621d0acb9e93c7569ab31ec53ce1d2a417f9f2e44f08552b81f5
+# probe     tests/a740-d32s8-attach-clear-probe.c (built by scripts/build-test.sh)
+#           one process, one device, every case recorded D32_REPEATS times
+#
+# WHY THIS PROBE EXISTS
+#
+# a740-clear-attachments-probe case d32s8/two-rects reported FAIL on p68 at ship time, with the
+# depth half of a vkCmdClearAttachments short by 2048-5632 pixels of 39936, the stencil half exact,
+# and the count moving between runs of the same library.  I wrote "a race in the D32S8 generic
+# clear, upstream" into results/test-p68-ship.log before checking whether the readback was legal.
+# It was not, and that claim was wrong.  This log is the measurement that replaces it.
+#
+# What the probe had done: vkCmdEndRenderPass, then vkCmdCopyImageToBuffer on the same image in
+# the same command buffer, with nothing between them.  The implicit dependency at the end of a
+# render pass instance orders the pass's own finalLayout transition; it does not make the
+# attachment's writes visible to a later TRANSFER read.  The reader was reading memory it had never
+# synchronized with.  a740-gmem-store-layers-probe has had a barrier in that position all along
+# (tests/a740-gmem-store-layers-probe.c:319, right after vkCmdEndRenderPass); that is the house
+# pattern the other two probes were missing.
+#
+# VERDICT
+#
+# The driver is exact in every shape that carries the dependency.  7 shapes x 6 repeats x 2 arms =
+# 84 recordings with zero mismatches, and again 8 repeats x 8 shapes x 2 arms clean (the legal
+# family plus the stencil control, below).  The shapes without the dependency lose depth on the
+# ship line and on the unpatched baseline in the same way, which is what a probe defect looks like
+# and not what a regression looks like.
+#
+# The knobs confirm the mechanism and rule the plausible driver-side candidates out:
+#
+#   TU_DEBUG=syncdraw            0 failures in every shape, both arms.  It injects
+#                                CP_WAIT_MEM_WRITES / CP_WAIT_FOR_IDLE into the flush sets, which
+#                                is precisely the visibility the reader never asked for.
+#   TU_DEBUG=3d_load             no effect.  This forces the load of the attachment into GMEM to be
+#                                a 3D blit with WFIs around it, so the load-vs-clear resolve was
+#                                not the mechanism.
+#   TU_DEBUG=noconcurrentresolves no effect.  Concurrent CCU resolves were not the mechanism.
+#   TU_DEBUG=wait_tile_end       no effect.  Not the 0061 tile-end wait; unrelated to it.
+#   TU_DEBUG=sysmem              no effect, still fails.  So GMEM load/store is not involved at
+#                                all, which also rules out our 0024 store-sync hoist.
+#   TU_DEBUG=nolrz               no effect (measured on the original probe).
+#   a draw in the pass           no effect: 6/6 fails with a fullscreen triangle before the clear,
+#                                after the clear, and over the full extent.  A draw-free pass is
+#                                not the trigger.
+#   D32_SFLOAT (no stencil plane) fails the same way, so the D32_SFLOAT_S8_UINT split into a depth
+#                                and a stencil surface is not the trigger either.
+#   stencil-only clears          never fail, in either family: the stencil resolve lands earlier
+#                                than the depth one, which is why only depth ever showed the gap.
+#
+# FIX
+#
+# tests/a740-clear-attachments-probe.c gained barrier_pass_to_copy(), called between the pass and
+# each of its three readbacks (two colour, one multiview, one depth/stencil).  It now reports PASS
+# on out/stock27 and on out/p68.  Nothing about the driver changed and no patch of this repository
+# is involved on either side of this finding.
+#
+# tests/a740-d32s8-attach-clear-probe.c is kept as the instrument.  It runs both families, so its
+# own RESULT is FAIL by construction; D32_LEGAL_ONLY=1 runs only the shapes that say something
+# about a driver, and that is what scripts/probe-battery.sh uses (21 of 21 on p68, 19 of 21 on
+# stock27, the two stock failures being 0064 and 0004, which this line fixes).
+#
+# REPRO
+#
+#   cd /var/home/armada/opencode
+#   # both families, 6 repeats (this is the table below)
+#   for arm in stock27 p68; do
+#     VK_DRIVER_FILES=$PWD/out/$arm/freedreno_icd.hostout.json D32_REPEATS=6 \
+#       build/a740-d32s8-attach-clear-probe
+#   done
+#   # only the shapes that are a statement about the driver
+#   VK_DRIVER_FILES=$PWD/out/p68/freedreno_icd.hostout.json D32_LEGAL_ONLY=1 D32_REPEATS=8 \
+#     build/a740-d32s8-attach-clear-probe
+#   # the knob matrix
+#   for dbg in none 3d_load noconcurrentresolves syncdraw wait_tile_end sysmem; do
+#     VK_DRIVER_FILES=$PWD/out/p68/freedreno_icd.hostout.json TU_DEBUG=$dbg D32_REPEATS=4 \
+#       build/a740-d32s8-attach-clear-probe > /tmp/opencode/d32mat-p68-$dbg.txt 2>&1
+#   done
+#   # the probe that this finding came out of
+#   VK_DRIVER_FILES=$PWD/out/p68/freedreno_icd.hostout.json build/a740-clear-attachments-probe
+#
+# TABLE: fails/repeats per shape, 6 repeats.  "no dependency" = the copy is recorded straight
+# after vkCmdEndRenderPass; "+barrier" = a vkCmdPipelineBarrier sits between them.
+#
+# shape                              stock27   p68
+# 1rect-DS-load                      6/6       3/6
+# aligned-DS-load                    6/6       5/6
+# full-extent-DS-load                6/6       6/6
+# 2rect-DS-load                      6/6       6/6
+# 2rect-D-load                       4/6       6/6
+# 2rect-S-load                       0/6       0/6
+# 2rect-DS-two-calls                 6/6       6/6
+# 4rect-DS-load                      6/6       6/6
+# 2rect-DS-pass-clear                6/6       0/6
+# 2rect-D32-D-load                   4/6       4/6
+# 2rect-D32-pass-clear               5/6       0/6
+# 2rect-DS-draw-before               6/6       6/6
+# 2rect-DS-draw-after                6/6       6/6
+# full-DS-draw-after                 6/6       6/6
+# 2rect-D32-draw-after               6/6       6/6
+# 2rect-DS-load+barrier              0/6       0/6
+# full-extent-DS-load+barrier        0/6       0/6
+# 2rect-D-load+barrier               0/6       0/6
+# 4rect-DS-load+barrier              0/6       0/6
+# 2rect-DS-pass-clear+barrier        0/6       0/6
+# 2rect-D32-D-load+barrier           0/6       0/6
+# 2rect-DS-draw-after+barrier        0/6       0/6
+#
+# TABLE: TU_DEBUG matrix, 4 repeats, fails per shape, the 15 shapes without the +barrier suffix in probe order:
+#   1rect-DS aligned-DS full-extent-DS 2rect-DS 2rect-D 2rect-S 2rect-DS-two-calls 4rect-DS
+#   2rect-DS-pass-clear 2rect-D32-D 2rect-D32-pass-clear 2rect-DS-draw-before 2rect-DS-draw-after
+#   full-DS-draw-after 2rect-D32-draw-after
+#
+# stock27  none                  4/4 4/4 4/4 4/4 3/4 0/4 4/4 4/4 4/4 3/4 3/4 4/4 4/4 4/4 4/4 
+# stock27  3d_load               4/4 4/4 4/4 4/4 3/4 0/4 4/4 4/4 4/4 3/4 1/4 4/4 4/4 4/4 4/4 
+# stock27  noconcurrentresolves  4/4 4/4 4/4 4/4 3/4 0/4 4/4 4/4 4/4 4/4 3/4 4/4 4/4 4/4 4/4 
+# stock27  syncdraw              0/4 0/4 0/4 0/4 0/4 0/4 0/4 0/4 0/4 0/4 0/4 0/4 0/4 0/4 0/4 
+# stock27  wait_tile_end         4/4 4/4 4/4 4/4 2/4 0/4 4/4 4/4 4/4 3/4 4/4 4/4 4/4 4/4 4/4 
+# stock27  sysmem                4/4 4/4 4/4 4/4 3/4 0/4 4/4 4/4 4/4 4/4 2/4 4/4 4/4 4/4 4/4 
+# p68      none                  0/4 3/4 4/4 4/4 3/4 0/4 4/4 4/4 0/4 4/4 0/4 4/4 4/4 4/4 4/4 
+# p68      3d_load               1/4 2/4 4/4 4/4 3/4 0/4 4/4 4/4 0/4 3/4 0/4 4/4 4/4 4/4 4/4 
+# p68      noconcurrentresolves  2/4 3/4 4/4 4/4 3/4 0/4 4/4 4/4 0/4 4/4 0/4 4/4 4/4 4/4 4/4 
+# p68      syncdraw              0/4 0/4 0/4 0/4 0/4 0/4 0/4 0/4 0/4 0/4 0/4 0/4 0/4 0/4 0/4 
+# p68      wait_tile_end         2/4 3/4 4/4 4/4 2/4 0/4 4/4 4/4 0/4 3/4 0/4 4/4 4/4 4/4 4/4 
+# p68      sysmem                3/4 3/4 4/4 4/4 3/4 0/4 4/4 4/4 0/4 3/4 0/4 4/4 4/4 4/4 4/4 
+#
+# TABLE: D32_LEGAL_ONLY=1, 8 repeats - only the shapes with the dependency, plus the stencil control. exit=0 both arms.
+#
+# shape                              stock27   p68
+# 2rect-S-load                       0/8       0/8
+# 2rect-DS-load+barrier              0/8       0/8
+# full-extent-DS-load+barrier        0/8       0/8
+# 2rect-D-load+barrier               0/8       0/8
+# 4rect-DS-load+barrier              0/8       0/8
+# 2rect-DS-pass-clear+barrier        0/8       0/8
+# 2rect-D32-D-load+barrier           0/8       0/8
+# 2rect-DS-draw-after+barrier        0/8       0/8
+#
+# RESULT lines: legal family exit=0 (PASS) on stock27 and on p68; the original
+# a740-clear-attachments-probe with barrier_pass_to_copy() added: PASS on both arms.

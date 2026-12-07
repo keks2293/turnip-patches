@@ -59,8 +59,14 @@ gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-region-record-bench a74
 #     Read together with out/stock27, which has no 0013: that pair is the fix's correctness claim.
 gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-clear-attach-route-probe a740-clear-attach-route-probe.c -lvulkan
 gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-b2i-ccu-clean-probe a740-b2i-ccu-clean-probe.c -lvulkan
+# Reads depth/stencil back after vkCmdEndRenderPass both with and without the dependency the
+# reader needs. D32_LEGAL_ONLY=1 runs only the shapes that are a statement about the driver;
+# the battery does that, and results/d32s8-attach-clear-probe.log is why.
+gcc -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers \
+    -o /out/a740-d32s8-attach-clear-probe a740-d32s8-attach-clear-probe.c -lvulkan
 ls -l /out/rp6-vkd3d-sparse-test /out/a740-copy-mutable-probe \
       /out/a740-clear-attach-route-probe /out/a740-b2i-ccu-clean-probe \
+      /out/a740-d32s8-attach-clear-probe \
       /out/a740-format-list-base-probe \
       /out/a740-staged-copy-batch /out/a740-copy-buffer-regions-probe \
       /out/a740-buffer-image-regions-probe /out/a740-query-reset-probe \

@@ -1501,3 +1501,42 @@ code or measured, so the next reader knows what still has to be priced.
    `two-submit-nobarrier` arm is exactly the shape that breaks if the submit boundary does not really
    cover it (it passes today on stock, where nothing marks the clean, so the boundary is known to work
    - the risk is the multi-command-buffer submit, where the driver cannot know which cb is last).
+
+## Readback after a render pass instance needs a dependency (A740, 2026-12-07)
+
+Status: `[measured]`, probe defect, **no driver change follows**. Evidence:
+`results/d32s8-attach-clear-probe.log`, `tests/a740-d32s8-attach-clear-probe.c`.
+
+`a740-clear-attachments-probe` case `d32s8/two-rects` reported FAIL at p68 ship time: part of a
+`vkCmdClearAttachments` depth clear missing, stencil exact, count moving between runs of one
+library. I first wrote that up as an upstream race in the D32S8 generic clear. That was wrong. The
+probe recorded `vkCmdCopyImageToBuffer` immediately after `vkCmdEndRenderPass` with nothing between
+them, and the implicit dependency at the end of a render pass instance orders only the pass's own
+`finalLayout` transition - it does not make the attachment writes visible to a later `TRANSFER`
+read. The probe was racing the pass and reporting the race.
+
+The measurement that settles it: seven shapes carrying a `vkCmdPipelineBarrier` between the pass
+and the copy are exact over 6 repeats on the ship line and on the unpatched baseline (84
+recordings, zero mismatches), while every shape without one loses depth on both. `TU_DEBUG=syncdraw`
+clears the whole under-synchronized family, which says the missing thing is memory visibility, and
+`3d_load`, `noconcurrentresolves`, `wait_tile_end`, `sysmem`, `nolrz` and adding a draw to the pass
+change nothing, which rules out the GMEM load, concurrent resolves, the tile-end wait, GMEM itself,
+LRZ and the draw-free-pass path. A stencil-only clear never fails, and `D32_SFLOAT` without a
+stencil plane fails like `D32_SFLOAT_S8_UINT`, so the aspect split is not the trigger either.
+
+Two things for the rulebook:
+
+1. A probe that reads an attachment after a render pass instance must put a dependency between the
+   pass and the read. `a740-gmem-store-layers-probe` had one from the start; the two probes that
+   lacked it are fixed. New probes: copy the helper `barrier_pass_to_copy()`.
+2. A verdict needs a shape that is legal before it needs a baseline. "Reproduces on the unpatched
+   baseline" rules out our regression and nothing else; it cannot make an illegal shape legal.
+
+Audit left open (`[code]`, cheap): three more probes/benchmarks read back after a pass with no
+dependency visible at the read site - `tests/a740-secondary-tessellation-suspend-probe.c`
+(`vkCmdEndRendering` at 539/546/555, copy at 565), `tests/a740-tile-resolve-probe.c`
+(`vkCmdEndRenderPass` at 370, copies at 412 in later command buffers), `tests/a740-rp-bench.c`
+(`vkCmdEndRendering` at 451, copy at 701 with a barrier helper at 609 that may or may not be called
+on that path). They pass today, so this is about whether their PASS means what their name says, not
+about a driver bug. `a740-clear-attach-route-probe` was checked and is fine: its `transition()`
+call after `vkCmdEndRendering` is an `ALL_COMMANDS` barrier with `MEMORY_WRITE -> MEMORY_READ`.
