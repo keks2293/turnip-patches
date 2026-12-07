@@ -1,0 +1,265 @@
+# A740 Turnip line: safety review, 2026-12-07
+
+The correctness counterpart to `docs/measurements.md`. The optimisation line is priced per change and
+gated on pixels; this is the written attempt to find the failures the pixel gates cannot see. It
+exists because two defects already passed every gate the line had:
+
+- `0008` shipped a per-pass generic-clear decision whose predicate was wider than the shape it was
+  measured on; the failure is a missing band of the colour clear, which no gate in the line covered
+  (`p65` withdrawn).
+- candidate `0071` cleared its per-image LRZ memo in `tu_image_bind()`, but a sparse rebind does not
+  go through that function, so the memo could stay set over bytes the driver did not own.
+
+Neither was caught by a probe. Both were caught by reading. This review reads.
+
+## The instrument
+
+`docs/a740-safety-lens.md`, written for this review. Five failure classes, calibrated on the two
+defects above:
+
+- **A** - the predicate is wider than the shape the change was measured on.
+- **B** - cached state with no invalidation path.
+- **C** - a writer the model of the code does not know about.
+- **D** - a shape or view assumption that the API allows to differ.
+- **E** - lifetime and ordering: the code assumes something that is not guaranteed.
+
+The rule that governs the whole document: **a reviewer's finding is a hypothesis until it is
+confirmed in the tree.** A finding that cannot be confirmed is recorded, not acted on, and a
+confirmed hole is fixed *and* given a gate *and* priced (or the price is stated as zero with the
+reason). Narrowing the driver on an unconfirmed reading costs performance and buys no correctness.
+
+## Scope and method
+
+Five read-only reviewers, one per group of the shipped line, all against the same tree
+(`/var/home/armada/opencode/mesa27-amble0065`, branch `candidate-0071`, HEAD `22358ac37db` = release
+`release-27.0.0-p67` plus the unshipped LRZ memo). Their reports are stored verbatim, before any
+editing, under `results/safety-review-2026-12-07/`:
+
+| group | patches | findings | report |
+| --- | --- | --- | --- |
+| formats, UBWC, mutable, sparse | 0004 0005 0006 0009 0010 0011 0012 0014 0016 0017 0018 0050 0051 0064 | 10 | `raw-formats-ubwc-mutable-sparse.txt` |
+| clear, CCU, generic clear | 0008 0013 0015 0019 0021 0025 0026 + candidate 0033 | 6 | `raw-clear-ccu.txt` |
+| render pass, LRZ, tile, autotune | 0023 0053 0056 0057 0058 0059 0060 0061 0066 + candidates 0030 0039 0052 0071 | 8 | `raw-renderpass-lrz-autotune.txt` |
+| copy, blit, store hoists | 0020 0022 0024 0036 0037 0041 0048 0062 0068 + candidates 0034 0038 0040 0042 0045 0046 0047 0069 | 3 | `raw-copy-blit-store.txt` |
+| Android import, props, image patches | `android/0901`, `android/0902`, 0007, armada 0001-0003 | 9 | `raw-android-import-props.txt` |
+
+The Android group was reviewed first and in most depth: the only published artefact is
+`27.0.0-devel-android-p67`, no Bionic runtime exists here, and the library has never been executed, so
+static reading is the only instrument available for it.
+
+What follows is my verification, finding by finding, in the order the actions were taken.
+
+## 0901 (the published Android artefact): three holes fixed, four recorded
+
+All seven findings confirmed in code. The three that need no device to fix became
+`patches/android/0903-android-gralloc-aimapper-import-checks.patch` (requires 0901; new stack
+`patches/stacks/android-both-p68.txt` = `android-both-p67` + 0903):
+
+1. **int64 to int without a check** (`u_gralloc_aimapper.c`, the plane loop). The mapper reports
+   `offsetInBits`/`strideInBits` per plane as int64 from another process;
+   `u_gralloc_buffer_basic_info` stores int. A negative or > INT32_MAX value narrowed to a smaller
+   or negative number, which `tu_image.cc` then fed to `fdl6_layout_image` as an offset into the
+   dma-buf. Both fields are now range-checked and the import fails with a log line. **Verified**:
+   the narrowing is the one at the plane loop, and the same truncated values feed both the layout
+   and the UBWC plane signature.
+2. **Compression decided from the metadata name.** `compr_value != 0 || strcmp(compr_name, the
+   standard name) != 0` calls an unnamed ExtendableType carrying value 0 - a legal encoding of
+   "none" - compressed, after which Mesa writes UBWC metadata over the first rows of a linear
+   buffer. Now only the value counts. **Verified.**
+3. **The meta-first collapse ran for any format.** QTI's mapper describes a UBWC buffer as two
+   planes, metadata first; Mesa's generic path rejects that as disjoint, so the backend merges them
+   into one compressed plane with the data plane at offset 0 and fdl recomputing the layout. For a
+   YUV buffer planes 1 and 2 are pixel data, not metadata, so the merge left both chroma planes at
+   offset 0, dropped the third plane's offset, and `vk_android.c`'s YVU420 handling permuted the
+   zeros. The merge is now limited to a whitelist of single-plane RGB formats. **Verified**, and
+   the whitelist was then reduced to the identifiers the tree's `include/drm-uapi/drm_fourcc.h`
+   actually declares - the first draft named `DRM_FORMAT_A2R10G10B10` and `DRM_FORMAT_L8`, which
+   exist in Mesa's `PIPE_FORMAT_*` vocabulary but not there, and the Bionic build failed on them.
+
+Evidence for 0903: applies onto `release-27.0.0-p67` in a fresh worktree and reproduces the tree the
+change was written in byte for byte; the Bionic build of the p68 stack completes
+(`android api 35, kgsl, HMI exported, git-df88f50d6a`, sha256
+`0b7a969cbe36d7885898dcdb278f389bce80756dbd4e5dfe2ac01143a12e1360`). Nothing here is measured:
+there is still no device.
+
+Recorded, not fixed, with the reason each needs a device rather than a check:
+
+4. The collapse discards the mapper's data-plane offset and lets fdl recompute the whole UBWC
+   layout; correct only if fdl's metadata size equals what the allocator reserved (observed once,
+   128x672 on A840 RGBA 1216x2688). A cross-check against the reported offset and
+   `SMT_ALLOCATION_SIZE` is the fix, and it needs a real allocator to calibrate against.
+5. `u_gralloc_fallback.c` no longer requires the `'gmsm'` magic word that proves a vendor handle
+   carries an msm UBWC flag: every handle with two or more vendor ints is now read through the msm
+   ABI. The correct replacement is a positive per-ABI check, which cannot be written without the
+   ABIs it would distinguish.
+6. `U_GRALLOC_TYPE_AIMAPPER` is tried before `u_gralloc_qcom` on every Android device, one-shot at
+   create, with no per-buffer fallback; on A740, where the qcom backend read the gmsm word
+   correctly, this is a regression to linear-imported UBWC. This is a product decision about which
+   devices the artefact targets, not a bug to fix blind.
+7. The vendor UBWC usage bit is ORed into the `GetPhysicalDeviceImageFormatProperties2` answer after
+   the probe ran with the unmodified usage, so an A8XX app can be told a swapchain is allocatable
+   when it is not. Dead on A740 (`chip == A8XX` only) and unmeasurable here.
+
+## armada/0001: a real ordering hole, in the image patches rather than in a Turnip release
+
+`patches/armada/0001-disable-turnip-sparse-sync.patch` zeroes `extra_wait_count` and
+`extra_signal_count`. **Verified** in `tu_knl_drm_msm.cc`: those two counts are the only edges between
+`vkQueueBindSparse` page-table updates and command work on the same graphics queue - the GFX submit no
+longer signals `gfx_syncobj @ ++queue->gfx_timepoint`, and `DRM_MSM_VM_BIND` no longer waits on it,
+which is why the patch also makes `gfx_timepoint` dead. Sparse residency is advertised by 0004/0051,
+so the queue can in principle be used as one queue; an unmap/remap then yanks page tables under
+in-flight draws.
+
+It is not in any Turnip release stack: `patches/RELEASE-STACK.txt`, `patches/stacks/*` and
+`scripts/make-release.sh` exclude `patches/armada/` by design - those three are device-image patches
+substituted into a distro's Mesa spec (`image-build/build.sh`, Patch9001-9003). So `27.0.0-devel-p67`
+and `27.0.0-devel-android-p67` do not contain it. The ArmadOS image does, and so does anything built
+from that spec. The fix is the one the reviewer states: keep one ordering edge through a fence-fd
+chain into the bind submit instead of zeroing both counts. Not done here because it changes a
+different repository's artefact and needs a device to gate; recorded so that the next person to
+rebuild the image does not rediscover it as a mystery hang.
+
+## 0008 and 0013: confirmed holes, one of them shipped
+
+**0008's per-pass gate does not exist for dynamically inherited secondaries.** Verified:
+`pass->generic_clear` is assigned only in `tu_render_pass_cond_config()`, called from the two
+render-pass creation paths (`tu_pass.cc:1407`, `:1919`); `tu_setup_dynamic_inheritance()`
+(`tu_pass.cc:1926`) builds `cmd_buffer->dynamic_pass` and never calls it, and a secondary with
+dynamic-rendering inheritance points `state.pass` at that struct (`tu_cmd_buffer.cc:4743`, `:7495`).
+`tu_CmdClearAttachments` then reads `cmd->state.pass->generic_clear` (`tu_clear_blit.cc:6193`) from a
+zeroed field. The code cannot see the primary's decision, which is exactly the class B shape.
+
+**0008's store path bypasses the per-pass gate.** Verified: `use_generic_clear_for_image_clear()`
+(`tu_clear_blit.cc:5276-5286`) still answers from the device-wide `props.has_generic_clear`, and it is
+consulted at `tu_clear_blit.cc:6552` where a `BLIT_EVENT_STORE` becomes `BLIT_EVENT_STORE_AND_CLEAR`
+whenever the attachment has a `clear_mask` - including a `clear_mask` that came from
+`vkCmdClearAttachments` on a pass whose `generic_clear` is false. 0008's own device-table hunk makes
+this site live on A740.
+
+**0013's deferred clean can die with the command buffer.** Verified: the bit is deferred into
+`cmd->state.cache.flush_bits`, and `tu_EndCommandBuffer` flushes `state.cache` only
+`if (!cmd_buffer->state.pass || suspend_resume == SR_IN_CHAIN || ...)`
+(`tu_cmd_buffer.cc:5634`). A pass-continue secondary keeps `state.pass` set and never runs
+`vkCmdEndRenderPass`, so the clean is dropped while its copy packets are inlined into the primary.
+
+None of the three is fixed in this pass. Each needs a probe that can fail, not a review comment: a
+secondary with dynamic-rendering inheritance clearing attachments inside a generic-clear pass; a
+partial `vkCmdClearAttachments` on a pass that loads; a `vkCmdCopyBufferToImage2` recorded into a
+continued pass followed by a blit that reads the copied bytes. The first is also a candidate for
+`0008`'s own gate, which currently contains no secondary at all.
+
+The remaining three findings in that group (the gate ignoring per-subpass `unresolve_count` and
+`VK_RENDERING_RESUMING`, candidate 0033's implicit `event_blit_setup` obligation, and 0013's patch
+file describing coverage the tree does not have) are recorded as hypotheses: the first two cannot be
+confirmed reachable without a shape the driver is known to run, and the third is a documentation
+defect - the patch file must be re-exported from the commit actually shipped.
+
+## 0061: the WFI removal is wider than what was measured
+
+**Verified in the tree.** `tu6_render_tile()` emits the per-tile `CP_WAIT_FOR_IDLE` only under
+`TU_DEBUG(WAIT_TILE_END)` (`tu_cmd_buffer.cc:3977`), and the function is instantiated for every
+generation the library supports: `__FD_GPU_GENS` is `A6XX, A7XX, A8XX`
+(`src/freedreno/common/freedreno_common.h:20`). So the removal is on for A6XX and A8XX too, and the
+measurement behind it is one A740 (results/rp-tile-end-wfi.log).
+
+The justification in the comment - "on this unit a preemption can only be taken at the per-submit
+CP_CONTEXT_SWITCH_YIELD" - is narrower than the hardware contract, and the review's external check
+says so: the upstream msm preemption series for A7XX states that Adreno supports several preemption
+granularities "ranging from coarse grained (ringbuffer level) to a more fine grained such as
+draw-call level or a bin boundary level preemption", and that the merged implementation enables only
+the **basic** level ("[PATCH 4/7] drm/msm/A6xx: Implement preemption for A7XX targets",
+dri-devel, 2024-08). A bin boundary is exactly where this marker sits. The measured behaviour is
+therefore a property of the *kernel level enabled here*, not of the hardware - and the Android
+artefact runs KGSL, whose level is unknown and unmeasured.
+
+That distinction is the actionable part, because it is available at run time without narrowing
+anything on our device: the driver knows which kernel backend it is on
+(`instance->knl->name`, `tu_device.cc:199`). Restricting the removal to the MSM backend keeps the
+measured 8.4%-18% win on A740 and restores the wait on the untested KGSL path. Not implemented in
+this pass: it changes a shipped patch, so it needs its own build and re-gate, and a decision about
+whether that becomes p68 or waits for the Android device run.
+
+Finding 3 of that report (nothing separates a tile's store blits from the next tile's first gmem
+write, and the cited gate only covers store->load) is a shape question no reading settles:
+`scripts/tile-resolve-gate.sh` needs a next tile whose attachments are cleared, not loaded, before
+the wait is off by default.
+
+## 0071: one hole fixed, the price still on trial
+
+**Fixed (class B).** The memo was cleared in `tu_image_bind()`, but a sparse rebind goes through
+`tu_bind_sparse_image()` (`tu_image.cc:1695`) -> `tu_submit_add_bind()` and never binds memory to the
+image, so bytes under the LRZ region could be replaced while the memo still claimed they were written.
+Depth images with sparse residency get an LRZ region like any other depth image
+(`tu_image.cc:847` computes it for every depth image without externally provided plane layouts;
+`:831` only insists on `TILE6_3`), and the usage whitelist cannot help because a sparse image may be
+created with attachment-only usage. All three sparse create flags are now excluded from
+`tu_image_lrz_memo_trusted()`. Re-gated on the rebuilt library (`git-22358ac37d`, sha256
+`76ab8107e4c6...`): 15/15 probes including the 13 lrz-tile cases, tile-resolve clean on both arms, and
+0 of 6 RP_CHECK hashes differing at RP_AREA=1/225/899 against a fresh reference. Price not
+re-measured: the predicate is false for every non-sparse image.
+
+**Still on trial (class A): the memo's central claim.** The gate the line had could not test it:
+every case in `tests/a740-lrz-tile-probe.c` contains at most one fast-clear forfeit, and the first
+forfeit of a command buffer always pays the whole-LRZ write, so no existing case executed the skip.
+Two cases were added (`memo-two-forfeits`, `memo-forfeit-stale-draw`) and run against four arms; the
+result is in `results/lrz-memo-gate.log` and it is negative in a specific way: the negative-control
+build `out/diag-lrz-noslow`, which skips the write far more aggressively than the memo, **passes** the
+two new cases while failing `clear-onetile` and `stale-lrz-tiles`. A gate that a skip-everything build
+passes is not a gate. The reason is understood and is a property of the shape: both new cases leave
+the load pass in the state the forfeit left behind (direction reset, fast-clear dirty), where a load
+reads depth memory and cannot cull against per-tile values. The shape that can fail is
+`stale-lrz-tiles`' own: forfeit -> forfeit -> **load with a draw that re-establishes direction** ->
+load with a draw that culls against the half the first load never touched.
+
+Until that five-pass shape is shown to fail on `diag-lrz-noslow` and pass on the candidate, the memo
+stays unshipped. Every arm produced correct pixels; that is not the same as the mechanism being
+tested.
+
+The two cheap remaining findings in 0071 are recorded: the memo bit is written under
+`device->submit_mutex` and read unsynchronised at record time (a legal two-command-buffer race), and
+a second `VkImage` aliasing the same memory is outside what a usage whitelist can see. The first is
+an atomic bool away from being moot; the second is a list of the mechanisms that can move bytes under
+an image, to be stated in the patch header rather than modelled.
+
+## Recorded and not yet verified
+
+These are the reports whose findings I have not walked in the tree. They are stored, complete, and
+each is a lead rather than a conclusion:
+
+- **formats/UBWC/mutable/sparse** (10): the largest cluster, and the one with the most plausible
+  regressions because `fd6_ubwc_compat_mode()` now answers four different questions (create, import,
+  copy-staging, fd6 image-view casts) and 0018 added a fourth consumer. The claimed regression - an
+  NV12 plane-1 pair that staged before 0018 and now reinterprets across tile classes - is a concrete,
+  checkable claim and is the first one to take.
+- **copy/blit/store hoists** (3): only candidate-only findings (0042's dual-plane hoist, already
+  superseded by 0069's missing gate) plus two low ones; the shipped hoists were traced to their
+  invariants by the reviewer and produced no finding.
+- **render pass/autotune** (8): 0061's scope taken above; the rest are model statements about
+  measured constants and the cross-command-buffer coupling that 0059/0060 make default. Perf-only,
+  reversible (`TU_AUTOTUNE_FLAGS`), and the prose in those patch headers should be corrected where
+  it claims a mechanism the code does not have.
+
+## Decisions and open items
+
+1. **0903 is the one change that ships regardless of the others**: it is the only artefact anyone
+   else can run, and it removes three ways for another process's numbers to become an address in our
+   mapping. It needs the same treatment as any release (notes: unmeasured on device).
+2. **0071 does not ship** until the five-pass memo gate exists and `diag-lrz-noslow` fails it.
+3. **0061 should be scoped to the MSM backend** (or the wait restored on KGSL); the evidence is the
+   granularity statement from the msm preemption series, not a theory.
+4. **0008/0013's confirmed holes need probes, not patches first.** The probes are the work item; a fix
+   without a gate would repeat the mistake these two patches made.
+5. **armada/0001** is a known defect of the image patches, not of a release; it is recorded here so
+   that the image build is not rebuilt from a false premise.
+
+## What this review cannot see
+
+- Anything that requires executing Android: the published artefact has never been run, and no amount
+  of reading substitutes for that.
+- Preemption behaviour under a kernel other than this one: one A740, one msm version, one firmware.
+- Per-tile LRZ contents. There is no instrument that reads the LRZ buffer here; the memo question is
+  answered by pixel equivalence or not at all.
+- Anything a future extension adds. This is why the two whitelists in this line (image usage for the
+  memo, single-plane formats for the aimapper collapse) are whitelists: fail closed on the unknown.
+
+Generated-by: LLM

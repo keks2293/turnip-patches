@@ -1,0 +1,119 @@
+LRZ memo gate, candidate 0071: what the new probe cases prove and what they do not
+2026-12-07, a740 (chip_id 0x43050a01), Linux/MSM, Mesa 27.0.0-devel
+
+Why this file exists
+--------------------
+The safety review of the shipped line (docs/a740-safety-review-2026-12-07.md, reviewer report
+results/safety-review-2026-12-07/raw-renderpass-lrz-autotune.txt, finding 1) pointed out that every
+gate 0071 had was a shape whose LRZ bytes had *already* been written: no case in
+tests/a740-lrz-tile-probe.c contains two fast-clear forfeits, and the first forfeit of a command
+buffer always pays the whole-LRZ write.  So no gate executed the memo's skip.  The memo's argument
+("after a real whole-LRZ write, a second forfeit can skip its own, because the clear event resets the
+direction and dirties the fast-clear buffer") was prose, and the price it pays for (19 635 ns of
+gpu_ns per frame, 2.8%) was riding on it.
+
+Two cases were added to tests/a740-lrz-tile-probe.c to put two forfeits with different clear values
+behind each other:
+
+  memo-two-forfeits         clear 1.0 + draw 0.5, forfeit 0.75, forfeit 0.25, load + draw 0.5
+                            correct: the 0.5 draw is rejected against the real 0.25 -> black
+                            stale 0.75 in the LRZ tiles would accept it -> yellow
+  memo-forfeit-stale-draw   clear 1.0 + draw 0.5, forfeit 0.75 + draw 0.5 (so the tiles inherit 0.5
+                            from the pass's own fragments, not from a clear), forfeit 0.25,
+                            load + draw 0.3
+                            correct: rejected against 0.25 -> black at depth 0.25
+                            stale 0.5 would accept it -> yellow
+
+Both cases expect rgba 0x00000000, depth 0x3e800000 (0.25f).
+
+
+Arms
+----
+  p67-h        the release line, no memo: always writes the whole LRZ image
+  cand-0071    the candidate, memo on (git-22358ac37d)
+  no_lrz_memo  the candidate with TU_DEBUG=no_lrz_memo, the knob that restores the write
+  diag-lrz-noslow  the diagnostic build from the earlier investigation, which skips the write
+               without the memo's conditions - a negative control for the case shapes
+
+Binary: /var/home/armada/opencode/build/a740-lrz-tile-probe, built by scripts/build-test.sh
+(podman container, gcc -O2 -Wall).
+
+
+Results, in the order they were run (one GPU workload at a time)
+---------------------------------------------------------------
+$ VK_ICD_FILENAMES=.../out/p67-h/... a740-lrz-tile-probe memo-two-forfeits
+case memo-two-forfeits  1024x1024 rps=4 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0x00000000 depth 0x3e800000) PASS
+PROBE-PASS: 0 expectation mismatch(es)
+
+$ VK_ICD_FILENAMES=.../out/cand-0071/... a740-lrz-tile-probe memo-two-forfeits
+case memo-two-forfeits  1024x1024 rps=4 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0x00000000 depth 0x3e800000) PASS
+PROBE-PASS: 0 expectation mismatch(es)
+
+$ VK_ICD_FILENAMES=.../out/cand-0071/... TU_DEBUG=no_lrz_memo a740-lrz-tile-probe memo-two-forfeits
+case memo-two-forfeits  1024x1024 rps=4 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0x00000000 depth 0x3e800000) PASS
+PROBE-PASS: 0 expectation mismatch(es)
+
+$ ... TU_DEBUG=no_lrz_memo a740-lrz-tile-probe memo-forfeit-stale-draw
+case memo-forfeit-stale-draw 1024x1024 rps=4 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0x00000000 depth 0x3e800000) PASS
+PROBE-PASS: 0 expectation mismatch(es)
+
+$ .../out/p67-h/... a740-lrz-tile-probe memo-forfeit-stale-draw
+case memo-forfeit-stale-draw 1024x1024 rps=4 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0x00000000 depth 0x3e800000) PASS
+PROBE-PASS: 0 expectation mismatch(es)
+
+$ .../out/cand-0071/... a740-lrz-tile-probe memo-forfeit-stale-draw
+case memo-forfeit-stale-draw 1024x1024 rps=4 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0x00000000 depth 0x3e800000) PASS
+PROBE-PASS: 0 expectation mismatch(es)
+
+Negative control, diag-lrz-noslow (skips the write unconditionally once the image is "initialised"):
+
+$ .../out/diag-lrz-noslow/... a740-lrz-tile-probe memo-two-forfeits
+PASS
+$ .../out/diag-lrz-noslow/... a740-lrz-tile-probe memo-forfeit-stale-draw
+PASS
+$ .../out/diag-lrz-noslow/... a740-lrz-tile-probe clear-onetile
+case clear-onetile      256x256 rps=1 color_bad=65536/65536 depth_bad=65536/65536 (want rgba 0xff4080c0 depth 0x3f000000) FAIL
+$ .../out/diag-lrz-noslow/... a740-lrz-tile-probe clear-multitile
+PASS
+$ .../out/diag-lrz-noslow/... a740-lrz-tile-probe nonfc-clear-then-load
+PASS
+$ .../out/diag-lrz-noslow/... a740-lrz-tile-probe stale-lrz-tiles
+case stale-lrz-tiles    1024x1024 rps=4 color_bad=49152/1048576 split=col@512 (want 0x00000000 then 0xffffff00) FAIL
+
+
+The verdict, stated as narrowly as the data allows
+--------------------------------------------------
+1. The two new cases pass on all three candidate/reference arms and on the negative-control build.
+   A build that skips the whole-LRZ write passes them, so *as written* they do not separate "the
+   write happened" from "the write was skipped".  They are not a gate for the memo yet.  Nobody
+   should cite them as one.
+
+2. The same negative-control build fails clear-onetile (65536/65536 pixels wrong) and
+   stale-lrz-tiles (49152/1048576), so the probe family does detect a skipped whole-LRZ write when
+   the shape makes the stale value decisive.  The mechanism is observable; my two shapes are not
+   sensitive to it.
+
+3. Why they are not sensitive is now understood, and it is a property of the shape, not of the
+   driver: both my cases put the load pass in the state the second forfeit left behind (direction
+   reset to CUR_DIR_UNSET, fast-clear buffer dirty), and a load in that state reads depth memory and
+   cannot cull against per-tile values.  stale-lrz-tiles is sensitive because its third pass is a
+   *load* with a draw, which re-establishes a direction from the pass's own fragments, and its
+   fourth pass then reuses that direction and culls against the tiles the second pass left alone.
+   A memo gate therefore needs five passes: forfeit -> forfeit -> load with a draw that establishes
+   the direction -> load with a draw that culls against the half the first load never touched.
+
+4. Consequence for shipping: the memo stays unshipped.  Not because it was shown wrong - every arm
+   produced the correct pixels - but because nothing yet separates it from its own failure mode.
+   The next step is the five-pass shape above, run against diag-lrz-noslow first: if that build
+   fails it, the shape has the discriminating power that these two cases lack, and only then does
+   the same shape on cand-0071 versus no_lrz_memo mean anything.
+
+5. What the hardware documentation says, and why it supports (but does not prove) the memo:
+   docs.mesa3d.org/drivers/freedreno/hw/lrz.html states that a fast-clear bit of 1 means "the
+   corresponding block in LRZ has been modified", that a load then comes from depth memory, and
+   that the direction byte is compared against the previously known direction, with LRZ_CLEAR
+   clearing the direction + depth-view cache.  That is the mechanism the memo's comment describes.
+   It is a documented mechanism, not a measurement of this driver on this unit, which is why the
+   probe - not the doc - has to decide.
+
+Generated-by: LLM

@@ -1,0 +1,210 @@
+aimapper: refuse an AHB import whose layout cannot be trusted
+
+The aimapper backend of patches/android/0901 turns the plane geometry a vendor gralloc
+reports into the DRM-explicit plane layout that Turnip imports. Three of its decisions
+trust that answer further than the data supports. All three are findings of the safety
+review of the published line (docs/a740-safety-review-2026-12-07.md), and each is a way
+for another process's number to become an address inside our mapping:
+
+  - The plane offset and stride are int64 in the metadata and int in
+    u_gralloc_buffer_basic_info. A producer reporting a value outside int32 narrowed to a
+    smaller, possibly negative number, which the import used as an offset into the
+    dma-buf. Both are now range-checked and the import fails instead.
+
+  - A buffer was called compressed whenever the COMPRESSION metadata name was anything
+    other than the standard "android.hardware.graphics.common.Compression" string, so an
+    unnamed ExtendableType carrying value 0 - a legal encoding of none - became
+    DRM_FORMAT_MOD_QCOM_COMPRESSED and Mesa wrote UBWC metadata over the first rows of a
+    linear buffer. The value is now the only evidence: 0 is uncompressed under any name.
+
+  - The meta-first collapse, which merges the mapper's two reported planes into one
+    compressed plane, fired for any buffer that looked compressed. In a YUV format the
+    second and third planes are pixel data, so the collapse left both chroma planes at
+    offset 0 (the luma pixels) and dropped the third plane's offset, after which
+    vk_android.c's YVU420 handling permuted the zeros. The collapse is limited to a
+    whitelist of single-plane RGB formats - the shape the backend was written and
+    measured on (A840, 1216x2688 RGBA8888, data at 86016, metadata stride 128 x 672). A
+    multi-plane buffer keeps what the mapper reported and is refused by the generic path
+    if Mesa cannot use it.
+
+Nothing here is measured: there is no Bionic runtime here and the Android artefact has
+never been run, so this is the result of reading the code the published library
+executes. What it changes on a device is that a buffer whose description cannot be
+trusted is now refused and logged, instead of being read at the wrong address.
+
+Relations: requires patches/android/0901, whose file it edits. Two further findings of
+the same review are deliberately not fixed here because each needs a device decision
+rather than a check - the aimapper backend is tried before u_gralloc_qcom on every
+Android device, and 0901 deletes the legacy 'gmsm' magic word that proved a vendor
+handle carries an msm UBWC flag. Both are recorded in
+docs/a740-safety-review-2026-12-07.md.
+
+Source base: release-27.0.0-p67 (602c61b2211) with patches/stacks/android-both-p67.txt
+applied. Compile evidence: the Bionic build of
+patches/stacks/android-both-p68.txt (out/android-both-p68/).
+
+Generated-by: LLM
+
+diff --git a/src/util/u_gralloc/u_gralloc_aimapper.c b/src/util/u_gralloc/u_gralloc_aimapper.c
+index 339aea8602b..b325fcfb6b2 100644
+--- a/src/util/u_gralloc/u_gralloc_aimapper.c
++++ b/src/util/u_gralloc/u_gralloc_aimapper.c
+@@ -224,6 +224,46 @@ md_compression(struct aimapper_gralloc *gr, const native_handle_t *handle,
+    return r.ok;
+ }
+ 
++/* Formats whose whole image is a single data plane. The UBWC collapse in
++ * aimapper_get_buffer_basic_info() is only meaningful for these: in a YUV
++ * format the extra planes are pixel data rather than metadata. A whitelist, so
++ * a fourcc nobody thought about keeps the layout the mapper reported and is
++ * refused by the generic path if Mesa cannot use it.
++ *
++ * Deliberately absent: the 10-bit and single-channel formats, which this
++ * drm_fourcc.h does not name. Not being on the list is the conservative side -
++ * such a buffer keeps what the mapper reported instead of being collapsed.
++ */
++static bool
++drm_fourcc_is_single_plane(uint32_t fourcc)
++{
++   switch (fourcc) {
++   case DRM_FORMAT_ARGB8888:
++   case DRM_FORMAT_ABGR8888:
++   case DRM_FORMAT_XRGB8888:
++   case DRM_FORMAT_XBGR8888:
++   case DRM_FORMAT_RGBA8888:
++   case DRM_FORMAT_BGRA8888:
++   case DRM_FORMAT_RGB888:
++   case DRM_FORMAT_BGR888:
++   case DRM_FORMAT_RGB565:
++   case DRM_FORMAT_BGR565:
++   case DRM_FORMAT_RGBA5551:
++   case DRM_FORMAT_ARGB1555:
++   case DRM_FORMAT_ABGR1555:
++   case DRM_FORMAT_RGBA4444:
++   case DRM_FORMAT_ARGB4444:
++   case DRM_FORMAT_ABGR4444:
++   case DRM_FORMAT_XRGB2101010:
++   case DRM_FORMAT_XBGR2101010:
++   case DRM_FORMAT_ARGB2101010:
++   case DRM_FORMAT_ABGR2101010:
++      return true;
++   default:
++      return false;
++   }
++}
++
+ static int
+ aimapper_get_buffer_basic_info(struct u_gralloc *gralloc,
+                                struct u_gralloc_buffer_handle *hnd,
+@@ -340,8 +380,21 @@ aimapper_get_buffer_basic_info(struct u_gralloc *gralloc,
+          goto out_free;
+       }
+ 
+-      out->offsets[i] = (int)offset_bytes;
+-      out->strides[i] = (int)stride_bytes;
++      /* The plane fields are int64 from another process and the destination
++       * fields are int. Narrowing without a check turns a producer that
++       * reports a huge or negative offset into a smaller positive one, which
++       * the import then reads as an address inside the dma-buf. Fail instead.
++       */
++      if (offset_bytes < 0 || offset_bytes > INT32_MAX ||
++          stride_bytes < 0 || stride_bytes > INT32_MAX) {
++         mesa_logw("aimapper: FAIL plane %" PRId64 " offset %" PRId64
++                   " stride %" PRId64 " does not fit int32", i, offset_bytes,
++                   stride_bytes);
++         goto out_free;
++      }
++
++      out->offsets[i] = (int) offset_bytes;
++      out->strides[i] = (int) stride_bytes;
+    }
+ 
+    out->num_planes = (int)num_planes;
+@@ -364,14 +417,18 @@ aimapper_get_buffer_basic_info(struct u_gralloc *gralloc,
+    bool have_compr = md_compression(gr, hnd->handle, compr_name,
+                                     sizeof(compr_name), &compr_value);
+ 
+-   /* Standard metadata first. "android.hardware.graphics.common.Compression"
+-    * with value 0 is NONE; any other name is a vendor compression scheme.
++   /* Positive evidence is required. Both the standard Compression metadata and
++    * a vendor ExtendableType encode "none" as value 0, and the name carries no
++    * information when the mapper returns an unnamed entry, which is a legal
++    * encoding of none. The old test treated any name other than the standard
++    * one as compressed, so an unnamed linear buffer became
++    * DRM_FORMAT_MOD_QCOM_COMPRESSED and Mesa wrote UBWC metadata over its
++    * first pixel rows.
+     */
+-   bool compr_says_compressed =
+-      have_compr &&
+-      (compr_value != 0 ||
+-       strcmp(compr_name,
+-              "android.hardware.graphics.common.Compression") != 0);
++   bool compr_says_compressed = have_compr && compr_value != 0;
++
++   /* Whether the image is one data plane at all; see the collapse below. */
++   const bool single_plane_format = drm_fourcc_is_single_plane(out->drm_fourcc);
+ 
+    /* Fallback: QTI's mapper has already been observed lying about this buffer
+     * (modifier=LINEAR, fourcc=0 on a demonstrably UBWC allocation), so if the
+@@ -381,22 +438,45 @@ aimapper_get_buffer_basic_info(struct u_gralloc *gralloc,
+       num_planes == 2 && out->offsets[1] == 0 && out->offsets[0] > 0 &&
+       out->strides[1] < out->strides[0];
+ 
+-   if (compr_says_compressed || layout_says_ubwc) {
+-      /* The one observable sign that the whole UBWC path fired. Without it the
+-       * only way to tell a working driver from one that quietly fell back is to
+-       * look at the screen, which reads the same for several different faults.
+-       */
+-      mesa_logi("aimapper: compressed layout detected via %s (meta stride=%d @%d, "
+-                "data stride=%d @%d) - collapsing to 1 compressed plane",
+-                compr_says_compressed ? "COMPRESSION metadata" : "plane signature",
+-                out->strides[1], out->offsets[1], out->strides[0], out->offsets[0]);
+-
+-      out->offsets[0] = 0;
+-      out->offsets[1] = 0;
+-      out->strides[1] = 0;
+-      out->num_planes = 1;
+-      num_planes = 1;
+-      out->modifier = DRM_FORMAT_MOD_QCOM_COMPRESSED;
++   /* The collapse is only valid for a format whose whole image is one data
++    * plane. In a YUV UBWC buffer the second and third planes are pixel data,
++    * and zeroing their offsets points the chroma planes at the luma pixels
++    * while leaving the real chroma unread - wrong pixels plus writes into the
++    * wrong rows. So the multi-plane shapes keep what the mapper reported and
++    * are rejected by the generic path if Mesa cannot use them.
++    */
++   if (single_plane_format && (compr_says_compressed || layout_says_ubwc)) {
++      if (layout_says_ubwc) {
++         /* The one observable sign that the whole UBWC path fired. Without it
++          * the only way to tell a working driver from one that quietly fell
++          * back is to look at the screen, which reads the same for several
++          * different faults.
++          */
++         mesa_logi("aimapper: compressed layout detected (metadata %s value %" PRId64
++                   ", meta stride=%d @%d, data stride=%d @%d) - collapsing to 1 "
++                   "compressed plane",
++                   compr_name, compr_value,
++                   out->strides[1], out->offsets[1], out->strides[0], out->offsets[0]);
++
++         out->offsets[0] = 0;
++         out->offsets[1] = 0;
++         out->strides[1] = 0;
++         out->num_planes = 1;
++         num_planes = 1;
++         out->modifier = DRM_FORMAT_MOD_QCOM_COMPRESSED;
++      } else {
++         mesa_logw("aimapper: compressed (metadata %s value %" PRId64 ") but the "
++                   "layout is not the QTI meta-first shape (%" PRId64 " planes, "
++                   "offset[0]=%d, offset[1]=%d) - keeping the reported layout",
++                   compr_name, compr_value, num_planes, out->offsets[0],
++                   num_planes > 1 ? out->offsets[1] : -1);
++
++         /* A single-plane buffer that says compressed still has to be reported
++          * compressed, or its metadata is read as pixels.
++          */
++         if (num_planes == 1)
++            out->modifier = DRM_FORMAT_MOD_QCOM_COMPRESSED;
++      }
+    }
+ 
+    /* Plane layouts carry no fds. Mirror the other backends: one fd shared by

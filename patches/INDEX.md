@@ -14,7 +14,7 @@ column: this table is a map, not a summary.
 - `patches/armada/` (4) - device-image patches, substituted into the
   mesa spec by `image-build/build.sh`. Not driver work, never in a bundle:
   `patches/PATCHES.md`.
-- `patches/android/` (2) - the two files the Android artefact needs
+- `patches/android/` (3) - the two files the Android artefact needs
   and a Linux build cannot compile at all: `-Dplatforms=android` is what pulls in
   the gralloc and AHB code. In `patches/stacks/android-both.txt`, built by
   `scripts/build-turnip-android.sh`, never in a release: `docs/build.md`.
@@ -128,6 +128,7 @@ A candidate that names another line is a file kept as it was measured: that comm
 |---|---|---|---|---|
 | **0901-android-gralloc-aimapper-ahb-ubwc** | android: import the gralloc and AHB-usage work of Adreno-Tools-Drivers v40 | yes | the current line; — | `patches/external/adreno-tools-v40/patches/android/add_aimapper_gralloc.py` `patches/external/adreno-tools-v40/patches/android/add_ubwc_swapchain_usage.py` `patches/external/adreno-tools-v40/patches/android/fix_gralloc_flushall.py` `docs/build.md` |
 | **0902-android-ndk-r29-cross-build** | android: build fixes for the NDK r29 cross build | yes | the current line; — | `scripts/patch-index.py` |
+| **0903-android-gralloc-aimapper-import-checks** | aimapper: refuse an AHB import whose layout cannot be trusted | after `0901` | the current line; requires patches/android/0901, whose file it edits. Two further findings of the same review are deliberately not fixed here because each needs a device… | `docs/a740-safety-review-2026-12-07.md` |
 
 The Android pair is all that artefact class has beyond the release set, so it is tabulated here rather than in a document of its own: the recipe, and the checks that decide whether a library is an Android driver, are in `docs/build.md`.
 

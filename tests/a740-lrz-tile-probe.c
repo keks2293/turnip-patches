@@ -361,6 +361,58 @@ static const struct rp rp_two_clear_nodraw[] = {
    { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0 },
 };
 
+/* The two shapes the LRZ memo (candidate 0071) has to answer for, and the only
+ * cases in this file where the memo actually skips a write: every earlier case
+ * contains at most one fast-clear forfeit, and the first forfeit of a command
+ * buffer always pays the write.
+ *
+ * The memo's argument is that after a whole-LRZ write has really executed, a
+ * second forfeit may skip its own, because the clear event the forfeit still
+ * emits resets the direction and dirties the fast-clear buffer, so nothing reads
+ * the per-tile values the skipped write would have left behind.  That argument is
+ * about a mechanism, and these cases put two different clear values behind each
+ * other so the mechanism has something to get wrong:
+ *
+ *   - memo-two-forfeits: 0.75 written by the first forfeit, 0.25 by the second.
+ *     The last pass loads and draws at 0.5.  Against the 0.25 that is really in
+ *     depth memory LESS rejects it; a stale 0.75 in the LRZ tiles would accept
+ *     it and the surface would turn yellow instead of staying black.
+ *   - memo-forfeit-stale-draw: the first forfeit draws at 0.5 over its 0.75, so
+ *     the LRZ tiles inherit 0.5 from the pass's own fragments rather than from a
+ *     clear.  The last pass draws at 0.3: 0.25 rejects it, a stale 0.5 does not.
+ *     Each arm is compared against TU_DEBUG=no_lrz_memo, which restores the
+ *     unconditional write: the two arms must agree, and both must match `want`.
+ */
+static const struct draw draw_c6 = {
+   .z = 0.3f, /* between the 0.25 clear and the stale 0.5 */
+   .color = { 1.0f, 0.0f, 1.0f, 1.0f },
+   .rgba_bytes = 0xFFFF00FFu, /* B,G,R,A = FF,00,FF,FF */
+};
+static const struct draw want_black_at_025 = {
+   .z = 0.25f, /* the second forfeit's clear value, never overwritten */
+   .rgba_bytes = 0x00000000u,
+};
+static const struct rp rp_memo_two_forfeits[] = {
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1,
+     { { 0, 0 }, { 0, 0 } }, 0.0f },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
+     { { 0, 0 }, { 0, 0 } }, 0.75f },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
+     { { 0, 0 }, { 0, 0 } }, 0.25f },
+   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c4, 1,
+     { { 0, 0 }, { 0, 0 } }, 0.0f },
+};
+static const struct rp rp_memo_forfeit_stale_draw[] = {
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1,
+     { { 0, 0 }, { 0, 0 } }, 0.0f },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c4, 1,
+     { { 0, 0 }, { 0, 0 } }, 0.75f },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
+     { { 0, 0 }, { 0, 0 } }, 0.25f },
+   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c6, 1,
+     { { 0, 0 }, { 0, 0 } }, 0.0f },
+};
+
 static const struct case_desc cases[] = {
    { "clear-onetile", 256, 256, rp_single_clear, 1, &draw_c1 },
    { "clear-multitile", 1024, 1024, rp_single_clear, 1, &draw_c1 },
@@ -378,6 +430,10 @@ static const struct case_desc cases[] = {
    { "one-load-nodraw", 1024, 1024, rp_one_load_nodraw, 2,
      &want_black },
    { "two-clear-nodraw", 1024, 1024, rp_two_clear_nodraw, 2, &want_black2 },
+   { "memo-two-forfeits", 1024, 1024, rp_memo_two_forfeits, 4,
+     &want_black_at_025 },
+   { "memo-forfeit-stale-draw", 1024, 1024, rp_memo_forfeit_stale_draw, 4,
+     &want_black_at_025 },
 };
 
 struct fixture {
