@@ -742,6 +742,55 @@ Price of the one patch, measured on this base (`results/lrz-memo-0071.log` secti
 and are claimed nowhere.  Reproduces the -19 635 ns / -2.8% of the pre-p68 measurement.  GPU
 held at 680 MHz.
 
+## Provenance of `27.0.0-devel-p70` (published 2026-12-08)
+
+The p69 line plus exactly one patch: `0072`, the end-of-command-buffer CCU clean narrowed by a
+per-command-buffer dirtiness memo - the `CCU_CLEAN_COLOR|CCU_CLEAN_DEPTH` pair `tu_EndCommandBuffer`
+pays "like the blob" upstream now emits only when a pipeline bind, a render pass begin or the r3d
+blit/clear engine could have left lines dirty; secondaries hand their flag to the primary at
+`ExecuteCommands`, pending cleans lifted by `tu_clean_all_pending` emit as before, generic clears
+deliberately do not flag (they invalidate, they do not dirty). Upstream's own TODO at the site asks
+for exactly this ("these flushes aren't required by Vulkan"); the kernel support the TODO mentions
+is not needed for the userspace narrowing. Shipped with the risk written down - the residual risk
+is the completeness of the writer list, mitigation is the conservative flag set, the full gate
+suite on the ship bytes, and `TU_DEBUG=no_eocb_clean` inside one library, measured landing exactly
+at the p69 time. Decision text: `docs/a740-safety-review-2026-12-07.md` addendum.
+
+| staged asset | sha256 |
+|---|---|
+| `Turnip_27.0.0-devel_p70.zip` | `9807e5b3b969e8dfef79a8266c2c7248dc68c50de9644bd828eec33b142758fa` |
+| `turnip-p70-source-bundle.tar.gz` | `93089be82201751b5f0f677d403cf1015c206d0773e9405ac7d03bda368e5c66` |
+
+Library: `sha256 3817ca88fa17b1aeb4ccb6044f79bcf03a4be529adc7f553c42d0683402d0281`, 11 228 248
+bytes, Mesa `27.0.0-devel (git-8a85c986d6)` @ `adb5358d556`, aarch64 + MSM KMD, Vulkan 1.4 header
+request. Built twice from the same tree (`out/p70`, `out/p70-rebuild`) with identical `.so` hashes
+(checklist 2). Ship line: branch `release-27.0.0-p70`, stack sha256
+`100e3af1257c772ada5d2b4e50816bacc9adeab55076317dd3946191aea1e092` (42 files). `tests/vkver.c` on
+these bytes reports `deviceName = Turnip Adreno (TM) 740`, `apiVersion = 1.4.368`,
+`driverVersion = 26.99.99`.
+
+Bundle installed before publishing (checklist 7): the 42 files of `patches/RELEASE-STACK.txt`
+apply to `adb5358d556` with plain `git apply` and the applied diff is
+`f3b4d0ecb12898dd8099ea6da059a13084a676fbcc9b5e50936d2a50c9b4352d` over 22 files, equal to the
+`tree-diff-sha256` `scripts/build-line.sh` recorded, so the bundle reconstructs the ship line from
+the patches alone.
+
+Gates re-run on `out/p70` bytes (`results/test-p70-ship.log`): probe battery 22 of 22 - the
+battery grew to 22 with `a740-lazy-transient-probe` (results/lazy-transient-probe.log), which also
+ran here; `a740-lrz-clear-probe` bad_words=0 and `a740-lrz-tile-probe` 13 cases PASS;
+`scripts/tile-resolve-gate.sh` against `out/p69` 12 cases / 0 FAIL in both forced modes;
+`a740-rp-bench RP_CHECK=1` frame hashes identical to `out/p69` at render areas 1, 225 and 899,
+0 diffs of 6 at each; ship suite 94 EXACT / 0 MISMATCH with stdout byte-identical to the p69 body.
+`make-release.sh` refuses measurement code, and did not (checklist 1).
+
+Price of the one patch (`results/eocb-clean-0072.log`, raw ABBA rounds in
+`results/raw/mcb-eocb/`): `a740-many-cb-bench` `MCB_EMPTY=1 MCB_COUNT=128`, ROUNDS=5, against
+`out/p69` on the ship bytes - `gpu_ns` -32 865 ns, -3.73%, 17.5x the run-to-run floor, the arms
+non-overlapping (candidate pre-knob build measured -36 041 ns / -4.08% at N=128 and -16 615 ns /
+-3.70% at N=64; N=16/32 sit inside their floors and are claimed nowhere); the slope of the priced
+points is -303 ns per empty command buffer. Null arm `MCB_EMPTY=0` -104 ns, inside the floor,
+inert by construction. GPU held at 680 MHz.
+
 ## Publishing
 
 The release is created over the API, so it needs a token; SSH alone can push
@@ -779,3 +828,4 @@ that the release points at a commit that exists on the remote.
 | `27.0.0-devel-android-p67` | 06.12.2026 | the line reset: at the maintainer's request every published release was deleted (`p65`, the four `bisect-*` groups, `bisect-clean`, `android-both`) and one release was created for Android from the folded line - 42 files, the 40 of the release set with the rewritten `0008` plus `android/0901` + `android/0902`, `.so` `ac1fcd942975`, Bionic + KGSL, api target 35, `minApi` 28. Not executed on a device, and the notes say so. The releases that carried the generic-clear wrong-colour bug (backlog item 10) are gone. |
 | `27.0.0-devel-p68` | 07.12.2026 | first Linux release since the reset: the 40 files of `patches/RELEASE-STACK.txt` on `adb5358d556` - the 35 of `p65` plus `0066` and the four multi-region hoists `0036`/`0041`/`0037`/`0068`, with `0008` re-exported to carry its per-pass gate - and nothing else: `scripts/build-line.sh ours` adds no file, so no ArmadOS patch, no Android cross-build patch, no gralloc import. `.so` `eb889f042d9a`, built twice byte-identical; applied diff `2cf2b7523ccd`, the same hash as the tracked line diff, so the bundle rebuilds the shipped tree from the patches alone. Ship suite 94/94 byte-identical to the staged p67 log; probe battery 21/21 after the readback-dependency fix of 2026-12-07 (the battery reported 19/21 at ship time and the unpatched baseline fails the two the line fixes, `results/probe-battery-p68.log`); the only difference to the staged p67 bytes is the tile-end-wait comment. Timings taken with the GPU locked at 680 MHz. |
 | `27.0.0-devel-p69` | 08.12.2026 | the p68 stack plus `0071` (per-image "LRZ memory is initialised" memo: the whole-LRZ write a forfeited fast clear pays happens once per image, not once per pass): 41 files, same base `adb5358d556`, `.so` `536513d314d3` built twice byte-identical, applied diff `360be5897b10`, probe battery 21/21, tile-resolve gate 12/12 in both forced modes, RP_CHECK hashes identical at render areas 1/225/899, ship suite byte-identical to the p68 body. Priced against `p68` on the one-pixel-render-area vehicle: `gpu_ns` -20 469 ns, -2.9%, the only delta outside its spread; the memo's unprovable-by-pixels risk ships written down with `TU_DEBUG=no_lrz_memo` - `results/lrz-memo-0071.log`, `docs/a740-safety-review-2026-12-07.md`. CTS not run. |
+| `27.0.0-devel-p70` | 08.12.2026 | the p69 stack plus `0072` (end-of-command-buffer CCU clean only when a pipeline bind, a render pass begin or r3d could have dirtied the CCU; secondaries inherit; `TU_DEBUG=no_eocb_clean` restores): 42 files, same base `adb5358d556`, `.so` `3817ca88fa17` built twice byte-identical, applied diff `f3b4d0ecb128` (22 files), probe battery 22/22 (battery grew the lazy-memory probe the same day), tile-resolve gate 12/12 in both forced modes, RP_CHECK hashes identical at render areas 1/225/899, ship suite byte-identical to the p69 body. Priced against `p69` on the many-command-buffer vehicle at 680 MHz: `gpu_ns` -32 865 ns / -3.73% at 128 empty command buffers (17.5x the floor, arms non-overlapping), about -300 ns per quiet command buffer, null arm -0.02% inside the floor; the writer-list-completeness risk ships written down - `results/eocb-clean-0072.log`, `docs/a740-safety-review-2026-12-07.md` addendum. CTS not run. |
