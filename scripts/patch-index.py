@@ -268,8 +268,10 @@ SHIPPED = ("README.md", "patches/", "docs/release.md", "docs/measurements.md",
            "docs/README.md", "docs/build.md")
 # Patch files deleted on purpose; the number is never reused and the gap is explained in
 # patches/INDEX.md, so naming one of them is a historical reference (see "Numbering" there).
-DELETED_PATCHES = {"0035", "0043", "0049"}
-DELETED_RE = re.compile(r"patches/\d{4}-")
+# 0901 and 0903 are the withdrawn Android gralloc import (docs/a740-safety-review-2026-12-07.md);
+# the pattern accepts a variant directory so those two are recognised as withdrawn too.
+DELETED_PATCHES = {"0035", "0043", "0049", "0901", "0903"}
+DELETED_RE = re.compile(r"patches/(?:[a-z]+/)?\d{4}-")
 # Paths quoted out of other projects' repositories (patches/PATCHES.md cites ROCKNIX and
 # batocera trees, the armada trio quotes ROCKNIX's package layout).
 EXTERNAL_TREE_DIRS = {"SM8550", "SM8750", "mesa3d"}
@@ -307,7 +309,7 @@ def dead_links():
                 continue      # a family of files, or a gitignored full run log
             if os.path.exists(os.path.join(REPO, path)):
                 continue
-            if DELETED_RE.match(path) and path.split("/", 1)[1][:4] in DELETED_PATCHES:
+            if DELETED_RE.match(path) and re.search(r"\d{4}", path).group() in DELETED_PATCHES:
                 bad.append((rel, path, "names a deleted patch file, a documented gap"))
             elif os.path.basename(os.path.dirname(path)) in EXTERNAL_TREE_DIRS:
                 bad.append((rel, path, "a path in another project's tree"))
@@ -513,6 +515,10 @@ def build(facts, lint, tested):
               "- `0043` was renamed `0062` when it joined the release set, which is why a number",
               "  from further along the line had to be taken for it.",
               "- `0063` was withdrawn before it was released.",
+              "- `0901` and `0903` were the imported Adreno-Tools gralloc/AHB work and its import",
+              "  checks. They were built into `27.0.0-devel-android-p67` and withdrawn from the",
+              "  recipes on 2026-12-07: no measured difference (docs/a740-safety-review-2026-12-07.md).",
+              "  `patches/android/0902`, which is upstream cross-build fixes only, stays.",
               f"- The next free number is `{nxt:04d}` (the highest in use, `{used[-1]:04d}`).",
               "",
               "`patches/diag/` numbers are a separate series and may repeat a release number -",

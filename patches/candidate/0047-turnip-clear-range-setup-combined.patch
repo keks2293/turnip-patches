@@ -16,6 +16,15 @@ Measured: both clear submits show RB_CLEAR_TARGET 9->2 and RB_RESOLVE_CNTL_0 8->
 Evidence: results/rd-0047-counts.log
 
 Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
+Priced 2026-12-07 on the 27.0.0-devel-p68 line (results/clear-range-0047-price.log). The stream
+shrinks as claimed: an 8-range vkCmdClearColorImage goes from 420 to 392 dwords, RB_CLEAR_TARGET 26
+to 12 and RB_RESOLVE_CNTL_0 24 to 10, with the event and copy packets unchanged. No time moves.
+Paired over 7 ABBA rounds the colour clear reads -156 ns at 16 ranges against that arm's own 652 ns
+floor, and -391 ns at 64 ranges against 1407 ns; the depth clear reads +117 ns and +273 ns, inside
+the same floors. The reason is arithmetic rather than luck: one range of a generic clear costs about
+280 ns to record and this removes 3.5 dwords of it, so the saving is a few tens of nanoseconds per
+command, two to three times below what a paired CPU measurement resolves on this machine. It stays a
+candidate, and the log says what would change the answer.
 
 diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
 index 7de5d087671..09a60b3cff2 100644

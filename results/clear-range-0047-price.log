@@ -1,0 +1,111 @@
+The clear-range hoist 0047, priced on the p68 line: the stream shrinks, the clock does not
+================================================================================================
+
+Question.  `patches/candidate/0047-turnip-clear-range-setup-combined.patch` (the combined form of
+0045 and 0046, which refactor the same function and cannot both apply) hoists the invariant
+`RB_CLEAR_TARGET` and `RB_RESOLVE_CNTL_0` writes out of the per-subresource-range loop of
+`vkCmdClearColorImage` and `vkCmdClearDepthStencilImage`.  It shipped nothing yet: its header carries
+packet counts from an older base (`results/rd-0045-counts.log`, `results/rd-0046-counts.log`,
+`results/rd-0047-counts.log`) and says "No benchmark claim".  `results/region-hoists-p67.log` listed
+it as unpriced.  This run is the price, on the current bytes.
+
+Arms.  baseline `out/p68` (line `release-27.0.0-p68` @ 8629d43e6b3, sha256
+eb889f042d9a621d0acb9e93c7569ab31ec53ce1d2a417f9f2e44f08552b81f5); candidate
+`out/cand-0047` (the same line plus 0047 as commit ea1041b13b6, identity
+`Mesa 27.0.0-devel (git-ea1041b13b)`, sha256 fb9ae40b2ae8e226901d25205285420334abfe5c23fc4ae179ec268460bf9a6e).
+
+Apply state of the family on this tree (`git apply --check` in `trees/cand-0047` at the line):
+
+    0047 applies     0039 applies     0033 applies
+    0040 fails at tu_clear_blit.cc:3549 - it is not a pending item: its direct-path batch was merged
+         into 0068, which is in the line and carries its own price (icopy_ns -1745 ns, -22.8%, 7 of 7,
+         results/region-hoists-p67.log).  Measuring 0040 separately would measure 0068 twice.
+    0045 and 0046 are the same change split in two; 0047 is the form to test.
+
+Gates, both arms, same session:
+
+    a740-image-clear-ranges-probe   layers=8 clear=64 bad_bytes=0 PASS on both
+    a740-depth-clear-mips-probe     mips=8 depth_clear=0.25 bad_bytes=0 PASS on both
+    a740-lrz-clear-probe            depth_bits=0x3e800000 bad_words=0 PASS on both
+    a740-lrz-tile-probe             0 expectation mismatches on both
+    a740-clear-attachments-probe    FAIL on both arms - the same verdict on the release line, so it
+                                    is not this patch; it is the pre-existing state of that probe and
+                                    is reported separately from this measurement
+
+Mechanism, decoded from the command stream (`FD_RD_DUMP=full`, cffdump at
+`build/cffdump`, `RNN_PATH` = the candidate tree's `src/freedreno/registers`), one
+8-range `vkCmdClearColorImage` submit:
+
+    arm          cmdstream   RB_CLEAR_TARGET   RB_RESOLVE_CNTL_0   CP_EVENT_WRITE   CP_WAIT
+    p68             420 dw              26                    24                 19          4
+    cand-0047       392 dw              12                    10                 19          4
+
+28 dwords gone from a 420-dword submit (-6.7%), 3.5 dwords per range, with the copy and event
+packets untouched.  The hoist works on this tree exactly as its header says.
+
+Price.  `scripts/run-region-record-ab.sh`, 7 rounds ABBA, paired medians, clock wrapped; raw logs
+`results/raw/region-record/p68-vs-0047-r16` and `.../p68-vs-0047-r64-clearonly` (gitignored, see
+docs/measurements.md), medians below.
+
+16 ranges per clear command, all seven families in one cycle:
+
+    metric        baseline   spread  candidate   spread  paired med  delta %  same sign  verdict
+    record_ns       145729    16353     145729    16302        +730    +0.5%       6/7  inside the floor
+    gpu_ns            6151       41       6134       42         -10    -0.2%       5/7  inside the floor
+    cclear_ns         4779      652       4622      612        -156    -3.3%       6/7  inside the floor
+    dclear_ns         7460     1198       7760     1419        +117    +1.6%       4/7  inside the floor
+    cb2_ns            1315      209       1328      248          +0    +0.0%       3/7  inside the floor
+    b2i_ns            4283      508       4218      508         +91    +2.1%       5/7  inside the floor
+    i2b_ns            4518      481       4557      404         +52    +1.2%       6/7  inside the floor
+    icopy_ns          6055      378       6106      248         +78    +1.3%       5/7  inside the floor
+    blit_ns           6510      508       6523      560         +52    +0.8%       4/7  inside the floor
+
+64 ranges, `RG_ONLY=cclear,dclear` so the submitted stream holds nothing else:
+
+    metric        baseline   spread  candidate   spread  paired med  delta %  same sign  verdict
+    record_ns       189062    16563     187969    15364        -989    -0.5%       5/7  inside the floor
+    gpu_ns           17968        4      17967        5          -1    -0.0%       4/7  inside the floor
+    cclear_ns        17226     1407       16848     1341        -391    -2.3%       6/7  inside the floor
+    dclear_ns        29336     2291       29505     2253        +273    +0.9%       5/7  inside the floor
+
+Verdict.  Not shipped.  The colour clear moves the right way and with a sign count of 6 of 7 at both
+sizes, and it is smaller than this instrument's own floor at both: 156 ns against a 652 ns floor,
+391 ns against 1407 ns.  The depth clear moves the wrong way by less, also inside.  The four copy and
+blit families - which 0047 does not touch - are the control in the first table, and they read +0.0%
+to +2.1%, all inside: the instrument is not biased in the candidate's favour.
+
+What the numbers say about the mechanism, since the shape is confirmed and the time is not.  One
+range of a generic clear costs the driver about 280 ns to record - 4779 ns for 16 ranges and 17226 ns
+for 64, the same rate - and this patch removes 1.75 register writes, 3.5 dwords, from each of all but
+one of them.  Everything else in the loop stays: the resolve operation, the clear colour, the
+coordinates, the blit-event bookkeeping, the D32S8 aspect split.  That is what the 280 ns is, and
+3.5 dwords of CS are not much of it.  Read against the measured deltas, the implied cost of a hoisted
+dword is 2.8 ns at 16 ranges (56 dwords saved, -156 ns) and 1.7 ns at 64 (224 dwords saved, -391 ns),
+which is the order of magnitude a store into the command buffer should cost - and two to three times
+below what this instrument can resolve per command.
+
+The same arithmetic explains why 0036/0037/0041/0068 were priceable and this one is not: those remove
+21% of a 704-dword stream, because the A2D setup block is seven registers wide per region, and they
+were measured at 1000-1850 ns per command.  This one removes two registers per range.
+
+How to re-measure:
+
+    cd /var/home/armada/opencode
+    git -C mesa27-amble0065 worktree add --detach trees/cand-0047 release-27.0.0-p68
+    turnip-patches/scripts/apply-patch-stack.sh $PWD/trees/cand-0047 \
+        $PWD/turnip-patches/patches candidate/0047-turnip-clear-range-setup-combined
+    SRC=$PWD/trees/cand-0047 OUT=$PWD/out/cand-0047 turnip-patches/scripts/build-candidate.sh
+    BASE_ICD=$PWD/out/p68/freedreno_icd.hostout.json \
+    CAND_ICD=$PWD/out/cand-0047/freedreno_icd.hostout.json \
+      ROUNDS=7 RG_CYCLES=600 RG_REGIONS=64 RG_ONLY=cclear,dclear \
+      OUTDIR=turnip-patches/results/raw/region-record/p68-vs-0047-r64-clearonly \
+      turnip-patches/scripts/run-region-record-ab.sh
+    # mechanism
+    FD_RD_DUMP=full FD_RD_DUMP_PATH=/tmp/opencode/rd-0047/<arm> \
+      VK_DRIVER_FILES=$PWD/out/<arm>/freedreno_icd.hostout.json build/a740-image-clear-ranges-probe
+    RNN_PATH=$PWD/trees/cand-0047/src/freedreno/registers build/cffdump --no-color --no-pager \
+      /tmp/opencode/rd-0047/<arm>/*.rd
+
+What would change the answer: a workload that records many-range clears often enough that the
+per-command saving is a frame fraction, or a lower-noise recording instrument.  Neither is on this
+bench today, so 0047 stays in `patches/candidate/` with this log as its evidence.

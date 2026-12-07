@@ -313,6 +313,10 @@ Status 2026-11-30: flush/copy audit was completed in `turnip-patches/docs/a740-f
 - **Packet count**: in the image-copy submit the five A2D setup registers drop 16 -> 1; `CP_BLIT` stays 16 and CCU/cache/WFI counters are unchanged (`results/rd-0040-counts.log`).
 - **CTS status**: targeted 953-case subset 553 Pass / 0 Fail / 400 NotSupported, identical to base (`results/cts-0040-targeted.log`).
 - **Benchmark status**: no end-to-end benchmark was added; this is a command-stream cleanup with no FPS claim.
+- **Status (2026-12-07)**: this patch does not apply onto the current line and is not a pending
+  measurement item. Its direct-path region batching was merged into 0068, which is in
+  `patches/RELEASE-STACK.txt` and carries its own price: `icopy_ns` -1745 ns, -22.8%, 7 of 7 rounds
+  (`results/region-hoists-p67.log`). Measuring 0040 separately would measure 0068 twice.
 
 ## 0041 blit region setup hoist (A740, 2026-11-30)
 
@@ -394,6 +398,16 @@ Status 2026-11-30: flush/copy audit was completed in `turnip-patches/docs/a740-f
 - **CTS status**: targeted 953-case subset 553 Pass / 0 Fail / 400 NotSupported, identical to base (`results/cts-0047-targeted.log`).
 - **Relations**: supersedes 0045/0046 as a single applyable patch; 0045/0046 remain as validated standalone alternatives.
 - **Benchmark status**: no end-to-end benchmark was added; this is a command-stream cleanup with no FPS claim.
+- **Price (2026-12-07, `results/clear-range-0047-price.log`)**: measured on the p68 line with
+  `scripts/run-region-record-ab.sh`, 7 ABBA rounds, paired medians, at 16 and at 64 subresource
+  ranges. The mechanism holds - one 8-range `vkCmdClearColorImage` submit goes 420 -> 392 dwords,
+  `RB_CLEAR_TARGET` 26 -> 12, `RB_RESOLVE_CNTL_0` 24 -> 10, event and copy packets unchanged - and no
+  time moves: `cclear_ns` -156 ns against that arm's own 652 ns floor at 16 ranges, -391 ns against
+  1407 ns at 64; `dclear_ns` +117 ns and +273 ns, also inside. Not shipped. The four families the
+  patch does not touch read +0.0% to +2.1%, which is the control that says the instrument is not
+  biased. One range of a generic clear records in about 280 ns and this removes 3.5 dwords of it, so
+  the saving is below what a paired CPU measurement resolves here. What would change the answer is in
+  the log.
 
 ## 0048 MSAA slow GMEM store setup hoist (A740, 2026-11-30) - re-priced clock-clean 2026-12-03, **shipped on the line**
 

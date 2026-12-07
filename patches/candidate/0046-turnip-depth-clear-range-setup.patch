@@ -16,6 +16,8 @@ Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
 
 Relations: alternative to 0045 - both refactor clear_image_event_blit(), so apply one
 of them; 0047 is the combined form of the two.
+Priced in the combined form 0047, 2026-12-07: the stream shrinks, no time moves
+(results/clear-range-0047-price.log).
 
 diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
 index 7de5d087671..2c9152f7e03 100644
