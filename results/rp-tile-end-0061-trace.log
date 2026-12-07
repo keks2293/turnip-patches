@@ -1,0 +1,103 @@
+Preemption observation on the Linux device for 0061: the flag, the tracepoints, and what they show
+2026-12-07, a740 (chip_id 0x43050a01), kernel 7.2.6, Mesa 27.0.0-devel
+
+Question
+--------
+0061 removes the per-tile CP_WAIT_FOR_IDLE in front of RM6_BIN_RENDER_END and keeps it only under
+TU_DEBUG=wait_tile_end.  The justification in the patch is a measurement on this unit plus the
+observation that a cross-ring higher-priority submit does not enter a chain of binned GMEM passes.
+The open question behind the scope of the change: is that a property of this chip, of this kernel,
+or of one measurement, and can it be seen directly instead of inferred from pixels?
+
+The flag
+--------
+The kernel exposes a module parameter, present on this machine:
+
+  $ modinfo -p msm | grep preempt
+  enable_preemption:Enable preemption (A7xx+ only) (1=on , 0=disable, -1=auto (default)) (int)
+
+  $ cat /sys/module/msm/parameters/enable_preemption
+  -1
+
+Consequences read from the help text and from the code it drives:
+
+  - "A7xx+ only" is the kernel's own statement about the generation axis.  nr_rings is bumped to 4
+    only when enable_preemption == 1, or == -1 and the chip's catalog entry carries
+    ADRENO_QUIRK_PREEMPTION (a6xx_gpu.c:2752).  Chips without the quirk run one ring and cannot
+    preempt across rings at all, so the wait that 0061 removes cannot matter there for preemption.
+  - "auto (default)" is what this machine runs, so preemption is on here if the quirk is set, which
+    the LOW-queue arm of scripts/rp-preempt-probe.sh proves in band (priority 3 is accepted, and
+    one-ring kernels reject it).
+  - The parameter is consumed when the DRM device is created.  A write at run time does not change
+    nr_rings of an existing device, so a genuine "preemption off" arm needs the parameter set at
+    boot (msm.enable_preemption=0) or a module reload.  Not done here: the GPU is in use.
+
+The direct instrument
+---------------------
+The kernel has tracepoints for exactly this, under drm_msm_gpu (msm_gpu_trace.h):
+
+  drm_msm_gpu:msm_gpu_preemption_trigger   "preempting <from> -> <to>"
+  drm_msm_gpu:msm_gpu_preemption_irq       "preempted to <to>"
+
+They report the context switch itself, not its effect on pixels, and they are independent of the
+driver under test.
+
+Runs (one GPU workload at a time, tracefs mounted, events enabled per run)
+--------------------------------------------------------------------------
+Idle control, 5 s with no GPU work:
+
+  triggers=0
+
+Arm 1, wait removed (cand-0071, git-22358ac37d), 3 rounds, 8 passes, LOW long batch vs HIGH short:
+
+  summary: B intruded in 0 of 3 rounds; device B was HIGH; priorityCount=3
+  A wall 1.8-2.0 ms, A's mean pass 170-245 us
+  kworker/u32:12  msm_gpu_preemption_trigger: preempting 0 -> 2
+  <idle>         msm_gpu_preemption_irq:     preempted to 2
+
+Arm 2, same driver, TU_DEBUG=gmem,wait_tile_end (wait restored), same shape:
+
+  summary: B intruded in 0 of 3 rounds
+  A wall 2.5-3.6 ms, A's mean pass 252-362 us
+  kworker/u32:1   msm_gpu_preemption_trigger: preempting 0 -> 2
+  <idle>          msm_gpu_preemption_irq:     preempted to 2
+
+Arm 3, wait removed, 5 rounds, 24 passes, to see whether trigger count scales with the batch:
+
+  summary: B intruded in 0 of 5 rounds; B began in pass 24 of 24
+  A wall 4.6-4.8 ms, A's mean pass 169.9 us
+  triggers=1 (one 0 -> 2, at the end of the run)
+
+Verdict
+-------
+1. Preemption is live on this machine: an idle machine emits no preemption tracepoint, and each
+   probe run emits one.  So 0061's win is not being obtained on a configuration where preemption
+   is simply off.
+
+2. Preemption still never lands inside the binned GMEM batch: 0 of 3 and 0 of 5 rounds, with the
+   short batch's timestamps placed after the long batch's last pass, and one trigger per whole run
+   rather than one per pass.  This is what a context switch with USES_GMEM and SKIP_SAVE_RESTORE
+   should look like - the kernel sets both unconditionally in a6xx_preempt_init() (a6xx_preempt.c
+   :377-379, "TODO: make this configurable?"), so the hardware is told not to switch while GMEM is
+   live and not to save it.
+
+3. The generation axis is therefore not "A7XX vs the rest".  Two facts point the other way:
+   a6xx and a7xx share the same three settings, and chips below A7xx do not enable preemption by
+   default at all (the parameter's own help text).  A8xx is the one generation with a different
+   mechanism: a8xx_preempt_hw_init() leaves preempt_level/uses_gmem/skip_save_restore at zero and
+   enables RB_CONTEXT_SWITCH_GMEM_SAVE_RESTORE (a8xx_preempt.c:141), i.e. it can switch with GMEM
+   live and save it - and its preemption support is new enough to have had a preempt_record_size
+   bug that faults when it saves GMEM.
+
+4. Consequently a `CHIP != A7XX` gate would restore the wait on A6xx for no measured reason and
+   give back the 8.4-18% there.  If 0061 is scoped at all, the scope the evidence supports is
+   "restore the wait where the kernel saves and restores GMEM" (A8xx), not "restore it everywhere
+   we did not measure".
+
+5. What this does not settle: whether the wait is load-bearing for something other than
+   preemption.  Upstream main still emits it unconditionally before RM6_BIN_RENDER_END
+   (tu_cmd_buffer.cc:3894) with no comment, and the line has survived every refactor since at least
+   mesa-25.1.  Removing an unexplained upstream wait on the strength of pixel gates is a fork
+   decision, not an established safe one.
+
+Generated-by: LLM
