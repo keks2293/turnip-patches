@@ -1,0 +1,151 @@
+Does vkCmdClearAttachments take the route the render pass decided?
+Run on the A740 (kernel 7.2.6, mesa 27.0.0-devel), 2026-12-07, for
+docs/a740-safety-review-2026-12-07.md.  No shaders: every operation is a pass clear or an attachment
+clear, so what lands in memory is what the path under test wrote.  The other probe written the same
+day, for 0013's deferred CCU clean, has its own file: results/b2i-ccu-clean-0013.log.
+
+--------------------------------------------------------------------------------
+tests/a740-clear-attach-route-probe.c
+--------------------------------------------------------------------------------
+
+Question: pass->generic_clear is assigned only in tu_render_pass_cond_config() (tu_pass.cc:596),
+which runs only for created VkRenderPasses.  A dynamic render pass - vkCmdBeginRendering
+(tu_cmd_buffer.cc:7494) or a secondary with VkCommandBufferInheritanceRenderingInfo
+(tu_pass.cc:1929) - never gets it, so the four readers see false.  The probe also covers the
+geometry the gate was never validated with: a partial rect.
+
+Arms: 2 routes (inline, secondary) x 2 gate states (pass clears everything, pass loads depth)
+x 2 geometries (full extent, bottom 96 rows of 1024), 3 iterations, 1024x1024, both forced
+render modes, on the release line (out/p67-h, git-602c61b221) and on stock (out/stock27).
+
+RESULT: 0 mismatches in 96 case-runs, 100 663 296 pixel comparisons, on both drivers, in both
+forced modes.  Read it as three statements:
+
+  - the secondary arm and its inline twin agree everywhere, so the missing generic_clear is not
+    load-bearing for correctness.  It is a lost optimisation: a secondary always takes the
+    cp_blit clear, even inside a pass the gate allowed the generic clear in.
+  - the partial rect is clean in every combination, so the gate was not validated against a hole
+    in that shape either.
+  - the store-side generic clear (tu_clear_blit.cc:6552, which answers from the device-wide flag
+    and so ignores the per-pass gate) produced correct pixels in the gate_loads=1 arms: the band
+    loss that made 0008's gate necessary is not at the store site.
+
+p67, prefer_gmem:
+device: Turnip Adreno (TM) 740 (chip_id 0x43050a01)
+image=1024x1024 B8G8R8A8_UNORM + D32_SFLOAT, iters=3, mode=prefer_gmem
+expect: 0xffffffff where the rect is, 0xff000000 everywhere else; a secondary arm that differs from its inline twin is the finding
+case=inline-full-noload           sec=0 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-full-loads            sec=0 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-noload           sec=0 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-loads            sec=0 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-noload        sec=1 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-loads         sec=1 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-noload        sec=1 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-loads         sec=1 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-full-noload           sec=0 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-full-loads            sec=0 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-noload           sec=0 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-loads            sec=0 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-noload        sec=1 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-loads         sec=1 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-noload        sec=1 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-loads         sec=1 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-full-noload           sec=0 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-full-loads            sec=0 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-noload           sec=0 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-loads            sec=0 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-noload        sec=1 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-loads         sec=1 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-noload        sec=1 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-loads         sec=1 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+RESULT: PASS (0 failing case-runs of 24)
+
+p67, prefer_sysmem:
+device: Turnip Adreno (TM) 740 (chip_id 0x43050a01)
+image=1024x1024 B8G8R8A8_UNORM + D32_SFLOAT, iters=3, mode=prefer_sysmem
+expect: 0xffffffff where the rect is, 0xff000000 everywhere else; a secondary arm that differs from its inline twin is the finding
+case=inline-full-noload           sec=0 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-full-loads            sec=0 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-noload           sec=0 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-loads            sec=0 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-noload        sec=1 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-loads         sec=1 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-noload        sec=1 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-loads         sec=1 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-full-noload           sec=0 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-full-loads            sec=0 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-noload           sec=0 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-loads            sec=0 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-noload        sec=1 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-loads         sec=1 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-noload        sec=1 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-loads         sec=1 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-full-noload           sec=0 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-full-loads            sec=0 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-noload           sec=0 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-loads            sec=0 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-noload        sec=1 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-loads         sec=1 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-noload        sec=1 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-loads         sec=1 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+RESULT: PASS (0 failing case-runs of 24)
+
+stock, prefer_gmem:
+device: Turnip Adreno (TM) 740 (chip_id 0x43050a01)
+image=1024x1024 B8G8R8A8_UNORM + D32_SFLOAT, iters=3, mode=prefer_gmem
+expect: 0xffffffff where the rect is, 0xff000000 everywhere else; a secondary arm that differs from its inline twin is the finding
+case=inline-full-noload           sec=0 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-full-loads            sec=0 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-noload           sec=0 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-loads            sec=0 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-noload        sec=1 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-loads         sec=1 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-noload        sec=1 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-loads         sec=1 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-full-noload           sec=0 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-full-loads            sec=0 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-noload           sec=0 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-loads            sec=0 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-noload        sec=1 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-loads         sec=1 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-noload        sec=1 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-loads         sec=1 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-full-noload           sec=0 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-full-loads            sec=0 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-noload           sec=0 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-loads            sec=0 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-noload        sec=1 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-loads         sec=1 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-noload        sec=1 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-loads         sec=1 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+RESULT: PASS (0 failing case-runs of 24)
+
+stock, prefer_sysmem:
+device: Turnip Adreno (TM) 740 (chip_id 0x43050a01)
+image=1024x1024 B8G8R8A8_UNORM + D32_SFLOAT, iters=3, mode=prefer_sysmem
+expect: 0xffffffff where the rect is, 0xff000000 everywhere else; a secondary arm that differs from its inline twin is the finding
+case=inline-full-noload           sec=0 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-full-loads            sec=0 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-noload           sec=0 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-loads            sec=0 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-noload        sec=1 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-loads         sec=1 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-noload        sec=1 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-loads         sec=1 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-full-noload           sec=0 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-full-loads            sec=0 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-noload           sec=0 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-loads            sec=0 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-noload        sec=1 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-loads         sec=1 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-noload        sec=1 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-loads         sec=1 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-full-noload           sec=0 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-full-loads            sec=0 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-noload           sec=0 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=inline-band-loads            sec=0 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-noload        sec=1 gate_loads=0 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-full-loads         sec=1 gate_loads=1 band=0 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-noload        sec=1 gate_loads=0 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+case=secondary-band-loads         sec=1 gate_loads=1 band=1 bad=0 first_observed=0x00000000 rows=4294967295..0 RESULT: PASS
+RESULT: PASS (0 failing case-runs of 24)

@@ -208,10 +208,11 @@ struct case_desc {
    bool band;        /* false: full extent; true: the bottom 96 rows */
 };
 
-/* Exact in UNORM8 both ways: components are 0.0 or 1.0. */
+/* Exact in UNORM8 both ways: components are 0.0 or 1.0.  The words are the image's byte order
+ * read little-endian, so B8G8R8A8 puts A in the top byte: black (0,0,0,1) is 0xff000000. */
 static const float black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 static const float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-static const uint32_t black_rgba = 0x000000ffu; /* B,G,R,A as stored */
+static const uint32_t black_rgba = 0xff000000u; /* B,G,R,A = 00,00,00,ff */
 static const uint32_t white_rgba = 0xffffffffu;
 
 /* The clear the pass under test carries, in the geometry the case asks for. */
@@ -364,7 +365,7 @@ run_case(struct ctx *c, const struct case_desc *cd)
    uint32_t first_bad_row = 0xffffffffu, last_bad_row = 0;
    for (uint32_t y = 0; y < c->h; y++) {
       for (uint32_t x = 0; x < c->w; x++) {
-         uint32_t want = (cd->band && y >= band_y) ? white_rgba : black_rgba;
+         uint32_t want = (!cd->band || y >= band_y) ? white_rgba : black_rgba;
          uint32_t got = px[y * c->w + x];
          if (got == want)
             continue;
@@ -378,10 +379,16 @@ run_case(struct ctx *c, const struct case_desc *cd)
       }
    }
 
+   char rows[32];
+   if (bad)
+      snprintf(rows, sizeof rows, "%u..%u", first_bad_row, last_bad_row);
+   else
+      snprintf(rows, sizeof rows, "n/a");
+
    printf("case=%-28s sec=%d gate_loads=%d band=%d bad=%u first_observed=0x%08x "
-          "rows=%u..%u RESULT: %s\n",
+          "rows=%s RESULT: %s\n",
           cd->name, cd->secondary, cd->depth_load, cd->band, bad, first_bad,
-          first_bad_row, last_bad_row, bad ? "FAIL" : "PASS");
+          rows, bad ? "FAIL" : "PASS");
 
    /* Put the colour back where the next case expects it (attachment layout). */
    VkCommandBuffer fix = alloc_cb(c, VK_COMMAND_BUFFER_LEVEL_PRIMARY);
@@ -540,7 +547,7 @@ main(void)
                                                  : "default");
    printf("expect: %s where the rect is, %s everywhere else; a secondary arm "
           "that differs from its inline twin is the finding\n",
-          "0xffffffff", "0x000000ff");
+          "0xffffffff", "0xff000000");
 
    int fails = 0;
    for (uint32_t it = 0; it < iters; it++) {

@@ -119,7 +119,7 @@ chain into the bind submit instead of zeroing both counts. Not done here because
 different repository's artefact and needs a device to gate; recorded so that the next person to
 rebuild the image does not rediscover it as a mystery hang.
 
-## 0008 and 0013: confirmed holes, one of them shipped
+## 0008 and 0013: the probes ran, two findings are not correctness bugs
 
 **0008's per-pass gate does not exist for dynamically inherited secondaries.** Verified:
 `pass->generic_clear` is assigned only in `tu_render_pass_cond_config()`, called from the two
@@ -128,31 +128,68 @@ render-pass creation paths (`tu_pass.cc:1407`, `:1919`); `tu_setup_dynamic_inher
 dynamic-rendering inheritance points `state.pass` at that struct (`tu_cmd_buffer.cc:4743`, `:7495`).
 `tu_CmdClearAttachments` then reads `cmd->state.pass->generic_clear` (`tu_clear_blit.cc:6193`) from a
 zeroed field. The code cannot see the primary's decision, which is exactly the class B shape.
+Measured: `tests/a740-clear-attach-route-probe.c` (results/clear-attach-route-0008.log) - 8 arms,
+inline against secondary in each of four pass/geometry combinations, 96 case-runs, on the ship line and
+on stock, in both forced render modes - 0 mismatches. The secondary never disagrees with its inline
+twin, so the missing assignment costs performance and not pixels. It is written up as the first item of
+`docs/a740-driver-optimization-backlog.md`, with the note that 0008's flag-off ABBA cannot be its size
+because that vehicle records dynamic rendering.
 
 **0008's store path bypasses the per-pass gate.** Verified: `use_generic_clear_for_image_clear()`
 (`tu_clear_blit.cc:5276-5286`) still answers from the device-wide `props.has_generic_clear`, and it is
 consulted at `tu_clear_blit.cc:6552` where a `BLIT_EVENT_STORE` becomes `BLIT_EVENT_STORE_AND_CLEAR`
 whenever the attachment has a `clear_mask` - including a `clear_mask` that came from
 `vkCmdClearAttachments` on a pass whose `generic_clear` is false. 0008's own device-table hunk makes
-this site live on A740.
+this site live on A740. Measured: the route probe's `gate_loads=1` arms, at whole extent and as a
+bottom 96-row band of 1024, produced the expected pixels everywhere, so the band loss that made the
+gate necessary is not at the store site. The finding stands as an invariant violation (the gate claims
+to cover the pass, and this site does not consult it) and as a free opportunity for the narrowing
+arms in backlog item 3.
 
-**0013's deferred clean can die with the command buffer.** Verified: the bit is deferred into
-`cmd->state.cache.flush_bits`, and `tu_EndCommandBuffer` flushes `state.cache` only
-`if (!cmd_buffer->state.pass || suspend_resume == SR_IN_CHAIN || ...)`
-(`tu_cmd_buffer.cc:5634`). A pass-continue secondary keeps `state.pass` set and never runs
-`vkCmdEndRenderPass`, so the clean is dropped while its copy packets are inlined into the primary.
+**0013's deferred clean can die with the command buffer - closed: that was the probe breaking the
+spec, not the driver.** The first probe written for this finding recorded `vkCmdCopyBufferToImage`
+inside a render pass instance and reported the whole image stale. The command is forbidden there:
 
-None of the three is fixed in this pass. Each needs a probe that can fail, not a review comment: a
-secondary with dynamic-rendering inheritance clearing attachments inside a generic-clear pass; a
-partial `vkCmdClearAttachments` on a pass that loads; a `vkCmdCopyBufferToImage2` recorded into a
-continued pass followed by a blit that reads the copied bytes. The first is also a candidate for
-`0008`'s own gate, which currently contains no secondary at all.
+    VUID-vkCmdCopyBufferToImage-renderpass
+     This command must only be called outside of a render pass instance
+
+with the same VU on `vkCmdCopyImageToBuffer` and "Render Pass Scope: Outside" in every copy command's
+Command Properties table. The two mechanisms the finding named also cannot fire in legal code:
+`state.pass` is set in a secondary only with `VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT`
+(`tu_cmd_buffer.cc:4728-4759`, the else branch at `:4780` leaves it NULL, so the secondary flushes
+`state.cache` at its own `tu_EndCommandBuffer()`), and where it is set, `tu_CmdExecuteCommands()`
+appends only `draw_cs` by contract - "the secondary command buffer can only contain draws (with no
+state change before the first draw)" (`:6786`), guarded by `assert(!secondary->cs.size)` at `:6791`.
+The replacement probe, `tests/a740-b2i-ccu-clean-probe.c`, tests the legal shapes instead
+(results/b2i-ccu-clean-0013.log): barrier in the same command buffer, copy in a secondary without
+`RENDER_PASS_CONTINUE`, copy and reader in two command buffers of one submit, in two submits, and a
+group of four copies. Every verdict arm passes on the ship line *and* on stock.
+
+What survives from the group:
+
+  - The hazard 0013 describes is real and reproducible, but only where the application records no
+    dependency: stock reads 47104 of 65536 words as they were before the copy, and the stale word is
+    the pre-copy content at exactly the same index. 0013's header reads like a fix for a guaranteed
+    case; when its patch file is re-exported (already an open item below) the wording should carry
+    what the hardware shows: robustness against a missing barrier, plus the packet count.
+  - A release build drops the content of a `RENDER_PASS_CONTINUE` secondary that contains something
+    other than draws silently, because the only check is an assert. Nothing here confirms that with
+    VVL - the explicit layer directory on this machine is empty - so it is recorded as a note, not a
+    probed defect.
+
+Probes for all three now exist, are built by `scripts/build-test.sh`, and pass; none of the three needs
+a patch. The follow-ups are measurements, not fixes: the generic-clear decision at
+`vkCmdBeginRendering` (backlog 1 and 2), and the narrowing arms for 0008's pass-wide veto (backlog 3),
+each of them gated by `tests/a740-lrz-tile-probe.c` before it is believed.
 
 The remaining three findings in that group (the gate ignoring per-subpass `unresolve_count` and
 `VK_RENDERING_RESUMING`, candidate 0033's implicit `event_blit_setup` obligation, and 0013's patch
 file describing coverage the tree does not have) are recorded as hypotheses: the first two cannot be
 confirmed reachable without a shape the driver is known to run, and the third is a documentation
-defect - the patch file must be re-exported from the commit actually shipped.
+defect - the patch file must be re-exported from the commit actually shipped. That re-export now has a
+second thing to carry: 0013's header states its visibility fix as if the reader were guaranteed, and
+`results/b2i-ccu-clean-0013.log` shows the guaranteed shapes pass without the patch too, so the
+wording should say robustness against a missing barrier plus the packet count.
 
 ## 0061: the WFI removal is wider than what was measured
 
@@ -262,8 +299,13 @@ each is a lead rather than a conclusion:
    was built, measured against the hazard analysis, and dropped: it tests the ring count, which is
    not the variable, and it leaves kgsl unstated either way. The wait stays removed everywhere and
    the code says what it trusts (docs/wait-tile-end-hazard.md).
-4. **0008/0013's confirmed holes need probes, not patches first.** The probes are the work item; a fix
-   without a gate would repeat the mistake these two patches made.
+4. **0008/0013's confirmed holes needed probes, not patches first.** Done the same day:
+   `tests/a740-clear-attach-route-probe.c` and `tests/a740-b2i-ccu-clean-probe.c`, both built by
+   `scripts/build-test.sh`, both run against the ship line and stock. Nothing in the three findings
+   needs a patch - 0008's two are a lost optimisation and an invariant violation, and 0013's third was
+   this review's own probe recording a command the specification forbids. The remaining work is the
+   measurement of the generic-clear route for dynamic passes (backlog 1 and 2) and 0008's narrowing
+   arms (backlog 3).
 5. **armada/0001** is a known defect of the image patches, not of a release; it is recorded here so
    that the image build is not rebuilt from a false premise.
 

@@ -1,0 +1,159 @@
+0013's deferred CCU clean for vkCmdCopyBufferToImage, measured on legal shapes
+A740 (chip_id 0x43050a01), kernel 7.2.6, mesa 27.0.0-devel, 2026-12-07.
+
+Probe: tests/a740-b2i-ccu-clean-probe.c (built by scripts/build-test.sh).
+Arms and why they are what they are: see the probe header.  Baseline-first rule applied:
+out/stock27 (no patch stack, so no 0013) before out/p67-h (the ship line).
+
+--------------------------------------------------------------------------------
+WHY THE SHAPE CHANGED - the earlier probe of this finding was invalid
+--------------------------------------------------------------------------------
+
+The first version of this probe recorded the copy inside a render pass instance, in a secondary with
+VkCommandBufferInheritanceRenderingInfo, and reported 65536/65536 words stale.  That is not a driver
+bug: the Vulkan specification forbids the command there.
+
+  VUID-vkCmdCopyBufferToImage-renderpass
+   This command must only be called outside of a render pass instance
+  VUID-vkCmdCopyImageToBuffer-renderpass
+   This command must only be called outside of a render pass instance
+
+and the Command Properties table of every copy command says "Render Pass Scope: Outside".  A driver
+is not obliged to make forbidden usage correct.
+
+The two code paths the finding pointed at also cannot fire in legal code:
+
+  - state.pass is set in a secondary only with VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT
+    (tu_cmd_buffer.cc:4728-4759); without the flag the else branch at :4780 leaves it NULL, so the
+    secondary's own tu_EndCommandBuffer() takes the flush block and 0013's mark lands there.
+  - where state.pass is set, tu_CmdExecuteCommands() appends only draw_cs, by contract: "the
+    secondary command buffer can only contain draws (with no state change before the first draw)"
+    (tu_cmd_buffer.cc:6786), with assert(!secondary->cs.size) at :6791 catching a build that breaks
+    it.  A copy cannot legally be in such a secondary.
+
+Kept as a note for upstream rather than a defect: the check at :6791 is an assert, so a release build
+drops a non-draw secondary's content silently.  No validation layer is installed on this machine
+(explicit layer dir empty), so this was not confirmed with VVL.
+
+--------------------------------------------------------------------------------
+RESULT
+--------------------------------------------------------------------------------
+
+Verdict arms (a failure exits non-zero): same-cb-barrier, secondary-norp, two-submit-nobarrier,
+four-copies-barrier.  Informational arms (no implicit order, no spec guarantee): same-cb-nobarrier,
+two-cb-one-submit.
+
+  arm                     stock27 (no 0013)      p67-h (ship line, 0013 in)
+  same-cb-barrier         PASS                   PASS
+  same-cb-nobarrier       FAIL 47104/65536 stale PASS
+  secondary-norp          PASS                   PASS
+  two-cb-one-submit       PASS                   PASS
+  two-submit-nobarrier    PASS                   PASS
+  four-copies-barrier     PASS                   PASS
+
+Every verdict arm passes on both drivers, 6 iterations each.
+
+Read it as three statements:
+
+1. 0013's lazy form is correct in every legal shape tested.  The marked clean reaches the reader when
+   the dependency is a barrier in the same command buffer, when the copy sits in a secondary without
+   RENDER_PASS_CONTINUE, when copy and reader sit in two command buffers of one submit, when they sit
+   in two submits, and across a group of four copies.  The finding "the clean can die with the command
+   buffer" is closed as an artefact of invalid probe usage, with no code change.
+
+2. The hazard 0013's header describes is real and observable: without the patch, the same command
+   buffer reads 47104 of 65536 words (72%) as they were before the copy, and the stale value is the
+   pre-copy content at exactly the same word index - the first mismatch is word 128, where the read
+   returns 0x84b7f60f, pattern B's word 128, while pattern A's word 128 is 0x180807f7 (another
+   iteration: word 112, 0x76b9c5ff against 0x9f3c3de7).  The first ~100 words are already correct, so
+   what is missing is the later part of the image, not all of it.  But that shape is one the
+   specification leaves undefined - no dependency was recorded - so 0013 is robustness for
+   applications that omit a barrier, plus the packet-count saving it was written for.  Its header
+   currently reads like a correctness fix for a guaranteed case; that wording is the open item, and
+   0013's patch file needs re-exporting anyway (see the review's hypothesis list).
+
+3. Neither driver fails the guaranteed shapes, so this probe is the regression test for any future
+   rework of the copy-path flushes, not evidence against the current line.
+
+stock27, unpatched 27.0.0-devel, sha256 c058828e801af189..., ITERS=6:
+device: Turnip Adreno (TM) 740 (chip_id 0x43050a01)
+image=256x256, iters=6; seed=0x1e49e58f copied=0x75432777; a stale read shows the seed pattern, 0x5a5a5a5a would mean the read never ran
+case=same-cb-barrier        copies=1 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=same-cb-nobarrier      copies=1 sec=0 barrier=0 read=cb1 bad=47104 first_got=0x84b7f60f want=0x180807f7 [info: no implicit order, spec gives no guarantee] RESULT: FAIL
+case=secondary-norp         copies=1 sec=1 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=two-cb-one-submit      copies=1 sec=0 barrier=1 read=cb2 bad=0 first_got=0x5a5a5a5a want=0x00000000 [info: no implicit order, spec gives no guarantee] RESULT: PASS
+case=two-submit-nobarrier   copies=1 sec=0 barrier=0 read=submit2 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=four-copies-barrier    copies=4 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=same-cb-barrier        copies=1 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=same-cb-nobarrier      copies=1 sec=0 barrier=0 read=cb1 bad=46144 first_got=0x84b7f60f want=0x180807f7 [info: no implicit order, spec gives no guarantee] RESULT: FAIL
+case=secondary-norp         copies=1 sec=1 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=two-cb-one-submit      copies=1 sec=0 barrier=1 read=cb2 bad=0 first_got=0x5a5a5a5a want=0x00000000 [info: no implicit order, spec gives no guarantee] RESULT: PASS
+case=two-submit-nobarrier   copies=1 sec=0 barrier=0 read=submit2 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=four-copies-barrier    copies=4 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=same-cb-barrier        copies=1 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=same-cb-nobarrier      copies=1 sec=0 barrier=0 read=cb1 bad=46272 first_got=0x84b7f60f want=0x180807f7 [info: no implicit order, spec gives no guarantee] RESULT: FAIL
+case=secondary-norp         copies=1 sec=1 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=two-cb-one-submit      copies=1 sec=0 barrier=1 read=cb2 bad=0 first_got=0x5a5a5a5a want=0x00000000 [info: no implicit order, spec gives no guarantee] RESULT: PASS
+case=two-submit-nobarrier   copies=1 sec=0 barrier=0 read=submit2 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=four-copies-barrier    copies=4 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=same-cb-barrier        copies=1 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=same-cb-nobarrier      copies=1 sec=0 barrier=0 read=cb1 bad=45440 first_got=0x84b7f60f want=0x180807f7 [info: no implicit order, spec gives no guarantee] RESULT: FAIL
+case=secondary-norp         copies=1 sec=1 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=two-cb-one-submit      copies=1 sec=0 barrier=1 read=cb2 bad=0 first_got=0x5a5a5a5a want=0x00000000 [info: no implicit order, spec gives no guarantee] RESULT: PASS
+case=two-submit-nobarrier   copies=1 sec=0 barrier=0 read=submit2 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=four-copies-barrier    copies=4 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=same-cb-barrier        copies=1 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=same-cb-nobarrier      copies=1 sec=0 barrier=0 read=cb1 bad=44032 first_got=0x76b9c5ff want=0x9f3c3de7 [info: no implicit order, spec gives no guarantee] RESULT: FAIL
+case=secondary-norp         copies=1 sec=1 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=two-cb-one-submit      copies=1 sec=0 barrier=1 read=cb2 bad=0 first_got=0x5a5a5a5a want=0x00000000 [info: no implicit order, spec gives no guarantee] RESULT: PASS
+case=two-submit-nobarrier   copies=1 sec=0 barrier=0 read=submit2 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=four-copies-barrier    copies=4 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=same-cb-barrier        copies=1 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=same-cb-nobarrier      copies=1 sec=0 barrier=0 read=cb1 bad=44224 first_got=0x84b7f60f want=0x180807f7 [info: no implicit order, spec gives no guarantee] RESULT: FAIL
+case=secondary-norp         copies=1 sec=1 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=two-cb-one-submit      copies=1 sec=0 barrier=1 read=cb2 bad=0 first_got=0x5a5a5a5a want=0x00000000 [info: no implicit order, spec gives no guarantee] RESULT: PASS
+case=two-submit-nobarrier   copies=1 sec=0 barrier=0 read=submit2 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=four-copies-barrier    copies=4 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+RESULT: PASS (0 failing verdict case-runs of 36)
+
+--------------------------------------------------------------------------------
+p67-h, git-602c61b221 (ship line, 0013 applied), ITERS=6:
+device: Turnip Adreno (TM) 740 (chip_id 0x43050a01)
+image=256x256, iters=6; seed=0x1e49e58f copied=0x75432777; a stale read shows the seed pattern, 0x5a5a5a5a would mean the read never ran
+case=same-cb-barrier        copies=1 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=same-cb-nobarrier      copies=1 sec=0 barrier=0 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 [info: no implicit order, spec gives no guarantee] RESULT: PASS
+case=secondary-norp         copies=1 sec=1 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=two-cb-one-submit      copies=1 sec=0 barrier=1 read=cb2 bad=0 first_got=0x5a5a5a5a want=0x00000000 [info: no implicit order, spec gives no guarantee] RESULT: PASS
+case=two-submit-nobarrier   copies=1 sec=0 barrier=0 read=submit2 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=four-copies-barrier    copies=4 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=same-cb-barrier        copies=1 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=same-cb-nobarrier      copies=1 sec=0 barrier=0 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 [info: no implicit order, spec gives no guarantee] RESULT: PASS
+case=secondary-norp         copies=1 sec=1 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=two-cb-one-submit      copies=1 sec=0 barrier=1 read=cb2 bad=0 first_got=0x5a5a5a5a want=0x00000000 [info: no implicit order, spec gives no guarantee] RESULT: PASS
+case=two-submit-nobarrier   copies=1 sec=0 barrier=0 read=submit2 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=four-copies-barrier    copies=4 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=same-cb-barrier        copies=1 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=same-cb-nobarrier      copies=1 sec=0 barrier=0 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 [info: no implicit order, spec gives no guarantee] RESULT: PASS
+case=secondary-norp         copies=1 sec=1 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=two-cb-one-submit      copies=1 sec=0 barrier=1 read=cb2 bad=0 first_got=0x5a5a5a5a want=0x00000000 [info: no implicit order, spec gives no guarantee] RESULT: PASS
+case=two-submit-nobarrier   copies=1 sec=0 barrier=0 read=submit2 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=four-copies-barrier    copies=4 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=same-cb-barrier        copies=1 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=same-cb-nobarrier      copies=1 sec=0 barrier=0 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 [info: no implicit order, spec gives no guarantee] RESULT: PASS
+case=secondary-norp         copies=1 sec=1 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=two-cb-one-submit      copies=1 sec=0 barrier=1 read=cb2 bad=0 first_got=0x5a5a5a5a want=0x00000000 [info: no implicit order, spec gives no guarantee] RESULT: PASS
+case=two-submit-nobarrier   copies=1 sec=0 barrier=0 read=submit2 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=four-copies-barrier    copies=4 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=same-cb-barrier        copies=1 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=same-cb-nobarrier      copies=1 sec=0 barrier=0 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 [info: no implicit order, spec gives no guarantee] RESULT: PASS
+case=secondary-norp         copies=1 sec=1 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=two-cb-one-submit      copies=1 sec=0 barrier=1 read=cb2 bad=0 first_got=0x5a5a5a5a want=0x00000000 [info: no implicit order, spec gives no guarantee] RESULT: PASS
+case=two-submit-nobarrier   copies=1 sec=0 barrier=0 read=submit2 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=four-copies-barrier    copies=4 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=same-cb-barrier        copies=1 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=same-cb-nobarrier      copies=1 sec=0 barrier=0 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 [info: no implicit order, spec gives no guarantee] RESULT: PASS
+case=secondary-norp         copies=1 sec=1 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=two-cb-one-submit      copies=1 sec=0 barrier=1 read=cb2 bad=0 first_got=0x5a5a5a5a want=0x00000000 [info: no implicit order, spec gives no guarantee] RESULT: PASS
+case=two-submit-nobarrier   copies=1 sec=0 barrier=0 read=submit2 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+case=four-copies-barrier    copies=4 sec=0 barrier=1 read=cb1 bad=0 first_got=0x5a5a5a5a want=0x00000000 RESULT: PASS
+RESULT: PASS (0 failing verdict case-runs of 36)
