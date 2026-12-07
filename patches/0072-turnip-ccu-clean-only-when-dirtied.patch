@@ -1,0 +1,166 @@
+turnip: only clean the CCU at end of a command buffer that could have dirtied it
+
+vkEndCommandBuffer ORs CCU_CLEAN_COLOR|CCU_CLEAN_DEPTH into the flush bits
+unconditionally, like the blob, because the kernel only flushes the UCHE around
+a submit and the driver does not know whether this cb is the last one. Every
+command buffer pays two CP_EVENT_WRITE7 and the CCU quiescence they imply -
+including empty, signal-only and timestamp-only command buffers, which cannot
+have written through the CCU at all. Upstream calls this out itself:
+"TODO: We could definitely do better than this, since these flushes aren't
+required by Vulkan."
+
+Track it instead: ccu_dirty is set by the three things that can leave lines
+dirty - a pipeline bind, a render pass begin (either flavour), and the r3d
+blit/clear engine - and inherited by the primary at ExecuteCommands so an
+inherited responsibility is never skipped. Pending cleans lifted by
+tu_clean_all_pending still emit as before; only the speculative pair is gated.
+Draws and dispatches need no separate set: they require a bound pipeline or a
+pass. Generic clears deliberately stay unflagged - they invalidate, they do not
+dirty - and r2d copies bypass the CCU.
+
+Priced on a740-many-cb-bench at 680 MHz (ABBA against the p69 line): an empty
+command buffer costs -303 ns each (N=64 -16 615 ns, -3.70%; N=128 -36 041 ns,
+-4.08%, the two arms not overlapping), and a command buffer that renders is
+unchanged by construction (-104 ns, inside the floor, because the gate cannot
+fire there). TU_DEBUG=no_eocb_clean restores the unconditional pair per command
+buffer inside one library; verified at the p69 level in the same .so.
+
+Evidence: results/eocb-clean-0072.log, results/raw/mcb-eocb/.
+
+Assisted-by: LLM
+
+
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+index 516ba619cf1..49b3dc835a6 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -1924,6 +1924,12 @@ r3d_setup(struct tu_cmd_buffer *cmd,
+           VkSampleCountFlagBits src_samples,
+           VkSampleCountFlagBits dst_samples)
+ {
++   /* Half of the end-of-command-buffer CCU clean gate: r3d writes go through the
++    * CCU colour path in the PS stage (see the comment on r3d flush bits in this
++    * file), so any user of r3d_setup leaves the CCU dirty - clear included.
++    */
++   cmd->state.ccu_dirty = true;
++
+    if (!cmd->state.pass && cmd->device->dbg_renderpass_stomp_cs) {
+       tu_cs_emit_call(cs, cmd->device->dbg_renderpass_stomp_cs);
+    }
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 7eb312e1e2e..034abfca498 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -5652,9 +5652,18 @@ tu_EndCommandBuffer(VkCommandBuffer commandBuffer)
+        cmd_buffer->state.suspend_resume == SR_IN_CHAIN ||
+        cmd_buffer->state.suspend_resume == SR_IN_CHAIN_AFTER_PRE_CHAIN) {
+       tu_clean_all_pending(&cmd_buffer->state.cache);
+-      cmd_buffer->state.cache.flush_bits |=
+-         TU_CMD_FLAG_CCU_CLEAN_COLOR |
+-         TU_CMD_FLAG_CCU_CLEAN_DEPTH;
++      /* The unconditional pair below is what the blob does, but it is defensive:
++       * it is only needed if something in this command buffer could have written
++       * through the CCU. Pending cleans lifted above still emit through
++       * tu_emit_cache_flush; only the speculative part is gated.
++       * TU_DEBUG=no_eocb_clean restores the unconditional pair, per command buffer,
++       * inside one library.
++       */
++      if (cmd_buffer->state.ccu_dirty || TU_DEBUG(NO_EOCB_CLEAN)) {
++         cmd_buffer->state.cache.flush_bits |=
++            TU_CMD_FLAG_CCU_CLEAN_COLOR |
++            TU_CMD_FLAG_CCU_CLEAN_DEPTH;
++      }
+       tu_emit_cache_flush<CHIP>(cmd_buffer);
+    }
+ 
+@@ -5802,6 +5811,11 @@ tu_CmdBindPipeline(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+    VK_FROM_HANDLE(tu_pipeline, pipeline, _pipeline);
+ 
++   /* Conservative half of the end-of-command-buffer CCU clean gate: a bound
++    * pipeline usually means draws or dispatches, which may write through the CCU.
++    */
++   cmd->state.ccu_dirty = true;
++
+    if (pipelineBindPoint == VK_PIPELINE_BIND_POINT_COMPUTE) {
+       cmd->state.shaders[MESA_SHADER_COMPUTE] =
+          pipeline->shaders[MESA_SHADER_COMPUTE];
+@@ -6666,6 +6680,13 @@ tu_CmdExecuteCommands(VkCommandBuffer commandBuffer,
+    for (uint32_t i = 0; i < commandBufferCount; i++) {
+       VK_FROM_HANDLE(tu_cmd_buffer, secondary, pCmdBuffers[i]);
+ 
++      /* Half of the end-of-command-buffer CCU clean gate: whatever the secondary
++       * may have dirtied, this command buffer ends carrying the responsibility -
++       * the secondary's own end-of-cb clean runs inside this cs and the gate here
++       * must not have skipped the pair on the primary's account.
++       */
++      cmd->state.ccu_dirty |= secondary->state.ccu_dirty;
++
+ #ifdef HAVE_PERFETTO
+       /* Propagate viewport/scissor state so that we can emit the correct
+        * state for Perfetto's binInfo. Avoid setting dirty flags to prevent
+@@ -7364,6 +7385,11 @@ tu_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+ 
++   /* Half of the end-of-command-buffer CCU clean gate: a pass may clear or draw,
++    * both of which can leave lines dirty in the CCU.
++    */
++   cmd->state.ccu_dirty = true;
++
+    if (TU_DEBUG(DYNAMIC)) {
+       vk_common_CmdBeginRenderPass2(commandBuffer, pRenderPassBegin,
+                                     pSubpassBeginInfo);
+@@ -7506,6 +7532,9 @@ tu_CmdBeginRendering(VkCommandBuffer commandBuffer,
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+ 
++   /* Half of the end-of-command-buffer CCU clean gate; dynamic rendering likewise. */
++   cmd->state.ccu_dirty = true;
++
+    tu_setup_dynamic_render_pass(cmd, pRenderingInfo);
+    tu_setup_dynamic_framebuffer(cmd, pRenderingInfo);
+ 
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index 46f14cf6d8c..1b029816ed5 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -635,6 +635,14 @@ struct tu_cmd_state
+    bool raster_order_attachment_access;
+    bool raster_order_attachment_access_valid;
+    bool blit_cache_cleaned;
++   /* Whether this command buffer may have left dirty lines in the CCU's sysmem
++    * caches. Set by every command that can write through the CCU (pipeline bind,
++    * render pass begin, the r3d blit/clear engine) and inherited from secondaries
++    * at execute time. tu_EndCommandBuffer uses it to decide whether the defensive
++    * "clean everything like the blob" pair is needed; command buffers that never
++    * touched the CCU (empty, signal-only, timestamp-only) pay nothing for it.
++    */
++   bool ccu_dirty;
+    VkImageAspectFlags pipeline_feedback_loops;
+    bool pipeline_writes_shading_rate;
+    bool pipeline_reads_shading_rate;
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 067f5623855..b0723beadc3 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -59,6 +59,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
+    { "wait_tile_end", TU_DEBUG_WAIT_TILE_END },
+    { "no_lrz_memo", TU_DEBUG_NO_LRZ_MEMO },
++   { "no_eocb_clean", TU_DEBUG_NO_EOCB_CLEAN },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index 2789d4fcdc8..618fa24a4ba 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -80,6 +80,7 @@ enum tu_debug_flags : uint64_t
+     * way back from the per-image memo of backlog item 7.
+     */
+    TU_DEBUG_NO_LRZ_MEMO               = BITFIELD64_BIT(40),
++   TU_DEBUG_NO_EOCB_CLEAN             = BITFIELD64_BIT(41),
+ };
+ 
+ struct tu_env {

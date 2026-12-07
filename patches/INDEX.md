@@ -84,6 +84,7 @@ the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 | **0059-turnip-small-rp-bandwidth-decide** | mode: let the bandwidth estimator decide a render pass of fewer than five draws | n/a | — | `results/rp-mode-small-rp.log` `scripts/rp-mode-flag-ab-report.py` `scripts/rp-mode-rmw-rule.py` |
 | **0060-turnip-small-rp-decide-default** | mode: decide render passes of fewer than five draws by default | n/a | — | `results/rp-mode-rmw-rule.log` `results/rp-mode-small-rp.log` `scripts/rp-cs-smallrp-census.sh` `scripts/rp-mode-rmw-rule.py` |
 | **0061-turnip-tile-end-wfi-default-off** | tile: drop the tile-end wait by default | n/a | — | `results/rp-tile-end-0061-trace.log` `results/rp-tile-end-0061.log` `results/rp-tile-end-wfi.log` `scripts/tile-resolve-gate.sh` |
+| **0072-turnip-ccu-clean-only-when-dirtied** | End-of-command-buffer CCU clean only when a bind, a pass or r3d could have dirtied the CCU; `TU_DEBUG=no_eocb_clean` restores it | n/a | — | `results/eocb-clean-0072.log` `results/raw/mcb-eocb/` `tests/a740-many-cb-bench.c` |
 
 ### Release set - Device init, state and the debug environment
 
@@ -147,7 +148,7 @@ gap is a decision:
   checks. They were built into `27.0.0-devel-android-p67` and withdrawn from the
   recipes on 2026-12-07: no measured difference (docs/a740-safety-review-2026-12-07.md).
   `patches/android/0902`, which is upstream cross-build fixes only, stays.
-- The next free number is `0072` (the highest in use, `0071`).
+- The next free number is `0073` (the highest in use, `0072`).
 
 `patches/diag/` numbers are a separate series and may repeat a release number -
 `0028-`, `0029-` and `0031-` each name two diagnostic files - because nothing orders

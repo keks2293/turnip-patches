@@ -1502,6 +1502,16 @@ code or measured, so the next reader knows what still has to be priced.
    cover it (it passes today on stock, where nothing marks the clean, so the boundary is known to work
    - the risk is the multi-command-buffer submit, where the driver cannot know which cb is last).
 
+    **Implemented and shipped 2026-12-08 as `0072`, p70 line.** Not per-aspect dirtiness but a
+    single conservative `state.ccu_dirty` memo (set by pipeline bind, render pass begin,
+    `r3d_setup`; inherited at `ExecuteCommands`), which was enough: the measured prize is -303 ns
+    per quiet command buffer (N=128 -3.74%, non-overlapping arms) and exactly nothing on command
+    buffers that render (null arm -104 ns, inside the floor) - so the finer per-aspect tracking
+    this item asked for has no measured buyer, and the coarser gate carries no more risk than the
+    enumeration of the CCU writers it is built from. The suggested decisive instrument (drop the
+    bits, run the b2i probe's `two-submit-nobarrier` arm) is inside the shipped gates
+    (battery, tile-resolve gate, hashes, ship suite). `results/eocb-clean-0072.log`.
+
 ## Readback after a render pass instance needs a dependency (A740, 2026-12-07)
 
 Status: `[measured]`, probe defect, **no driver change follows**. Evidence:

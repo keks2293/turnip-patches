@@ -340,3 +340,33 @@ each is a lead rather than a conclusion:
   memo, single-plane formats for the aimapper collapse) are whitelists: fail closed on the unknown.
 
 Generated-by: LLM
+
+## Addendum 2026-12-08: 0072, end-of-command-buffer CCU clean gated on a dirtiness memo
+
+**Decided: shipped in p70.** Same standing as 0071 - the maintainer's rule is to ship the measured
+change and write the risk down rather than gate it behind a proof this hardware cannot produce.
+
+What it changes: `tu_EndCommandBuffer`'s unconditional `CCU_CLEAN_COLOR|CCU_CLEAN_DEPTH` pair now
+emits only when `state.ccu_dirty` says something in that command buffer could have written through
+the CCU. The flag is set by a pipeline bind (either bind point), a render pass begin (either
+flavour) and `r3d_setup`, and is inherited by the primary at `vkCmdExecuteCommands`. Generic
+clears deliberately do not set it (they invalidate, they do not dirty); r2d copies bypass the CCU.
+Pending cleans lifted by `tu_clean_all_pending` still emit. `TU_DEBUG=no_eocb_clean` restores the
+unconditional pair per command buffer inside one library, verified at the p69 level in the same
+`.so`.
+
+The risk, precisely: the safety of the gate is the completeness of that writer list. A path that
+dirties a CCU line without a bind, a pass begin or `r3d_setup` would lose it across a context
+switch - silently, and only for another GPU client. The list was made by mapping every writer of
+`CCU_CLEAN_*`/`CCU_INVALIDATE_*` and every engine with a documented CCU write path in this tree;
+the sites that raise their own real clean bits (`tu6_clear_lrz`, buffer-to-image finish) do not
+depend on the gate. The gates (battery 22/22, RP_CHECK hashes identical at three render areas,
+tile-resolve gate 12/12 in both forced modes, ship suite byte-identical) cover pass stores, LRZ,
+blits, clears in every routing, copies, sparse and MSAA - what they cannot cover is a client
+shape no probe here records, and that sentence is the risk.
+
+Price: −303 ns per empty command buffer (N=128: −32 916 ns, −3.74%, arms non-overlapping; N=64:
+−16 615 ns, −3.70%); the null arm - command buffers that render - is −104 ns, inside the floor,
+inert by construction. `results/eocb-clean-0072.log`, `results/raw/mcb-eocb/`.
+
+Generated-by: LLM

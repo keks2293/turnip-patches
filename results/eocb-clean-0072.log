@@ -1,0 +1,95 @@
+# 0072: end-of-command-buffer CCU clean only when the command buffer could have dirtied the CCU
+
+Date 2026-12-08. Candidate `trees/cand-eocb-clean` @ `f72511dcde3` (base `release-27.0.0-p69` @
+`7e2f136259f`), rebuilt with the `TU_DEBUG=no_eocb_clean` escape knob. Upstream comment at the
+site (`tu_cmd_buffer.cc:5639`): "TODO: We could definitely do better than this, since these
+flushes aren't required by Vulkan" - this is that "better", narrowed in userspace without the
+kernel support the TODO asks for.
+
+## What the unconditional pair costs, and why anything at all is emitted
+
+Every `vkEndCommandBuffer` (outside a suspended pass) ORs `CCU_CLEAN_COLOR | CCU_CLEAN_DEPTH`
+into the flush bits. On A7XX each lowers to one 2-dword `CP_EVENT_WRITE7` over the whole CCU
+domain (`tu6_emit_flushes`, `freedreno_gpu_event.h:120-121` - full-domain events only, no
+partial/tagged clean exists in the register set). The kernel flushes only the UCHE around a
+submit, and the driver does not know whether its command buffer is the last in the submit, so
+upstream cleans defensively. The consequence measured here: an *empty* command buffer - begin,
+end, nothing that can leave a line dirty in the CCU - pays the pair and the CCU quiescence it
+implies, and so does every timestamp bracket and (before this patch) the driver's own bookkeeping.
+
+What must keep being emitted, and does: pending cleans lifted by `tu_clean_all_pending` (they
+come from barrier access masks and from sites like `tu6_clear_lrz` that raise real bits) go
+through `tu_emit_cache_flush` untouched. The gate only removes the speculative pair. A command
+buffer's CCU-dirty state can only come from: a graphics or compute pipeline bind (every draw and
+dispatch requires one), a render pass begin (either flavour), or the r3d blit/clear engine - each
+of those now sets `state.ccu_dirty`, and `vkCmdExecuteCommands` ORs the secondaries' flags into
+the primary so an inherited responsibility is never skipped. Generic clears deliberately do not
+flag: they invalidate, they do not dirty (`tu_clear_blit.cc:5319-5324` raises invalidate bits
+only), and r2d copies bypass the CCU (`tu_clear_blit.cc:3916-3919`).
+
+## Price (`a740-many-cb-bench`, GPU at 680 MHz, ABBA via scripts/run-ab-bench.sh)
+
+The quantity is the delta at each N; raw rounds in `results/raw/mcb-eocb/`. The EMPTY arm records
+the N command buffers empty (begin/end only) so the delta is boundary work alone; the full arm
+(pass with clear+store) is the null control - the gate must not fire there, because
+`vkCmdBeginRenderPass` sets the flag.
+
+| arm | baseline med | candidate med | delta | floor (wider arm spread) | verdict |
+|---|---|---|---|---|---|
+| EMPTY N=16 | 125 572 | 115 624 | −9 948 | 15 313 | inside floor |
+| EMPTY N=32 | 233 749 | 224 635 | −9 114 | 11 093 | inside floor |
+| EMPTY N=64 | 449 114 | 432 499 | **−16 615 (−3.70%)** | 6 510 | priced, 2.55x |
+| EMPTY N=128 | 883 593 | 847 552 | **−36 041 (−4.08%)** | 10 469 | priced, 3.44x |
+| FULL N=64 (null) | 632 916 | 632 812 | −104 (−0.02%) | 4 062 | inert, as designed |
+
+At N=128 the arms do not overlap at all: baseline medians 880 833..891 302, candidate
+846 249..852 916, all ten rounds at top pstate. The per-command-buffer slope from the two priced
+points (64, 128) is **−303 ns per empty command buffer**; from (16, 128) it is −233 ns; the
+N=16/N=32 deltas are noise-dominated and claimed nowhere. What the level is not: this is not a
+per-frame win for a client whose command buffers render - the null arm proves the gate is inert
+there. It is the per-boundary win for clients of many small command buffers (a vkd3d-proton
+client submits one per D3D12 command list, and waits/signals/timestamp lists are quiet), and for
+every quiet command buffer the driver itself injects.
+
+## Correctness gates run on the candidate bytes (pre-knob build, sha256 f209754be15b)
+
+* probe battery: 22 of 22 (`/tmp/opencode/battery-eocb.txt`).
+* `a740-rp-bench RP_CHECK=1`: frame hashes identical to `out/p69` at render areas 1, 225, 899,
+  0 differing lines at each.
+* `scripts/tile-resolve-gate.sh` BASE=p69 CAND=candidate: 12 cases, both forced modes, 2.88e9
+  pixels per case, 0 mismatches, "both arms clean".
+* ship suite (`scripts/run-test.sh`, sparse/layout/format matrix): 94 EXACT / 0 MISMATCH, stdout
+  byte-identical to the `out/p69` body (`/tmp/opencode/ship-eocb.txt`).
+
+The null arm is what makes the hash gates meaningful rather than decorative: on every workload
+where a pass exists the emitted CS is unchanged, so any pixel difference would be the gate
+skipping something a pass needed.
+
+## Residual risk, written down
+
+The safety of the narrowing is the completeness of the flag enumeration: a path that leaves a
+dirty line in the CCU without a pipeline bind, a pass begin, or `r3d_setup` would lose data
+across a context switch, silently. The enumeration was done by mapping every writer of
+`CCU_CLEAN_*`/`CCU_INVALIDATE_*` and every engine that writes sysmem through the CCU (r3d);
+`tu6_clear_lrz` and the buffer-to-image finish raise their own real clean bits and do not rely on
+the gate. What the battery, the tile gate and the ship suite cover: pass stores in both modes,
+LRZ, blits, clears in every routing, copies, sparse, MSAA. What they cannot cover: a client
+shape no probe here records. The escape is `TU_DEBUG=no_eocb_clean`, which restores the
+unconditional pair inside one library without reinstalling anything.
+
+## Knob re-gate (build with `TU_DEBUG=no_eocb_clean`, sha256 bdf69e530b43)
+
+* probe battery on the knob build: 22 of 22.
+* ABBA `out/p69` vs knob-build default, EMPTY N=128, ROUNDS=5: −32 916 ns (−3.74%), floor 8 594,
+  3.83x - the price survives the rebuild unchanged (raw: `results/raw/mcb-eocb/ab-eocb-rebuild128`).
+* One-library knob check, `BASE_ENV="TU_DEBUG=no_eocb_clean"` against the same `.so` with no env,
+  EMPTY N=128, ROUNDS=5: 881 354 -> 848 229, **−33 125 ns (−3.76%)**, 3.49x the floor. The knob
+  arm sits exactly at the p69 level (881 145, 883 593 from the other runs): `no_eocb_clean`
+  restores precisely the unconditional pair, and the delta belongs to this gate alone.
+
+## Ship decision
+
+Shipped as `0072`, at the maintainer's standing call: measured win priced on the many-command-
+buffer vehicle, inert where a pass exists (null arm), all correctness gates clean on the shipped
+bytes, residual risk (completeness of the flag enumeration) written down above with the
+`TU_DEBUG=no_eocb_clean` escape inside one library.
