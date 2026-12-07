@@ -1410,3 +1410,61 @@ What is still open, in the order the evidence ranks it:
     a finding about `has_generic_clear` on `a7xx_gen2` on real hardware - worth a
     report upstream; upstream never sets the flag on that class, now with a measured
     reason beyond the QCTDD r8g8 guard.
+
+## FPS levers seen while gating the safety review (A740/Ambe, 2026-12-07)
+
+Collected while writing probes for the confirmed findings of
+`docs/a740-safety-review-2026-12-07.md`.  Each item says whether the mechanism is read from the
+code or measured, so the next reader knows what still has to be priced.
+
+1. **The generic clear is never decided for a dynamic render pass - the vkd3d-proton path.**
+   *Read from the code, verified.*  `info->props.has_generic_clear` has exactly two consumers in
+   the tree (`grep` over `src/freedreno/vulkan`): `tu_render_pass_cond_config()` (tu_pass.cc:596),
+   which stores it into `pass->generic_clear`, and `use_generic_clear_for_image_clear()`
+   (tu_clear_blit.cc:5280), which is the out-of-pass image-clear route.
+   `tu_render_pass_cond_config()` is called from the two `VkRenderPass` creation paths only
+   (tu_pass.cc:1407, :1919).  A dynamic pass is built by `tu_setup_dynamic_render_pass()`
+   (tu_pass.cc:1467) and, for a secondary, `tu_setup_dynamic_inheritance()` (tu_pass.cc:1929);
+   neither assigns `generic_clear`, and `grep -c generic_clear` over the whole of
+   `tu_setup_dynamic_render_pass` returns 0.  So on the ship line every read of
+   `cmd->state.pass->generic_clear` inside `vkCmdBeginRendering` returns false - the GMEM clear
+   emission (tu_cmd_buffer.cc:7044), the resolve-skipping test (:7073), `tu7_emit_subpass_clear`
+   (:7277) and in-pass `vkCmdClearAttachments` (tu_clear_blit.cc:6193).
+   Consequence: **a workload that renders through dynamic rendering never uses the generic clear
+   for a pass clear**, whatever the device table says, and pays the `cp_blit` clear instead.
+   *What to price:* a diag build that applies the same rule at `vkCmdBeginRendering` - the rule's
+   input is in `VkRenderingInfo`, the load ops of the attachments, and the rule is "only when no
+   attachment loads", the same condition the pass gate uses - measured with `tests/a740-rp-bench.c`
+   ABBA (it is the dynamic-rendering vehicle) and gated by `tests/a740-lrz-tile-probe.c`, because
+   the band-loss hazard that made the gate necessary applies to dynamic passes exactly as much.
+   *Do not quote 0008's flag-off number (gpu_ns +100.8%) as the size of this*: rp-bench records
+   dynamic rendering, so that ABBA can only have measured the image-clear path.
+2. **Secondaries recorded with `VkCommandBufferInheritanceRenderingInfo` lose it the same way.**
+   Same missing assignment, same fix, and the fix for 1 covers it if the decision is taken at
+   execute time rather than at begin.  Priced separately only if the title mix uses secondaries.
+   The probe that keeps the fix honest is `tests/a740-clear-attach-route-probe.c`.
+3. **0008's gate is pass-wide and load-blind** (tu_pass.cc:597-601): one loading attachment of any
+   kind, in any role, removes the generic clear from every attachment of the pass, including the
+   ones that clear.  The hardware defect behind it is specific (a colour clear losing a bottom band
+   in a pass that also resolves a load).  Narrowing arms worth measuring, each one gated by
+   `tests/a740-lrz-tile-probe.c` before it is believed: (a) only a *colour* attachment that loads
+   should veto; (b) only a load that also stores; (c) only a depth load in a pass that clears
+   colour at whole-image extent.  Each arm that survives the gate converts `cp_blit` clears into
+   CCU generic clears on real frames, which is the same axis as 1 but for `VkRenderPass` titles.
+4. **The store-side generic clear already ignores the gate, and that is free performance.**
+   `tu_emit_blit()` turns a `BLIT_EVENT_STORE` into `BLIT_EVENT_STORE_AND_CLEAR` from the
+   device-wide flag (tu_clear_blit.cc:6552, :5276-5286), so a pass that loads and stores a cleared
+   attachment already gets the generic clear at store time.  Measured today: all eight arms of
+   `tests/a740-clear-attach-route-probe.c` (inline and secondary, gate open and closed, full rect
+   and bottom band) produced the expected pixels on the release line, so the store path is not
+   where the band loss lives.  Two notes follow: the gate should stop claiming to cover the store
+   site, and any narrowing of 0008 should keep this site as it is.
+5. **Already-shipped and pending frame-time wins, for reference:** 0061 (per-tile
+   `CP_WAIT_FOR_IDLE` removed, -8.4% of a GMEM chain frame, -18.0% at 2560x1440, on the line) and
+   0071 (LRZ memo, -19 635 ns of `gpu_ns` per frame, -2.8%, awaiting the product decision).
+6. **Latency, not fps: split long pass chains into several submits.**  At the kernel's ringbuffer
+   preemption granularity a competing batch waits for the whole submit - measured 4.6-4.8 ms for a
+   24-pass GMEM chain, 1.8-2.0 ms at 8 passes (`results/rp-tile-end-0061-trace.log`).  For a
+   compositor on the phone that is a frame of delay; cutting the chain at pass boundaries moves the
+   switch points without touching the tile-end wait.  Costs a submit's overhead and the state reuse
+   between passes, so it is a separate measurement, not part of 0061.

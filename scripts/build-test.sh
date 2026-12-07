@@ -47,7 +47,18 @@ gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-nv12-bench a740-nv12-be
 # families, each one vkCmd* call with N regions, timed without submit.  No shaders and
 # no readback - the five *-regions-probe and a740-image-clear-ranges-probe check bytes.
 gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-region-record-bench a740-region-record-bench.c -lvulkan
+# Two probes for the safety review's confirmed-but-unprobed findings (2026-12-07).  Both need
+# no shaders: every operation is a pass clear, an attachment clear or a copy, so what lands in
+# memory is exactly what the path under test wrote.
+#   a740-clear-attach-route-probe - does vkCmdClearAttachments take the route the render pass
+#     decided (0008's per-pass generic_clear), including in a secondary whose generic_clear is
+#     read as false, and with a partial rectangle the gate was never validated with.
+#   a740-pass-continue-clean-probe - does 0013's deferred CCU clean survive a command buffer
+#     that ends inside a render pass, where tu_EndCommandBuffer() skips the flush block.
+gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-clear-attach-route-probe a740-clear-attach-route-probe.c -lvulkan
+gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-pass-continue-clean-probe a740-pass-continue-clean-probe.c -lvulkan
 ls -l /out/rp6-vkd3d-sparse-test /out/a740-copy-mutable-probe \
+      /out/a740-clear-attach-route-probe /out/a740-pass-continue-clean-probe \
       /out/a740-format-list-base-probe \
       /out/a740-staged-copy-batch /out/a740-copy-buffer-regions-probe \
       /out/a740-buffer-image-regions-probe /out/a740-query-reset-probe \
