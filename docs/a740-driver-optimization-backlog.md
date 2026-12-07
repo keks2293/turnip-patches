@@ -1468,3 +1468,22 @@ code or measured, so the next reader knows what still has to be priced.
    compositor on the phone that is a frame of delay; cutting the chain at pass boundaries moves the
    switch points without touching the tile-end wait.  Costs a submit's overhead and the state reuse
    between passes, so it is a separate measurement, not part of 0061.
+
+7. **`tu_EndCommandBuffer()` cleans the CCU unconditionally, and upstream says so.** *Read from the
+   code.* `tu_cmd_buffer.cc:5637-5640` ORs `TU_CMD_FLAG_CCU_CLEAN_COLOR | TU_CMD_FLAG_CCU_CLEAN_DEPTH`
+   into `state.cache.flush_bits` on every command buffer that is not inside a pass, whatever the
+   command buffer did - a signal-only command buffer, or one whose last user barrier already cleaned
+   both aspects, pays it again. The comment above it (`:5616-5628`) is upstream's own TODO: "We
+   currently flush CCU at the end of the command buffer, like what the blob does... we don't know yet if
+   this command buffer will be the last in the submit so we have to defensively flush everything else...
+   TODO: We could definitely do better than this, since these flushes aren't required by Vulkan, but
+   we'd need kernel support to do that." Kernel support is not needed for the narrower change: track
+   "colour written since the last clean" and "depth written since the last clean" per `tu_cache_state`
+   and skip the bit when nothing wrote. `state.ccu_state` is the wrong tool - it tracks GMEM versus
+   SYSMEM (`tu_cmd_buffer.h:276-279`), not dirtiness.
+   *Measure before hoping:* a CCU clean with nothing dirty may cost almost nothing, in which case this
+   is packet noise only. Cheapest decisive instrument: a diag build that drops the two bits and runs
+   `tests/a740-rp-bench.c` ABBA plus `tests/a740-b2i-ccu-clean-probe.c`; the probe's
+   `two-submit-nobarrier` arm is exactly the shape that breaks if the submit boundary does not really
+   cover it (it passes today on stock, where nothing marks the clean, so the boundary is known to work
+   - the risk is the multi-command-buffer submit, where the driver cannot know which cb is last).
