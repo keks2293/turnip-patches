@@ -56,7 +56,7 @@ if [ -x "${VKVER:-/var/home/armada/opencode/build/vkver}" ]; then
    VK_LAYER_PATH="$VVL" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
    LD_LIBRARY_PATH="$VVL" \
    "${VKVER:-/var/home/armada/opencode/build/vkver}" 2>&1 \
-      | grep -q "Inserted device layer \"VK_LAYER_KHRONOS_validation\"" \
+      | grep -q 'Insert instance layer "VK_LAYER_KHRONOS_validation"' \
       && echo "selftest: layer inserted" \
       || { echo "selftest: layer NOT inserted - check the loader lines above" >&2; exit 1; }
 fi
