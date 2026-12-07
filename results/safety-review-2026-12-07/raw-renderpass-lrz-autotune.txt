@@ -1,0 +1,128 @@
+Reviewer: subagent session ses_db3edc9c7ffehXQT6QxbvYaQ75 ("Audit renderpass/LRZ/tile/autotune patches").
+Instrument: docs/a740-safety-lens.md (copy handed to the reviewer as /tmp/opencode/safety-lens.md).
+Tree audited: /var/home/armada/opencode/mesa27-amble0065, branch candidate-0071, HEAD 22358ac37db.
+This file is the reviewer's report verbatim. It is HYPOTHESES: each finding is confirmed or
+refuted in the code before anything narrows the driver (docs/a740-safety-lens.md, "Verifying a
+finding"). My verdicts are in docs/a740-safety-review-2026-12-07.md, not here.
+
+---8<---
+
+**Findings** (class tag per lens; `A` predicate-too-wide, `B` cached state w/o invalidation,
+`C` unknown writer, `D` shape/view, `E` lifetime/ordering)
+
+1. `src/freedreno/vulkan/tu_lrz.cc:652-655`: **high** (A): the memo drops the whole-LRZ memory write
+   on the claim "no pass reads the per-tile values the write would have left behind", which is the
+   exact argument shipped code rejects two hundred lines above - `tu_lrz.cc:315-322` ("The slow LRZ
+   memory clear in tu_lrz_clear() **must stay** ... it is read by the pass that writes it, in its own
+   binning pass", measured by `tests/a740-depth-sample-probe.c`). The skipped pass runs with
+   `.enable = true, .fc_enable = false` (`tu_lrz.cc:596-600`), so its binning pass still consults LRZ
+   memory, and the write being skipped carries *this* pass's depth clear value
+   (`tu_clear_blit.cc:2547`, `tu_clear_blit.cc:2570`). The cached bit records only "a write happened",
+   not which value (`tu_image.h:50`, `tu_cmd_buffer.cc:4514-4515`), so after a memo skip the pass reads
+   another pass's value. The patch states its own pixels cannot tell ("The pixels neither confirm nor
+   deny it"), and no gate tests `disable_on_wrong_dir`, the only mechanism that could make a stale
+   value safe. Record the written value next to the bit (`tu_image.h:50`) and skip only when it equals
+   `clear_value->depthStencil.depth`, or ship a probe that separates the two - two forfeits with
+   different depth clear values, one draw behind the other, compared against `TU_DEBUG=no_lrz_memo` -
+   before making the memo default.
+
+2. `src/freedreno/vulkan/tu_cmd_buffer.cc:3967-3978`: **high** (A): "a preemption can only be taken at
+   the per-submit CP_CONTEXT_SWITCH_YIELD" is a negative result from one A740, one kernel/firmware
+   (10/10 rounds, 0 intrusions/200), generalized to a hardware contract the same patch admits is
+   "still open". `tu_cmd_buffer.cc:2257-2259` states the opposite working model: "We believe setting
+   the marker affects what HW blocks save/restore during preemption." A higher-priority ring entering
+   at a per-tile `RM6_BIN_RENDER_END` is silent gmem corruption. Keep the wait default-on until the
+   marker contract is established off that board (blob or upstream), or limit the removal to units
+   matching the measured device/firmware pair.
+
+3. `src/freedreno/vulkan/tu_cmd_buffer.cc:3977`: **high** (E): the removed packet is
+   `CP_WAIT_FOR_IDLE` (`tu_cs.h:507`), which drains every pipe; the comment claims only "drains the 3D
+   pipe" and justifies it by CP order ("draws and stores are already in the ring"), not by pipe
+   idleness. Nothing now separates the per-tile store blits called at `tu_cmd_buffer.cc:3963` from the
+   next tile's first gmem write, and `tu_cmd_buffer.cc:7001-7002` records that upstream does not know
+   why tile-to-tile store->load needs no sync ("TODO: why is this not necessary between the end of one
+   tile and the start of another?"). The cited gate covers store->load only; the shape where the next
+   tile's first gmem write is a clear or an LRZ fast clear (attachments `LOAD_OP_CLEAR`/`NONE`, no load
+   at all) is untested. Extend `scripts/tile-resolve-gate.sh` to a cleared-not-loaded next tile before
+   the wait is off by default.
+
+4. `src/freedreno/vulkan/tu_image.h:103-104`: **medium** (B/C): `tu_image_lrz_memo_trusted` proves no
+   *command against this image* writes its LRZ bytes, but bytes can move under an image without
+   `tu_image_bind` (`tu_image.cc:1162`) by the same mechanism that forced the sparse exclusion - a
+   second `VkImage` bound over an overlapping range of the same `VkDeviceMemory`
+   (`VK_IMAGE_CREATE_ALIAS_BIT_KHR`) written by copy, blit or compute, or the app mapping that memory.
+   `tu_image.h:81-87` names the criterion ("it moves bytes under the LRZ region without clearing
+   anything") and the whitelist cannot see it, because it reads the victim's usage flags. Pre-0071,
+   every forfeit re-wrote the region and repaired it. Clear the memo for images whose bound range
+   overlaps a range written outside a render pass - the four `tu_disable_lrz` sites
+   (`tu_clear_blit.cc:3054`, `3336`, `4460`, `4977`) already identify the target - or state in that
+   comment that aliasing sits outside the whitelist's reach.
+
+5. `src/freedreno/vulkan/tu_autotune.cc:2158-2162`: **medium** (B): the premise that carries 0059 and
+   0060 - "BANDWIDTH keeps no such history: get_optimal_mode answers from the state of the render pass
+   in front of it" - is false. `mean_samples_passed` is an `exponential_average` member of
+   `rp_history::bandwidth_algo` (`tu_autotune.cc:1159`), fed from measured samples and read back at
+   `tu_autotune.cc:1198`; 0053's and 0057's new terms consume it (`tu_autotune.cc:1264-1270`). Lifting
+   the <5-draw cutoff therefore admits exactly the cross-command-buffer coupling the cutoff existed
+   for: a four-draw pass's mode depends on samples averaged from earlier command buffers of the same RP
+   identity. 0060 makes that the default, with no environment variable needed. Both answers are legal
+   modes (hard gates at `tu_cmd_buffer.cc:1478-1557` run before `get_optimal_mode`), so this is not
+   memory unsafety - but the measurement, not the premise, must carry the change. Correct the prose, or
+   answer small passes from this pass's own samples when the average holds no data.
+
+6. `src/freedreno/vulkan/tu_lrz.cc:654-655`: **low** (E): `image->lrz_memory_initialised` is written
+   under `device->submit_mutex` at `tu_queue.cc:606-607` and read with no synchronization at record
+   time on an app thread. Legal concurrent recording of a second command buffer naming the same image
+   reaches it. The unsafe direction exists (a skip before the promoted write has executed), though it
+   needs an app that already races on that depth image, so blast radius is small. Make the bit
+   `std::atomic<bool>` (relaxed) or state the thread discipline in the comment at `tu_image.h:43-50`.
+
+7. `src/freedreno/vulkan/tu_autotune.cc:1165`: **low** (A): `TILE_REPLAY_BANDWIDTH = 2 MiB` per draw
+   call per extra tile is a constant fitted on one a740 inside 0.58x-1.76x, and the header generalizes
+   from 30 synthetic cells to "the sign is not the sensitive part". Same shape at 0057's
+   `GMEM_RMW_COALESCE` coefficient. Perf-only and reversible (`no_tile_replay`, `no_rmw_coalesce`), but
+   a wrong mode costs 5-22% by the same measurements, so record the fitted window where the constant
+   lives, not only in the commit header.
+
+8. `src/freedreno/vulkan/tu_autotune.cc:320`: **low** (A): `mod_flags = get_default_mod_flags()`
+   silently redefines an existing `TU_AUTOTUNE_FLAGS=` value - a caller naming one flag used to get
+   only that flag, now gets defaults plus it. Intended, and `none`/`no_<name>` exist
+   (`tu_autotune.cc:459-481`, exact-length match, no prefix ambiguity), but nothing tells an upgrading
+   user whose env predates default-on. One release-notes line, and point `TU_DEBUG=startup` output
+   (`tu_autotune.cc:332-333`) at the resolved mask.
+
+**Verdicts**
+
+```
+0023: clean - the mask is ORed in (tu_cmd_buffer.cc:6887-6892), so no pending bit is lost versus
+      "= ~0u", and every group it does not name is replayed from cmd->state.dynamic_state[] at
+      bind_pipeline or covered by forced DRAW_STATE/PROGRAM/FS/TES/TCS; the two INPUT_ATTACHMENTS
+      groups it omits were never restored by ~0u either.
+0053: clean - every new term is guarded (mean_samples > 0.0 at tu_autotune.cc:1199, mean_samples >
+      pass_pixel_count at 1264, coalesced charge MIN2'd), so no underflow, and both answers are modes
+      the hard gates at tu_cmd_buffer.cc:1478-1557 already allow.
+0056: 2 findings (7, 8)
+0057: clean - the credit is MIN2-capped against total_draw_call_bandwidth and only moves a choice
+      between two modes selected by supported code paths.
+0058: clean - default-on for the same capped term; no code path becomes reachable that
+      TU_AUTOTUNE_FLAGS=rmw_coalesce did not already reach.
+0059: 1 finding (5)
+0060: clean in code - it flips SMALL_RP_DECIDE into get_default_mod_flags (tu_autotune.cc:413-418);
+      the risk it carries is finding 5's, and it is what makes that coupling default rather than opt-in.
+0061: 2 findings (2, 3)
+0066: clean - the forfeit is decided per render area against the attachment view extent (tu_lrz.cc:300-329,
+      view extent == framebuffer extent by construction), tu6_dirty_lrz_fc dirties all of fc1/fc2
+      (tu_clear_blit.cc:2691+) as the comment claims, and its "the slow LRZ memory clear must stay"
+      (tu_lrz.cc:315-322) is sound - it is 0071 that contradicts it.
+0030: clean - it only removes the <5-draw cutoff for opt-in PROFILED/PROFILED_IMM; the mode is chosen
+      at begin_renderpass so the pass still executes once per frame, and history growth stays capped by
+      reap_old_rp_histories/MAX_RP_HISTORIES (tu_autotune.cc:1672-1684).
+0039: clean - both loop iterations pass identical arguments to setup/clear_value
+      (tu_clear_blit.cc:2567-2570), r2d_teardown is empty (tu_clear_blit.cc:791-795), and the shipped
+      tu6_clear_lrz_partial (tu_clear_blit.cc:2656-2681) already runs one setup plus clear_value over
+      many CP_BLITs on this hardware.
+0052: clean - TU_PREDICATE_FIRST_TILE has three uses, all in tu_lrz.cc (773/850/856), so nothing else
+      reads the retired bit; the flag is armed and consumed in the same two functions, consumed whether
+      or not reuse_previous_state suppresses the flip, matching the old unconditional per-tile clear.
+0071: 3 findings (1, 4, 6)
+```
