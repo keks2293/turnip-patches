@@ -34,6 +34,7 @@ for p in a740-b2i-ccu-clean-probe a740-blit-regions-probe a740-buffer-image-regi
          a740-format-list-base-probe a740-gmem-store-layers-probe a740-image-clear-ranges-probe \
          a740-image-copy-regions-probe a740-lazy-transient-probe a740-lrz-clear-probe \
          a740-lrz-tile-probe \
+         a740-mem-retention-probe \
          a740-msaa-store-layers-probe a740-query-reset-probe a740-secondary-dirty-probe \
          a740-sparse-layout-gate-probe a740-unaligned-i2b-probe; do
    if [[ ! -x "$PROBE_DIR/$p" ]]; then

@@ -1568,24 +1568,51 @@ clear-and-DONT_CARE-store passes leave the accounting untouched. Verdict: **the 
 real, delivered memory win of the full attachment size per transient image** - 4 112 KiB per
 1024x1024 RGBA8 attachment measured here, tens of MiB per frame for a 1080p client whose
 per-frame attachments opt in - the driver already delivers it upstream, and the probe now guards
-it in the battery (22 probes), so a future patch that breaks the lazy mask fails loudly rather
+it in the battery (23 probes as of 2026-12-08), so a future patch that breaks the lazy mask
+ fails loudly rather
 than costing the user RAM silently. No new patch is needed for the lazy path itself; the win is
 measured, written down, and gated. Full record: `results/lazy-transient-probe.log`, which also
 documents the three harness defects VVL + the paired baseline caught first (format-interpreted
 clear values, a positional subresource initialiser missing `layerCount`, and a ~936 KiB
 first-submit cost misattributed to the image).
 
-Memory candidates that remain open, unpriced:
+Memory candidates that were open and unpriced - **both closed 2026-12-08 by measurement**, with a
+third signature that looked like a leak and is not: `results/mem-candidates-audit.log`,
+`tests/a740-mem-retention-probe.c` (now in the battery, 23 probes),
+`tests/a740-image-memreq-census.c`.
 
-* the BO cache never shrinks while a process runs - `fd_bo_cache_cleanup` is called from the
-  alloc path with `time(2)` granularity (`freedreno_bo_cache.c:292-303`), so freed BOs are only
-  recycled, never returned, and an app that spikes once (resize, scene change) holds the peak
-  forever. What a trim-on-idle would look like for a Vulkan-only process, and what it would cost
-  the next frame in reallocated pages, is unmapped territory.
-* every trusted depth image carries an LRZ image (0.25 B per 8x8 tile... per `fdl_lrz_layout`)
-  allocated eagerly. 0071 made its *clearing* once per image; its *allocation* still happens at
-  image creation whether the image ever forfeits or not. Small per image, but it makes a
-  depth-heavy allocation set ~1/16 larger than depth alone.
+* ~~the BO cache never shrinks while a process runs~~ **false on this driver.** The msm Vulkan
+  backend never touches `fd_bo_cache` (`grep -rn fd_bo_cache src/freedreno/vulkan/` is empty - the
+  kernel-side GEM objects are created and IOVA-managed in `tu_knl_drm_msm.cc`), and even on the
+  Gallium path the reading was wrong twice: `fd_bo_cache_cleanup()` is the last statement of
+  `fd_bo_cache_free` as well as being on the alloc path, and `fd_bo_cache_free` issues
+  `madvise(bo, false)` = `MSM_MADV_DONTNEED` before caching, so a cached BO is purgeable, not a
+  page holder. Measured with the kernel's own counters (`drm-total-memory`,
+  `drm-resident-memory`, `MemAvailable`): a 524 440 KiB peak of dedicated `DEVICE_LOCAL`
+  allocations is back to the 152 KiB base **inside `vkFreeMemory`**, `worst_retained = 0 KiB`,
+  identical on `stock27`, `p69`, `p70`. No trim-on-idle patch: nothing to trim, and an idle path
+  into allocation with no measured buyer is not shippable. The pin ships instead.
+* ~~every trusted depth image carries an LRZ image allocated eagerly~~ **true, priced, and not
+  separable.** The eager append is real (`tu_image.cc:848-878`), and the census measures the whole
+  prize: the LRZ tail is **1.6-2.3% of a depth image** (172 032 B on 1920x1080 D24S8, 253 952 B at
+  1440p, 335 872 B at 2 layers, 561 152 B at 4xMSAA), **4.08%** on D16_UNORM, with a **12 KiB
+  floor** that makes a 16x16 depth image 150% tail. It cannot be deferred, though:
+  `fdl6_lrz_layout_init` is handed `image->total_size` and its result is added to it, so the tail
+  has no existence apart from the image's own BO - laziness means a second BO plus IOVA plus
+  per-pass address plumbing per depth image, in the least safe area of this line. 2% of one image
+  type does not buy that risk; `TU_DEBUG=nolrz` is the switch that already exists.
+* **new: the 16 KiB per command buffer, which is not a leak.** A rendering burst left +16 KiB per
+  burst growing linearly (152, 168, ... 280 KiB over 8 bursts) on `p70` *and* `stock27`. The unit
+  is the command buffer, not the submit (1024 cbs = +16 384 KiB at 1024, 128 and 16 submit
+  calls); the owner is the `VkCommandPool` (destroying it releases 17 576 -> 1 176 KiB, and reset
+  not releasing it is spec-mandated since handles stay valid); what is kept is the command
+  stream's last BO, which `tu_cs_reset` keeps deliberately - at the grown size, so 8 command
+  buffers with a 200 000-clear stream pin **4 MiB each**. Freeing an oversized kept buffer at reset
+  was considered and priced against itself: the fat shape then re-allocates its 32 MiB every
+  burst, i.e. a GEM create + mmap per command-buffer reuse, which is exactly what keeping it
+  avoids. Reopen only with a client that measurably pays 4 MiB per fat live command buffer.
+* **stack-level fact for the safety ledger:** every number in this section is identical on
+  `out/stock27`, `out/p69` and `out/p70` - the 42-patch line changes no memory behaviour.
 
 ## Readback-dependency audit of the remaining instruments (A740, 2026-12-08)
 

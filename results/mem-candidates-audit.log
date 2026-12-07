@@ -1,0 +1,160 @@
+# Driver-side memory candidates on the Turnip msm path - measured audit (A740, 2026-12-08)
+
+Two items on the backlog were carried as "driver-side memory win candidates", both read off the
+code: "the BO cache never returns freed pages" and "LRZ images are allocated eagerly at
+depth-image creation".  Both were measured.  Neither is a candidate.  The audit also found one
+real, large, *client-owned* retention that looks like a leak on a graph of `drm-total-memory` and
+is not one, and it establishes a stack-level fact for the safety ledger: **every measurement here
+is identical on `out/stock27`, `out/p69` and `out/p70`, so nothing in the 42-patch line changes
+memory behaviour.**
+
+Raw: `results/raw/mem-audit/` - raw runs stay local by this repo's convention (`results/raw/` is
+gitignored), so every number the verdicts rest on is quoted in full below.
+
+## Instrument
+
+`tests/a740-mem-retention-probe.c` reads the kernel's own accounting for its own process: the DRM
+fd's `drm-total-memory` (every GEM object this client owns) and `drm-resident-memory` (the pages
+the kernel still counts as resident), plus `/proc/meminfo` `MemAvailable` as the physical witness.
+The render node's fd is found by scanning `/proc/self/fd` for `/dev/dri/*` and keeping the one
+whose fdinfo accounts - the loader opens it for the driver, so no driver-side hook is needed and
+nothing reports a number the kernel does not agree with.
+
+One instrument defect found and fixed while writing it: the kernel writes that file from the
+object list as it is walked, so a read that races a GEM close can come back without the memory
+lines (seen once, `free+0` of the first burst, `resident=(n/a)`).  A column that is sometimes
+missing turns a measurement into a guess about which run was honest, so every reading now retries
+up to four times, 50 ms apart.
+
+Phases, all in KiB: `base` (after device create), `peak` (after N dedicated DEVICE_LOCAL
+allocations, mapped and written), `free+0` (immediately after `vkFreeMemory` of all of them),
+`free+1.5s` (after `vkDeviceWaitIdle` and a sleep past the 1 s window the Gallium BO cache uses),
+`after-1new` / `after-1free` (one further small allocation and its free - the shape that triggers
+any allocation-path cleanup), repeated as `BURSTS` bursts so a creeping retention shows up as
+`base` rising.  `MRP_IMAGES=1` additionally binds an image to each allocation and clears it once,
+`MRP_SUBMITS`/`MRP_SUBMIT_BATCH`/`MRP_CLEARS_PER_CB`/`MRP_DESTROY_POOL` add the phases of section
+B.
+
+## A. "The BO cache never returns freed pages" - false on this driver, measured
+
+Read from the code first: the msm Vulkan backend never touches `fd_bo_cache`.
+`tu_knl_drm_msm.cc` creates GEM objects itself (`msm_gem_new`/dma-heap through `tu_bo_init_new`)
+and manages the IOVA range itself; `grep -rn fd_bo_cache src/freedreno/vulkan/` is empty.  The
+bucket cache is Gallium's path, and even there the reading was wrong on both counts:
+`fd_bo_cache_cleanup()` is called from the free path as well as the alloc path
+(`freedreno_bo_cache.c:303`, the last statement of `fd_bo_cache_free`), and `fd_bo_cache_free`
+issues `bo->funcs->madvise(bo, false)` - `MSM_MADV_DONTNEED` - before putting a BO on a bucket, so
+a cached BO is a purgeable object, not a page holder.
+
+Measured, 32 x 16 MiB dedicated `DEVICE_LOCAL | HOST_VISIBLE` allocations, mapped and memset, 3
+bursts (`retention-stock27.txt`, `retention-p70.txt`, and `p69` in the session notes):
+
+| phase | total (KiB) | resident (KiB) | MemAvailable (KiB) |
+|---|---|---|---|
+| base | 152 | 152 | 3 529 452 |
+| peak | **524 440** | 524 440 | 3 020 936 |
+| free+0 | **152** | 152 | 3 020 936 |
+| free+1.5s | 152 | 152 | **3 535 864** |
+
+`SUMMARY base=152 KiB end=152 KiB worst_retained=0 KiB worst_resident_retained=0 KiB`.  Same on
+stock27, p69 and p70.  The GEM objects are closed inside `vkFreeMemory` and the pages are back
+with the host.
+
+Consequence: no trim-on-idle patch.  There is nothing to trim, so a patch would add an idle path
+to the allocation code with no measured buyer - exactly the kind of change this line does not
+ship.  What ships instead is the pin: the probe is in the battery (23 probes), and the invariant
+is `worst_retained <= 4 096 KiB` against a measured 0 KiB out of 524 440 KiB handed back.
+
+## B. The 16 KiB per command buffer - real, owned by the pool, not a leak
+
+A burst that renders (the `MRP_IMAGES` arm) left +16 KiB per burst behind, growing linearly over
+8 bursts - 152, 168, 184, 200 ... 280 KiB - identically on `out/p70` and `out/stock27`.  That
+signature is what a leak looks like on this instrument, so it was run down:
+
+* Unit: the command buffer, not the submit.  1024 command buffers cost **+16 384 KiB** whether
+  they go to the kernel as 1024, 128 or 16 `vkQueueSubmit` calls (`MRP_SUBMIT_BATCH` 1 / 8 / 64):
+  `per_cb=16384 B` in all three rows, `per_submit_call` 16 384 / 131 072 / 1 048 576.
+* Owner: the command pool.  Destroying the pool releases it - total 17 576 -> 1 176 KiB in the
+  same phase (`POOL ... released_by_pool_destroy=16 400 KiB`), and back to the 152 KiB base once
+  the probe's own objects are gone.  `vkResetCommandPool` alone does not, which is also why the
+  8-burst walk grew monotonically: the spec keeps `VkCommandBuffer` handles valid across a pool
+  reset, so the driver must keep the objects.
+* What is kept: each command buffer's command stream allocates its first buffer at 16 KiB
+  (`tu_cs_add_bo`) and `tu_cs_reset` (`tu_cs.cc:545-590`) deliberately keeps the *last* one -
+  "discards all command packets, but does not necessarily release all resources" - so every live
+  command buffer pins at least 16 KiB of GEM, with pages resident.
+* A grown stream is kept at the grown size: 8 command buffers x 1 clear cost +128 KiB; the same 8
+  with 200 000 clears each cost **+32 768 KiB = 4 MiB per command buffer**
+  (`cs-small-8cb.txt`, `cs-fat-8cb-x3.txt`).
+* Not cumulative: repeating the fat shape 3 times on one pool costs the same +32 768 KiB each time
+  and returns to base after the pool is destroyed, so it is per *live* command buffer, not per
+  command buffer ever recorded.
+
+Candidate considered and not shipped: free an oversized kept stream buffer at reset.  Priced
+against itself in the same run - the fat shape re-allocates its 32 MiB every burst once the kept
+buffer is gone, so the "saving" is bought with a GEM create plus mmap on the next use of that
+command buffer, which is precisely what keeping it avoids.  The number to reopen this with is
+4 MiB per fat live command buffer; nothing measured here says a client pays that.
+
+## C. The LRZ tail - priced, and not separable
+
+`tests/a740-image-memreq-census.c` prints `vkGetImageMemoryRequirements` for a table of formats;
+run twice, once with LRZ on and once with `TU_DEBUG=nolrz`, which takes the `else` branch of the
+same `if` in `tu_image.cc:848`.  Colour rows are the control: they must be, and are, identical -
+so the depth deltas belong to the LRZ branch and not to the debug flag changing anything else.
+Identical on `out/stock27` and `out/p70`.
+
+| image | with LRZ | without | tail | tail as % of the no-LRZ image |
+|---|---|---|---|---|
+| D24_UNORM_S8_UINT 1600x900 | 5 992 448 | 5 869 568 | 122 880 | 2.09% |
+| D24_UNORM_S8_UINT 1920x1080 | 8 564 736 | 8 392 704 | 172 032 | 2.05% |
+| D24_UNORM_S8_UINT 2560x1440 | 15 073 280 | 14 819 328 | 253 952 | 1.71% |
+| D24_UNORM_S8_UINT 512x512 | 1 081 344 | 1 056 768 | 24 576 | 2.33% |
+| D24_UNORM_S8_UINT 1920x1080 x2 layers | 17 121 280 | 16 785 408 | 335 872 | 2.00% |
+| D24_UNORM_S8_UINT 1920x1080 4xMSAA | 34 123 776 | 33 562 624 | 561 152 | 1.67% |
+| D32_SFLOAT 1920x1080 | 8 564 736 | 8 392 704 | 172 032 | 2.05% |
+| D32_SFLOAT_S8_UINT 1920x1080 | 10 653 696 | 10 481 664 | 172 032 | 1.64% |
+| X8_D24_UNORM_PACK32 1920x1080 | 8 564 736 | 8 392 704 | 172 032 | 2.05% |
+| D16_UNORM 1920x1080 | 4 386 816 | 4 214 784 | 172 032 | **4.08%** |
+| D24_UNORM_S8_UINT 16x16 | 20 480 | 8 192 | 12 288 | **150%** - the tail has a 12 KiB floor |
+| R8G8B8A8 / B8G8R8A8 4xMSAA / R16G16B16A16_SFLOAT | - | - | 0 | control, no depth aspect |
+
+Two facts follow.  First, the prize a lazy-LRZ patch could ever get is about 2% of a depth image
+(168 KiB at 1080p), plus a fixed 12 KiB floor per small depth image where the tail is worth more
+than the image - a real oddity, but a small one.  Second, and decisively, the tail cannot be
+allocated later: `fdl6_lrz_layout_init<CHIP>(..., image->total_size, ...)` is given the image's
+running size and the result is added to `image->total_size` (`tu_image.cc:864-873`), so the tail
+has no existence apart from the image's own GEM object.  Deferring it means a second BO with its
+own IOVA range per depth image and per-pass address plumbing - in the one area of this line with
+the worst safety history (0071, 0066, `a740-lrz-clear-probe`, `a740-lrz-tile-probe`).  2% of one
+image type is not worth that risk class; the item is closed with the number and the switch that
+already exists is `TU_DEBUG=nolrz`.
+
+## Gates and how to reproduce
+
+* Battery: `scripts/probe-battery.sh out/p70/freedreno_icd.hostout.json` -> `PASS=23 of 23`,
+  `a740-mem-retention-probe exit=0 RESULT: PASS` (raw `/tmp/opencode/battery-p70-mem.txt`).
+* The census is not a gate: it is a census, exit 0 always, and the verdict is its diff.
+* Reproduce:
+  `MRP_BURSTS=3 VK_DRIVER_FILES=out/p70/freedreno_icd.hostout.json a740-mem-retention-probe`
+  for section A; add `MRP_IMAGES=1 MRP_SUBMITS=1024 [MRP_SUBMIT_BATCH=8|64] [MRP_DESTROY_POOL=1]`
+  for section B and `MRP_SUBMITS=8 MRP_CLEARS_PER_CB=200000` for the grown-stream row;
+  `a740-image-memreq-census` and the same with `TU_DEBUG=nolrz`, diffed on the `size=` column, for
+  section C.
+* Build: the usual container recipe,
+  `gcc -O2 -Wall -Wextra -Wno-unused-parameter -o <out> <src> -lvulkan`.
+
+## What this closes and what it does not
+
+Closed: the BO-cache item (mechanism absent on this path, retention measured zero), the LRZ
+lazy-allocation item (priced ~2%, architecturally not separable), the "driver holds memory after
+a rendering burst" signature (owned by the client's command pool, released by pool destruction,
+bounded by live command buffers).
+
+Not closed, and this audit cannot close it: what a *client* leaves allocated is invisible here -
+the probe measures what the driver holds, not what the application still owns.  A client that
+never frees its own `VkDeviceMemory` will look identical to a driver that will not return it,
+which is exactly why the `free+0` phase, taken right at `vkFreeMemory`, is the one the invariant
+is on.
+
+Generated-by: LLM
