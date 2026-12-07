@@ -1,4 +1,4 @@
-tile: stop draining the 3D pipe before every RM6_BIN_RENDER_END
+tile: drop the tile-end wait by default
 
 tu6_render_tile() emits CP_WAIT_FOR_IDLE immediately before the marker that
 closes the bin, once per tile per pass.  It is 16 of the 27 waits in a GMEM
@@ -8,30 +8,47 @@ moves the chain by -8.36% at 1600x900, -8.34% at 640x512 and -17.99% at
 2560x1440, with the SYSMEM control - where the line never runs - unmoved at
 +0.05% on a 1.1 us floor.  So the wait is a per-tile pipeline drain, 3.5-8.0 us.
 
-Why it can be dropped here: the marker is documented as a preemption point, but
-this unit is preemption-enabled (raw MSM_PARAM_PRIORITIES is 12 = 4 rings) and
-a cross-ring higher-priority submit does not enter a running batch, including a
-chain of binned GMEM passes that carries CP_SET_MARKER(USES_GMEM) and
-RM6_BIN_RENDER_END once per tile: 10 of 10 rounds B-after-A, 0 intrusions in a
-200-round stress run, with the driver's render-mode histogram confirming 3336
-passes, all gmem and all binned (results/rp-preempt.log, audit 12.25).  A
-preemption is taken at the per-submit CP_CONTEXT_SWITCH_YIELD, i.e. at the batch
-boundary, which is consistent with a6xx_flush_yield emitting it once per submit.
+Why the wait exists: RM6_BIN_RENDER_END clears CP_SET_MARKER(USES_GMEM), and
+that flag bounds the window a preemption must not enter without preserving
+GMEM.  The wait and the marker were added together for it (b6432a6c66e, MR
+30544, 2022-12-01), so the wait matters only if a switch can be taken inside
+that window.  It was not a defensive wait without a reason, and the absent
+comment upstream is a comment that was never written.
+
+On msm it cannot be taken inside the window.  preempt_level is 1, the ringbuffer
+level (a6xx_preempt.c:377), and the a7xx preemption series says the finer
+levels - "draw-call level or a bin boundary level" - are still to follow.  At
+that level every switch point is outside the window: the yield packet is
+appended at the submit tail (a6xx_flush_yield) and the triggers run from the
+submit and retire paths.  Measured on this unit (A740, msm 7.2.6): an idle
+machine emits no drm_msm_gpu:msm_gpu_preemption_trigger, a probe run emits one,
+and it never lands inside a binned batch - 0 intrusions in 8 runs over batches
+of 8 and 24 passes, with the short batch starting after the long batch's last
+pass (results/rp-tile-end-0061-trace.log).
+
+Risk this accepts, stated rather than gated: a kernel that enables bin-boundary
+or draw-call preemption, or that saves and restores GMEM across a switch, makes
+the wait load-bearing again, and userspace cannot read the level back - no MSM
+param exposes it.  kgsl is the other open case: it never states its level or its
+save policy, so the removal there rests on the same hardware-granularity
+argument and not on a measurement.  The decision rule and what would flip it are
+in docs/wait-tile-end-hazard.md; TU_DEBUG=wait_tile_end restores upstream's
+behaviour exactly, for bisecting a suspected tile-overlap corruption.
 
 The many-tile store->load gate (tests/a740-tile-resolve-probe.c,
 scripts/tile-resolve-gate.sh) passes with the wait removed, baseline first, in
-both forced modes; results/rp-tile-end-0061.log.
+both forced modes: 12 of 12 arms, 39 096 320 000 pixel checks, 0 mismatches
+(results/rp-tile-end-0061.log).  That result carries over to this revision
+without a re-run: the change here is the comment above the line, so the emitted
+command stream is the one 27.0.0-devel-p67 already ships.
 
-This is a local candidate, not an upstream proposal: the contract for
-USES_GMEM/RM6_BIN_RENDER_END is still open, and the measurement above is one
-A740 with one kernel/firmware.  TU_DEBUG=wait_tile_end restores the old driver
-exactly, for bisecting a suspected tile-overlap corruption.
-
-Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+This is a fork decision, not an upstream proposal: upstream main still emits the
+wait unconditionally, and a fork measurement does not answer the contract for
+USES_GMEM/RM6_BIN_RENDER_END.
 
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -3963,7 +3963,19 @@ tu6_render_tile(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+@@ -3963,7 +3963,36 @@ tu6_render_tile(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
     tu_cs_emit_call(cs, &cmd->tile_store_cs);
  
     tu_clone_trace_range<CHIP>(cmd, cs, &cmd->trace, cmd->trace_renderpass_start, u_trace_end_iterator(&cmd->rp_trace));
@@ -39,13 +56,30 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
 +
 +   /* 0055: the tile's draws and stores are already in the ring, and this wait drains the 3D
 +    * pipe once per tile before the marker that closes the bin.  It costs 8.4% of a GMEM chain
-+    * frame and 18% at 2560x1440 (results/rp-tile-end-wfi.log).  On this unit a preemption can
-+    * only be taken at the per-submit CP_CONTEXT_SWITCH_YIELD: a cross-ring higher-priority
-+    * submit does not enter even a chain of binned GMEM passes that carry this marker once per
-+    * tile (results/rp-preempt.log, audit 12.25).  The many-tile store->load gate also passes
-+    * with the wait removed, in GMEM and SYSMEM.  TU_DEBUG=wait_tile_end restores the wait for
-+    * bisecting a suspected tile-overlap corruption.  This is a local candidate: the upstream
-+    * contract for USES_GMEM/RM6_BIN_RENDER_END is still open.
++    * frame and 18% at 2560x1440 (results/rp-tile-end-wfi.log); the many-tile store->load gate
++    * passes with it removed, in GMEM and SYSMEM.
++    *
++    * The wait is here for one reason: RM6_BIN_RENDER_END is what clears
++    * CP_SET_MARKER(USES_GMEM), and that flag bounds the window a preemption must not enter
++    * without preserving GMEM.  The wait and the marker were added together for it
++    * (b6432a6c66e, MR 30544), so the wait matters only if a switch can be taken inside that
++    * window.
++    *
++    * On msm it cannot.  preempt_level is 1, the ringbuffer level (a6xx_preempt.c:377), and the
++    * a7xx series says the finer levels - "draw-call level or a bin boundary level" - are still
++    * to follow.  At that level every switch point is outside the window: the yield packet is
++    * appended at the submit tail (a6xx_flush_yield) and the triggers run from the submit and
++    * retire paths.  Measured: an idle machine emits no msm_gpu_preemption_trigger, a run
++    * emits one, and it never lands inside a binned batch - 0 intrusions in 8 runs of 8 and 24
++    * pass batches (results/rp-tile-end-0061-trace.log).
++    *
++    * The risk this accepts, stated rather than gated: a kernel that enables bin-boundary or
++    * draw-call preemption, or that saves and restores GMEM across a switch, would make the
++    * wait load-bearing again, and userspace cannot read the level back (no MSM param exposes
++    * it).  kgsl is the other open case - it never states its level or its save policy, so the
++    * removal there rests on the same hardware granularity argument and not on a measurement.
++    * docs/wait-tile-end-hazard.md holds the decision rule; TU_DEBUG=wait_tile_end restores
++    * upstream's behaviour, for bisecting a suspected tile-overlap corruption.
 +    */
 +   if (TU_DEBUG(WAIT_TILE_END))
 +      tu_cs_emit_wfi(cs);

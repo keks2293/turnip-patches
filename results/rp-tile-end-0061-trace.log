@@ -158,3 +158,28 @@ which is a reason to prefer the status quo there - but that is the "only measure
 a claim about the mechanism.
 
 Generated-by: LLM
+
+Final scope, same day
+---------------------
+The wait is removed unconditionally, guarded only by TU_DEBUG=wait_tile_end.  No backend test in
+the condition: on msm the switch cannot be taken inside the window at any ring count, so a
+has_preemption test would only have cost the win on one-ring msm while saying nothing new, and
+the honest failure mode (kgsl, whose level we cannot read) is a documented unknown either way.
+
+  - the code comment now states the mechanism (preempt_level = 1, ringbuffer level, finer levels
+    "to follow") and the risk it accepts (finer granularity, a kernel that saves GMEM, kgsl);
+  - docs/wait-tile-end-hazard.md holds the decision rule and the procedure for a new backend;
+  - patches/0061-turnip-tile-end-wfi-default-off.patch was re-exported from the line and
+    apply-verified: the 40 files of RELEASE-STACK.txt applied onto adb5358d556 give tree
+    0dda762f8ef88a56d26bb6645a6751e06420063d, identical to the ship line's tree.
+
+Why the gates were not re-run: relative to 602c61b221 (what 27.0.0-devel-p67 ships) the source
+change is inside the block comment above the line, and the emitted command stream is unchanged.
+Checked on the bytes rather than asserted - out/p67-h against out/cand-0061-hp, same size
+11 228 144, differing in 118 bytes: the 20-byte GNU build-id, two copies of the embedded sha, and
+48 two-byte sites in tu_cmd_buffer.o where a MOVZ immediate moves by the number of lines the
+comment added (__LINE__ inside logging macros).  No instruction of the command stream differs, so
+the p67 gate result carries over: 12 of 12 arms of scripts/tile-resolve-gate.sh, 39 096 320 000
+pixel checks, 0 mismatches (results/rp-tile-end-0061.log).
+
+Built: out/cand-0061-hp, git-0ba8f0bd6e, sha256 d80920551b91284fec0b776906817db93ea7053b0011b6809714e406e4dda5c4.
