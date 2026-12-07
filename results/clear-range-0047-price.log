@@ -74,6 +74,36 @@ sizes, and it is smaller than this instrument's own floor at both: 156 ns agains
 blit families - which 0047 does not touch - are the control in the first table, and they read +0.0%
 to +2.1%, all inside: the instrument is not biased in the candidate's favour.
 
+Paired statistics, recomputed from the same raw logs per round (the honest floor for a paired median
+is the spread of the per-round differences, not the spread of the two arms; n = 7, t = 2.447):
+
+    run                  metric       per-round differences (candidate - baseline)              median     mean    95% CI   verdict
+    p68-vs-0047-r16      cclear_ns        -130   +443  -117  -157  -196  -156  -169             -156    -68.9   +/- 203.1   CI covers 0
+                         dclear_ns         -13 +1276     0  +247   -91  +117  +391             +117   +275.3   +/- 421.4   CI covers 0
+                         cb2_ns              +1   +196   -26   +52     0     0     0              +0    +31.9   +/-  68.0   CI covers 0
+                         b2i_ns             +52    +91  +104  -105  +313  +117  -378             +91    +27.7   +/- 193.8   CI covers 0
+                         i2b_ns             +52   +455   +79   +39  -143   +26   +65             +52    +81.9   +/- 161.5   CI covers 0
+                         icopy_ns          +156   +338  +195   +78   -25   +40   -14             +78   +109.7   +/- 115.9   CI covers 0
+                         blit_ns            +52   +468   +79  +143   -39     0   -26             +52    +96.7   +/- 157.0   CI covers 0
+                         gpu_ns             -17    -18   -10    +1   +11   -38    -4             -10    -10.7   +/-  14.1   CI covers 0
+    p68-vs-0047-r64      cclear_ns        -378   -391  -455  -299 -1953  +690  -443            -391   -461.3   +/- 691.4   CI covers 0
+                         dclear_ns         +990    +39  -169  +273 -2227  +312 +1055           +273    +39.0   +/- 982.2   CI covers 0
+                         gpu_ns              -2     +4    -1    +1    -4    -4     0              -1     -0.9   +/-   2.6   CI covers 0
+
+What that says, more precisely than "inside the floor":
+
+* The depth clear shows no regression.  `+275 +/- 421` ns at 16 ranges and `+39 +/- 982` ns at 64
+  both cover zero, and the `+117` median at 16 ranges is carried by one round (`+1276` in r2): with
+  that round removed the mean is `+94` ns.  The sign counts, 4 of 7 and 5 of 7, are chance.
+* The colour clear's direction is stronger than its size.  Six of seven rounds are negative at 16
+  ranges and six of seven at 64, so 12 of 14; the two-sided sign-test probability of that under no
+  effect is 212/16384 = 0.013.  The effect is real in direction and unresolved in size, consistent
+  at 1.7 ns per saved dword (64 ranges) and 2.8 ns (16 ranges).
+* The instrument has two different floors, and the table above is the reason to quote it instead of
+  the per-arm spread: `gpu_ns` paired spread is 15.8 ns (16 ranges) and 2.9 ns (64), while the
+  CPU-side recording metrics spread 130 to 1100 ns paired.  A CPU-side delta must be compared with
+  the paired spread of that same metric, and 156 ns against a 203 ns half-width is not a win.
+
 What the numbers say about the mechanism, since the shape is confirmed and the time is not.  One
 range of a generic clear costs the driver about 280 ns to record - 4779 ns for 16 ranges and 17226 ns
 for 64, the same rate - and this patch removes 1.75 register writes, 3.5 dwords, from each of all but
