@@ -52,11 +52,14 @@ PYEOF
 # Self-test: the loader must insert the layer into a real instance.  tests/vkver.c only
 # creates an instance and prints the identity, which is all this needs.
 if [ -x "${VKVER:-/var/home/armada/opencode/build/vkver}" ]; then
-   VK_LOADER_DEBUG=layer \
-   VK_LAYER_PATH="$VVL" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
-   LD_LIBRARY_PATH="$VVL" \
-   "${VKVER:-/var/home/armada/opencode/build/vkver}" 2>&1 \
-      | grep -q 'Insert instance layer "VK_LAYER_KHRONOS_validation"' \
+   # Not `vkver | grep -q`: grep -q exits at the first match, vkver then dies of SIGPIPE,
+   # and with pipefail the pipeline reports failure on exactly the success path.
+   loader_log="$(VK_LOADER_DEBUG=layer \
+      VK_LAYER_PATH="$VVL" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
+      LD_LIBRARY_PATH="$VVL" \
+      "${VKVER:-/var/home/armada/opencode/build/vkver}" 2>&1 || true)"
+   printf '%s\n' "$loader_log" \
+      | grep 'Insert instance layer "VK_LAYER_KHRONOS_validation"' >/dev/null \
       && echo "selftest: layer inserted" \
       || { echo "selftest: layer NOT inserted - check the loader lines above" >&2; exit 1; }
 fi
