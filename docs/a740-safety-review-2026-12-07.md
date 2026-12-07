@@ -182,7 +182,14 @@ whether that becomes p68 or waits for the Android device run.
 Finding 3 of that report (nothing separates a tile's store blits from the next tile's first gmem
 write, and the cited gate only covers store->load) is a shape question no reading settles:
 `scripts/tile-resolve-gate.sh` needs a next tile whose attachments are cleared, not loaded, before
-the wait is off by default.
+the wait is off by default.  **Still open.**
+
+**Resolved later the same day, against the suggestion above.** The backend test was tried and
+dropped: on msm the switch cannot land in the window at any ring count, so gating on the kernel's
+answer would only have cost the win on one-ring msm, and kgsl would still be an assumption rather
+than a measurement. The removal stays unconditional; what changed is that the code and the patch
+header now state the level the argument rests on and the cases that would break it. See
+docs/wait-tile-end-hazard.md and the "Final scope" section of results/rp-tile-end-0061-trace.log.
 
 ## 0071: one hole fixed, the price still on trial
 
@@ -251,8 +258,10 @@ each is a lead rather than a conclusion:
    it, and the only build that fails anything fails the shape where the *first* write is skipped -
    which the memo never does. Either fold it into p68 on that evidence, or hold it; the price
    (19 635 ns of `gpu_ns` per frame, 2.8%) is already measured and does not change the answer.
-3. **0061 should be scoped to the MSM backend** (or the wait restored on KGSL); the evidence is the
-   granularity statement from the msm preemption series, not a theory.
+3. **0061 - closed as a documented risk, not as a scoped change.** The MSM-only gate suggested here
+   was built, measured against the hazard analysis, and dropped: it tests the ring count, which is
+   not the variable, and it leaves kgsl unstated either way. The wait stays removed everywhere and
+   the code says what it trusts (docs/wait-tile-end-hazard.md).
 4. **0008/0013's confirmed holes need probes, not patches first.** The probes are the work item; a fix
    without a gate would repeat the mistake these two patches made.
 5. **armada/0001** is a known defect of the image patches, not of a release; it is recorded here so
