@@ -1,0 +1,98 @@
+# `a740-lazy-transient-probe`: does a transient attachment really cost no memory?
+
+Date 2026-12-08, on `out/p69` and `out/stock27`, A740, host side. Added while auditing memory
+reduction candidates: the largest memory lever on this driver is not in the patch stack at all,
+it is `VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT` - and nothing in the repository had ever
+demonstrated that it works.
+
+## Verdict
+
+The feature is real, intact upstream, and not something the patch stack changes:
+
+| statement | measurement (identical on p69 and stock27) |
+|---|---|
+| a `TRANSIENT_ATTACHMENT` image is offered a `LAZILY_ALLOCATED` type | yes (type 3 of 4) |
+| the same image without the flag is offered that type | no - `tu_image.cc:1221-1225` gates it |
+| allocating it lazy costs device memory | **0 KiB** delta on `drm-total-memory` (4 210 688 B image) |
+| allocating it plain costs device memory | **4 112 KiB** delta, its size |
+| 30 real render passes, loadOp CLEAR storeOp DONT_CARE, on the lazy image | **0 KiB** further delta - pages never populate |
+
+`drm-total-memory` is read from the probe's own `/dev/dri` fdinfo entries (`msm` fd, the second
+one, the client id that owns the BOs). For the app consequence: every per-frame attachment an
+application marks transient instead of plain saves its full size in RAM - 4.1 MiB here, the
+depth+colour attachments of a 1080p frame tens of MiB per frame - with zero behavioural change,
+provided the app really never stores them. The driver already does everything: the memory type
+exists (`has_lazy_bos = has_set_iova`, `tu_knl_drm_msm.cc:1404`), stores from DONT_CARE passes
+are dropped on a tile GPU, and nothing is faulted in until someone actually reads the image.
+
+Why there is no pixel check on the lazy image itself:
+VUID-VkImageCreateInfo-usage-00967 forbids combining `TRANSIENT_ATTACHMENT` with
+`TRANSFER_SRC_BIT`, so a legal transient image can never be copied out. The contract is "nobody
+reads this"; the accounting is what can honestly be measured. The pixel plumbing is checked on a
+plain control image with the normal layout discipline, and that control is why this instrument
+was worth building: it caught two harness defects before any claim was made (below).
+
+## How the harness was wrong twice, and what each one teaches
+
+Both defects reported themselves as "driver loses every pixel" (1 048 576 of 1 048 576 words
+wrong, first word 0x00000000) on BOTH arms, p69 and stock27 - which is the signature of the
+instrument, not of a driver, but only the paired baseline says so.
+
+1. **Format-interpreted clear values.** The fill was `VkClearColorValue.uint32 = { 0xdeadbeef x4 }`
+   against `R8G8B8A8_UNORM`. For UNORM formats the driver reads `.float32` and converts: the
+   bit pattern `0xdeadbeef` is a huge negative float, clamped to 0.0. The driver faithfully
+   cleared to black and the probe compared raw words. The control now clears with exactly
+   representable floats `{1, 0, 1, 0}` and expects `0x00FF00FF`, which differs from both failure
+   signatures (all-zero = never written, all-F = wrong clear).
+2. **Positional subresource initialisers.** `VkImageSubresourceLayers` was initialised
+   `{ COLOR, 0, 1 }` - three of four fields - so `baseArrayLayer = 1, layerCount = 0`. Illegal
+   region (`VUID-vkCmdCopyImageToBuffer-imageSubresource-07968`,
+   `VUID-VkImageSubresourceLayers-layerCount-01700`), the driver copied nothing at all, which
+   also explains the p69-vs-stock difference seen mid-debugging (0x70970001 vs 0x00000000:
+   recycled BO contents, i.e. nothing written in either case).
+
+Then the probe was run under the Khronos validation layer (`scripts/install-vvl.sh`,
+`validate` default set) and it caught a third violation class the first time:
+
+3. `finalLayout = VK_IMAGE_LAYOUT_UNDEFINED` is illegal (VUID-VkAttachmentDescription-finalLayout-00843);
+   and the 30-pass loop reset a command buffer from a pool without
+   `VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT` while the previous submit was still pending
+   (00045/00046/00049/00071). Fixed: defined final layout, reset bit on the pool, `vkQueueWaitIdle`
+   before each reset. With the fixes the probe emits 0 VUID lines under the layer.
+4. Measurement hygiene, same lesson as `results/d32s8-attach-clear-probe.log` from the other
+   direction: the very first pass of the new infrastructure (CS pool, bin parameters) costs
+   ~936 KiB of dma-buf, and an unwarmed window attributed it to the lazy image (delta 936 -> FAIL).
+   One warmup submit before the snapshot moved it out; the settled number is 0.
+
+## Reproduce
+
+```sh
+podman run --rm -v $PWD/turnip-patches/tests:/work:Z -v $PWD/build:/out:Z \
+  localhost/mesa-build-fedora44-wsi-glslang-vulkan \
+  bash -c 'cd /work && gcc -O2 -Wall -Wextra -Wno-unused-parameter \
+           -o /out/a740-lazy-transient-probe a740-lazy-transient-probe.c -lvulkan'
+VK_DRIVER_FILES=out/p69/freedreno_icd.hostout.json build/a740-lazy-transient-probe   # PASS
+VK_LAYER_PATH=$PWD/vvl VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
+LD_LIBRARY_PATH=$PWD/vvl VK_DRIVER_FILES=out/p69/freedreno_icd.hostout.json \
+  build/a740-lazy-transient-probe 2>&1 | grep -c VUID-                              # 0
+```
+
+Final run, both arms, verbatim:
+
+```
+transient image offered a LAZILY_ALLOCATED type: yes
+plain image offered the same type:                no
+4210688 B allocated LAZILY (type 3): dma-buf 152 -> 152 KiB (delta 0)
+4210688 B allocated PLAIN   (type 0): dma-buf 152 -> 4264 KiB (delta 4112)
+30 passes, loadOp CLEAR storeOp DONT_CARE on the lazy image: dma-buf 5084 -> 5084 KiB (delta 0)
+control, plain image clear+copy: bad=0 of 1048576 (first word 0x00ff00ff)
+RESULT: PASS
+```
+
+The probe joined `scripts/probe-battery.sh`; the battery is 22 probes.
+
+## Consequence for the patch stack
+
+None for performance, and none for memory either - the driver already hands out the lazy type
+where the spec allows it, and the probe now guards that behaviour. What the audit found next is
+recorded in `docs/a740-driver-optimization-backlog.md`.
