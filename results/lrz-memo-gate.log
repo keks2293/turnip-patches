@@ -116,4 +116,55 @@ The verdict, stated as narrowly as the data allows
    It is a documented mechanism, not a measurement of this driver on this unit, which is why the
    probe - not the doc - has to decide.
 
+The shape that was supposed to be decisive, and what it did instead
+------------------------------------------------------------------
+The shape named in point 3 above was built (`memo-stale-gap`, five passes):
+
+  pass 1  clear 1.0, draw 0.05           LRZ tiles 0.05
+  pass 2  forfeit clear 0.1, no draw     memo: writes 0.1; a skipping build keeps 0.05
+  pass 3  forfeit clear 0.25, no draw    memo: skips (tiles stay 0.1)
+  pass 4  load, draw 0.2 left half       accepted, re-establishes direction LESS
+  pass 5  load, draw 0.15 whole image    real: 0.15 < 0.25, accepted
+                                         stale 0.1 (memo) or 0.05 (skipping build): rejected
+  want: magenta at depth 0.15 everywhere
+
+Run, in this order:
+
+$ .../out/diag-lrz-noslow/... memo-stale-gap
+case memo-stale-gap     1024x1024 rps=5 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0xffff00ff depth 0x3e19999a) PASS
+$ .../out/p67-h/... memo-stale-gap
+PASS
+$ .../out/cand-0071/... memo-stale-gap
+PASS
+$ .../out/cand-0071/... TU_DEBUG=no_lrz_memo memo-stale-gap
+PASS
+
+So the gate criterion stated in point 3 - "diag-lrz-noslow must fail it" - is not met, and the
+criterion, not the memo, is what was mis-specified.  The four-arm result is consistent with the
+documented fast-clear semantics: a forfeit emits LRZ_CLEAR (direction to CUR_DIR_UNSET) and dirties
+the fast-clear buffer, and per docs.mesa3d.org/drivers/freedreno/hw/lrz.html a fast-clear bit of 1
+means the block "has been modified", i.e. its LRZ value is not used for a load - the load comes from
+depth memory.  A skipped whole-LRZ write therefore leaves per-tile values that no consumer reads,
+in every shape tried.  What diag-lrz-noslow does differently is skip the *first* write, on a fresh
+image whose fast-clear buffer was never initialised (garbage reads as "0 = original clear value" and
+the garbage LRZ values are then trusted) - which is exactly clear-onetile, and exactly the case the
+memo never skips, because nothing has been written yet.
+
+Restated, what the evidence supports and what it does not:
+
+  * Supported: skipping the whole-LRZ write after a real write of the same image changes no pixel
+    in five shapes, one of which was designed to make a stale value decisive, on a build that skips
+    the write far more aggressively than the memo does.
+  * Not supported: that no shape exists in which it could matter.  The pixel probe cannot see the
+    LRZ buffer, so "no shape" is a claim from the documented fast-clear semantics plus five
+    negative experiments, not an exhaustive proof.
+  * Unchanged: the first write of a fresh image is the one the hardware does need, and the memo
+    still pays it.
+
+Decision consequence: "the disk does not ship until diag-lrz-noslow fails the five-pass shape" was
+the wrong acceptance test, because a skip-after-write is invisible by construction.  The memo can
+ship on the evidence above plus the two bounds it already has (usage whitelist with sparse and alias
+exclusions, submit-time promotion, A7XX gate, TU_DEBUG=no_lrz_memo), or not ship at all.  That is a
+product decision, recorded as open in docs/a740-safety-review-2026-12-07.md.
+
 Generated-by: LLM

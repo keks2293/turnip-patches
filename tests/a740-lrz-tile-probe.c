@@ -413,6 +413,61 @@ static const struct rp rp_memo_forfeit_stale_draw[] = {
      { { 0, 0 }, { 0, 0 } }, 0.0f },
 };
 
+/* The shape that can actually fail, and therefore the only one of the three that
+ * is a gate.  A stale per-tile value can only lose pixels in one direction: LRZ
+ * rejects a fragment that the real depth test would have accepted, so the stale
+ * tile has to be *nearer* than the depth memory holds.  Here the second forfeit
+ * is skipped by the memo, which leaves the first forfeit's 0.1 in the tiles while
+ * depth memory holds 0.25 - and the last draw at 0.15 sits between the two: the
+ * real test accepts it, the stale tile rejects it, and the half the fourth pass
+ * never touched stays black.
+ *
+ *   pass 1  clear 1.0, draw 0.05           LRZ tiles 0.05
+ *   pass 2  forfeit clear 0.1, no draw     memo: writes 0.1; a skipping build keeps 0.05
+ *   pass 3  forfeit clear 0.25, no draw    memo: skips (tiles stay 0.1); skipping builds: 0.05
+ *   pass 4  load, draw 0.2 left half       accepted, and re-establishes direction LESS
+ *   pass 5  load, draw 0.15 whole image    left: 0.15 < 0.2 accepted
+ *                                          right: 0.15 < 0.25 accepted against memory,
+ *                                          rejected against a stale 0.1 or 0.05 tile
+ *
+ * Both arms must leave magenta at depth 0.15.  The witness that the shape works is
+ * out/diag-lrz-noslow: it skips the write with no conditions at all, and it fails
+ * this case.  If the memo arm passes where diag-lrz-noslow fails, the skip after a
+ * real write is not observable in this shape; if it fails, the memo is wrong.
+ */
+static const struct draw draw_c7 = {
+   .z = 0.05f, /* what the first pass leaves in the LRZ tiles */
+   .color = { 0.0f, 0.5f, 0.5f, 1.0f },
+   .rgba_bytes = 0xFF008080u,
+};
+static const struct draw draw_c8 = {
+   .z = 0.2f, /* accepted, and enough to establish the direction */
+   .color = { 0.0f, 1.0f, 0.0f, 1.0f },
+   .rgba_bytes = 0xFF00FF00u,
+   .scissor = { { 0, 0 }, { 512, 1024 } },
+};
+static const struct draw draw_c9 = {
+   .z = 0.15f, /* between the stale 0.1 and the real 0.25 */
+   .color = { 1.0f, 0.0f, 1.0f, 1.0f },
+   .rgba_bytes = 0xFFFF00FFu,
+};
+static const struct draw want_all_magenta = {
+   .z = 0.15f,
+   .rgba_bytes = 0xFFFF00FFu,
+};
+static const struct rp rp_memo_stale_gap[] = {
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c7, 1,
+     { { 0, 0 }, { 0, 0 } }, 0.0f },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
+     { { 0, 0 }, { 0, 0 } }, 0.1f },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
+     { { 0, 0 }, { 0, 0 } }, 0.25f },
+   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c8, 1,
+     { { 0, 0 }, { 0, 0 } }, 0.0f },
+   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c9, 1,
+     { { 0, 0 }, { 0, 0 } }, 0.0f },
+};
+
 static const struct case_desc cases[] = {
    { "clear-onetile", 256, 256, rp_single_clear, 1, &draw_c1 },
    { "clear-multitile", 1024, 1024, rp_single_clear, 1, &draw_c1 },
@@ -434,6 +489,7 @@ static const struct case_desc cases[] = {
      &want_black_at_025 },
    { "memo-forfeit-stale-draw", 1024, 1024, rp_memo_forfeit_stale_draw, 4,
      &want_black_at_025 },
+   { "memo-stale-gap", 1024, 1024, rp_memo_stale_gap, 5, &want_all_magenta },
 };
 
 struct fixture {

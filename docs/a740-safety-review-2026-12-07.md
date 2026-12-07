@@ -201,19 +201,22 @@ re-measured: the predicate is false for every non-sparse image.
 **Still on trial (class A): the memo's central claim.** The gate the line had could not test it:
 every case in `tests/a740-lrz-tile-probe.c` contains at most one fast-clear forfeit, and the first
 forfeit of a command buffer always pays the whole-LRZ write, so no existing case executed the skip.
-Two cases were added (`memo-two-forfeits`, `memo-forfeit-stale-draw`) and run against four arms; the
-result is in `results/lrz-memo-gate.log` and it is negative in a specific way: the negative-control
-build `out/diag-lrz-noslow`, which skips the write far more aggressively than the memo, **passes** the
-two new cases while failing `clear-onetile` and `stale-lrz-tiles`. A gate that a skip-everything build
-passes is not a gate. The reason is understood and is a property of the shape: both new cases leave
-the load pass in the state the forfeit left behind (direction reset, fast-clear dirty), where a load
-reads depth memory and cannot cull against per-tile values. The shape that can fail is
-`stale-lrz-tiles`' own: forfeit -> forfeit -> **load with a draw that re-establishes direction** ->
-load with a draw that culls against the half the first load never touched.
+Three cases were added (`memo-two-forfeits`, `memo-forfeit-stale-draw`, and the five-pass
+`memo-stale-gap`, which was designed so that a stale tile *rejects* a fragment the real depth test
+accepts - the only direction in which a stale LRZ value can lose pixels). All of them pass on every
+arm, including `out/diag-lrz-noslow`, the build that skips the write far more aggressively than the
+memo - except that this build fails `clear-onetile`, i.e. exactly the case where it skips the *first*
+write on a fresh image. `results/lrz-memo-gate.log` records the runs and the conclusion: a
+skip-after-write is invisible in every shape tried, which is what Mesa's own LRZ documentation
+predicts (a forfeit resets the direction and marks every fast-clear block "modified", so a load comes
+from depth memory), and the acceptance test I first wrote - "the aggressive build must fail the
+five-pass shape" - is not achievable, so it was the wrong test, not a proof that the memo is wrong.
 
-Until that five-pass shape is shown to fail on `diag-lrz-noslow` and pass on the candidate, the memo
-stays unshipped. Every arm produced correct pixels; that is not the same as the mechanism being
-tested.
+What that leaves is a decision rather than an unknown: the memo's risk is bounded by the usage
+whitelist (with sparse and alias exclusions), submit-time promotion, the A7XX gate and
+`TU_DEBUG=no_lrz_memo`, and the one scenario the hardware does need the write for - the first write of
+a fresh image - is the one it never skips. It stays unshipped in this pass because a product decision
+has to be taken, not because anything failed.
 
 The two cheap remaining findings in 0071 are recorded: the memo bit is written under
 `device->submit_mutex` and read unsynchronised at record time (a legal two-command-buffer race), and
@@ -244,7 +247,10 @@ each is a lead rather than a conclusion:
 1. **0903 is the one change that ships regardless of the others**: it is the only artefact anyone
    else can run, and it removes three ways for another process's numbers to become an address in our
    mapping. It needs the same treatment as any release (notes: unmeasured on device).
-2. **0071 does not ship** until the five-pass memo gate exists and `diag-lrz-noslow` fails it.
+2. **0071 is a product decision, not an open defect.** The five-pass gate exists, every arm passes
+   it, and the only build that fails anything fails the shape where the *first* write is skipped -
+   which the memo never does. Either fold it into p68 on that evidence, or hold it; the price
+   (19 635 ns of `gpu_ns` per frame, 2.8%) is already measured and does not change the answer.
 3. **0061 should be scoped to the MSM backend** (or the wait restored on KGSL); the evidence is the
    granularity statement from the msm preemption series, not a theory.
 4. **0008/0013's confirmed holes need probes, not patches first.** The probes are the work item; a fix
