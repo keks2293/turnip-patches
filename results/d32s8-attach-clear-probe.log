@@ -23,6 +23,29 @@
 # (tests/a740-gmem-store-layers-probe.c:319, right after vkCmdEndRenderPass); that is the house
 # pattern the other two probes were missing.
 #
+# SPEC BASIS (Vulkan 1.4 spec, vkspec.html "Image Layout Transitions", fetched 2026-12-08):
+#
+#   "Image layout transitions may perform read and write accesses on all memory bound to the
+#   image subresource range, so applications must ensure that all memory writes have been made
+#   available before a layout transition is executed.  Available memory is automatically made
+#   visible to a layout transition, and writes performed by a layout transition are
+#   automatically made available."
+#
+#   "Applications must ensure that layout transitions happen-after all operations accessing the
+#   image with the old layout, and happen-before any operations that will access the image with
+#   the new layout.  Layout transitions are potentially read/write operations, so not defining
+#   appropriate memory dependencies to guarantee this will result in a data race."
+#
+# The finalLayout transition makes only ALREADY-AVAILABLE writes visible; making the pass's depth
+# writes available is the application's job.  Reading the attachment with no dependency is the
+# data race the spec names, so the driver owes no wait there.  That is also why VVL cannot catch
+# it: VK_LAYER_KHRONOS_validation 1.4.341 with validate_sync=true (loaded from
+# /var/home/armada/opencode/vvl, manifest library_path rewritten to the copied .so) reports
+# nothing on the under-synchronized family, because there is no VUID for a missing availability
+# operation, only for missing execution ordering, which the implicit dependency does supply.
+# The +barrier split inside this probe is therefore the gate for this class, not sync validation.
+# VVL is CPU-intercepted and was used for that one check, never during a timing run.
+#
 # VERDICT
 #
 # The driver is exact in every shape that carries the dependency.  7 shapes x 6 repeats x 2 arms =
