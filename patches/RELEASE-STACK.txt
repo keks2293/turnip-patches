@@ -16,6 +16,11 @@
 # (results/region-hoists-p67.log), and 0068 replaces candidate/0034 and
 # candidate/0040: those two stay in patches/candidate/ as the record of the
 # original exports and must not be applied together with 0068.
+# 0073 sits last in both orders: its tu_util.h and tu_util.cc hunks have the
+# bit-41 line 0072 adds as context, and its tu_autotune.cc hunk sits inside the
+# function 0059/0060 introduced. It is the answer for a draw-free render pass,
+# priced on the CPU record-cost census and gated by proving the mode it answers
+# is the mode the estimator picks (results/zero-draw-rp-autotune.log).
 # Everything else is in a subdirectory: patches/candidate/ (measured, in no
 # release), patches/diag/ (instrumented builds) and patches/armada/ (the image
 # patches). The map of all of it, with the apply constraint measured on the base,
@@ -62,3 +67,4 @@
 0068-turnip-copy-image-region-batch.patch
 0071-turnip-lrz-memory-initialised-memo.patch
 0072-turnip-ccu-clean-only-when-dirtied.patch
+0073-turnip-answer-a-draw-free-render-pass-without-the-autotuner.patch

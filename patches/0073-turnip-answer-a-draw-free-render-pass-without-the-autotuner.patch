@@ -1,0 +1,117 @@
+turnip: answer a draw-free render pass without the autotuner
+
+A render pass with no draws has no draw traffic for the bandwidth model to
+move off-chip: total_draw_call_bandwidth, coalesced_rmw_bandwidth and
+tile_replay_bandwidth are all guarded or multiplied by drawcall_count, and the
+history is read only through the first of them.  What remains is the traffic the
+pass declares for itself, so the mode is two multiplications and can be answered
+without the key, the history entry, or the sampling counter that feeds the terms
+that are zero.
+
+The answer is the estimator's own, in the same order, with the same tie-break,
+so no pass changes mode.  It is not always SYSMEM: a pass that clears and does
+not store charges sysmem for the clear and gmem for nothing, and goes to GMEM.
+
+TU_DEBUG=no_zero_draw_fast restores the decision.
+
+Generated-by: LLM
+
+
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index 01a86d7acaf..a59aa4143db 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -2199,6 +2199,66 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+       return forced(early_return_reason, *early_return_mode);
+    }
+ 
++   /* A render pass with no draws has no draw traffic, so every term of the bandwidth model
++    * that is not a property of the render pass itself is zero here:
++    *
++    *   - total_draw_call_bandwidth is computed under `rp_state->drawcall_count &&`, and it
++    *     is the only user of mean_samples, so the history the estimator reads is unused;
++    *   - coalesced_rmw_bandwidth is computed under the same count;
++    *   - tile_replay_bandwidth is multiplied by the same count, so the tile count is unused.
++    *
++    * What is left is the traffic the pass declares for itself in
++    * tu_render_pass_bandwidth_config(), which is known when the render pass is created, and
++    * the comparison of it, which is two multiplications.  So the mode can be answered
++    * without generating the key, without looking up or creating the history entry, without
++    * attaching it to this pass, and therefore without the sampling counter a pass with a
++    * history carries: the counter exists to feed the terms that are all zero.
++    *
++    * The answer is the estimator's own, because the arithmetic below is
++    * bandwidth_algo::get_optimal_mode() with those three terms at zero, in the same order,
++    * with the same `<=` tie-break.  It is not always the refusal's SYSMEM, which is why this
++    * answers rather than defaulting: a pass that clears an attachment and does not store it
++    * charges sysmem for the clear and gmem for nothing, and goes to GMEM, where that clear
++    * never reaches memory.  A pass that loads or stores charges gmem and stays in SYSMEM,
++    * where an unchanged attachment is not copied at all.
++    *
++    * Cost of the machinery this skips, on the ship line before this patch:
++    * results/zero-draw-rp-autotune.log.  TU_DEBUG=no_zero_draw_fast restores the decision,
++    * and it is also what an arm needs to compare against on one library.
++    */
++   if (can_early_return && rp_state->drawcall_count == 0 &&
++       !TU_DEBUG(NO_ZERO_DRAW_FAST) &&
++       !config.is_enabled(algorithm::PROFILED) &&
++       !config.is_enabled(algorithm::PROFILED_IMM) &&
++       config.is_enabled(algorithm::BANDWIDTH)) {
++      uint32_t pass_pixel_count = 0;
++      if (cmd_state->per_layer_render_area) {
++         for (unsigned i = 0; i < pass->num_views; i++) {
++            const VkExtent2D &extent = cmd_state->render_areas[i].extent;
++            pass_pixel_count += extent.width * extent.height;
++         }
++      } else {
++         const VkExtent2D &extent = cmd_state->render_areas[0].extent;
++         pass_pixel_count = extent.width * extent.height *
++                            MAX2(pass->num_views, framebuffer->layers);
++      }
++
++      const uint64_t sysmem_bandwidth =
++         static_cast<uint64_t>(pass->sysmem_bandwidth_per_pixel) * pass_pixel_count;
++      const uint64_t gmem_bandwidth =
++         static_cast<uint64_t>(pass->gmem_bandwidth_per_pixel) * pass_pixel_count * 11 / 10;
++
++      const render_mode mode =
++         sysmem_bandwidth <= gmem_bandwidth ? render_mode::SYSMEM : render_mode::GMEM;
++
++      at_log_base("no draws: using %s, sysmem_bandwidth=%" PRIu64
++                  " gmem_bandwidth=%" PRIu64 " pass_pixel_count=%" PRIu32,
++                  render_mode_str(mode), sysmem_bandwidth, gmem_bandwidth,
++                  pass_pixel_count);
++
++      return forced("No draws to tune: the render pass answers for itself", mode);
++   }
++
+    rp_key key(0);
+    if (key_opt)
+       key = *key_opt;
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index b0723beadc3..07e90e3ddbd 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -60,6 +60,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "wait_tile_end", TU_DEBUG_WAIT_TILE_END },
+    { "no_lrz_memo", TU_DEBUG_NO_LRZ_MEMO },
+    { "no_eocb_clean", TU_DEBUG_NO_EOCB_CLEAN },
++   { "no_zero_draw_fast", TU_DEBUG_NO_ZERO_DRAW_FAST },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index 618fa24a4ba..4bb20b89001 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -81,6 +81,10 @@ enum tu_debug_flags : uint64_t
+     */
+    TU_DEBUG_NO_LRZ_MEMO               = BITFIELD64_BIT(40),
+    TU_DEBUG_NO_EOCB_CLEAN             = BITFIELD64_BIT(41),
++   /* Re-run the render-mode autotuner for a render pass with no draws: the way back
++    * from the answer the render pass gives for itself in tu_autotune.cc.
++    */
++   TU_DEBUG_NO_ZERO_DRAW_FAST         = BITFIELD64_BIT(42),
+ };
+ 
+ struct tu_env {

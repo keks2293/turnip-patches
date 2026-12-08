@@ -1,0 +1,142 @@
+# 0073 - a draw-free render pass answered without the autotuner, A740
+
+Date: 2026-12-08. Arms: `out/p70` (ship line) and `out/cand-0073`
+(`trees/cand-0073`, commit `6a7644fefdb` on top of p70), plus `out/diag-0073`
+(cand-0073 plus one commit that only flips `TU_AUTOTUNE_DEBUG_LOG_BASE` and
+`TU_AUTOTUNE_DEBUG_LOG_BANDWIDTH` to 1) for the decision log. GPU clock locked
+to 680 MHz (`/sys/class/devfreq/3d00000.gpu/{min,max}_freq` = 680000000,
+governor `performance`, re-checked before every timing run); CPU work pinned
+with `taskset -c 3`; one GPU workload at a time.
+
+## What the patch does
+
+`bandwidth_algo::get_optimal_mode` is consulted at end of render pass, from
+`tu_cmd_render()` (`tu_cmd_buffer.cc:4345`), and its answer decides GMEM vs
+SYSMEM. For a pass with no draws every traffic term that is not a property of
+the render pass itself is either guarded or multiplied by `drawcall_count`:
+`total_draw_call_bandwidth`, `coalesced_rmw_bandwidth`, `tile_replay_bandwidth`.
+The autotuner history is reached only through the first of them. So for
+`drawcall_count == 0` the decision is two multiplications of per-pixel constants
+that `tu_render_pass_bandwidth_config()` (`tu_pass.cc:921`) already computed, and
+the key lookup, the history entry and the sampling counter that feed the terms
+which are zero are pure record cost.
+
+0073 answers such a pass from those constants, replicating the estimator's own
+order and its `select_sysmem = sysmem_bandwidth <= gmem_bandwidth` tie-break
+rather than hard-coding an answer. `drawcall_count == 0` at that point means a
+truly draw-free pass: secondaries are merged into the primary's count at
+`tu_cmd_buffer.cc:6552`. Every `rp_ctx` consumer is `if (!rp_ctx) return;`
+guarded, so the fast path can skip the context. Escape: `TU_DEBUG=no_zero_draw_fast`.
+
+## 1. The answer is the same answer (the safety half, and the reason to ship)
+
+    repro: scripts/zero-draw-rp-mode-check.sh        (diag ICD out/diag-0073)
+
+One library runs both paths - the fast one by default, the estimator under
+`TU_DEBUG=no_zero_draw_fast` - so no build difference can enter the comparison.
+`tests/a740-zero-draw-rp-probe.c` submits 7 draw-free shapes 3 times each:
+
+    shape          mode      shape          mode      shape          mode
+    store-only     SYSMEM    load-store     SYSMEM    discard-all    SYSMEM
+    clear-only     GMEM      clear-store    SYSMEM    resolve        GMEM
+    depth-clear    GMEM
+
+    $ diff estimator.modes fast.modes      # 21 lines each, one per submission
+    (no output)
+
+21/21 identical, and the mix is 12 SYSMEM / 9 GMEM, i.e. the fast answer is not
+"always SYSMEM": `clear-only`, `resolve` and `depth-clear` charge GMEM for
+nothing and go to GMEM, which is what the estimator picks. Validation layer
+reports 0 errors on both arms.
+
+## 2. What was removed: the CPU record cost per command
+
+    repro: scripts/run-cmd-cost-ab.sh          (ROUNDS=5, order ABBA, cpu 3)
+    bench: tests/a740-cmd-cost-bench.c  iters=2000 per_cb=20 repeats=9
+
+    kind                     base_ns  cand_ns  delta   med_delta  base floor
+    renderpass               1919.3    635.4  -1283.9   -1286.4      179.7
+    copy_buffer               148.4    135.4    -13.0       -5.3       18.1
+    draw                       99.0    101.5      +2.5       +5.1        7.7
+    draw_bind_pipeline        533.9    533.9      +0.0       -2.6       15.7
+    set_viewport              187.5    187.5      +0.0        0.0        0.1
+    push_constants            184.9    190.1      +5.2        0.0        7.8
+    bind_desc_set             182.2    179.7      -2.5       -2.5        2.6
+    barrier_memory             72.9     70.3      -2.6       -2.6        2.7
+    barrier_buffer            73.0     72.9      -0.1        0.0        2.6
+    barrier_image             75.5     73.0      -2.5        0.0        2.5
+    clear_color_image         356.8    359.4      +2.6       +2.6        7.9
+    execute_commands           72.9     70.3      -2.6        0.0        2.7
+    dispatch                  135.4    132.8      -2.6        0.0        5.1
+    nothing                     0.0      0.0       0.0        0.0        0.0
+
+`med_delta` is the median of the per-round differences and `base floor` is the
+base arm's own min-to-max across the 5 rounds: a delta inside the floor is not a
+result. Only `renderpass` is outside it - by 7x - and it is the only kind that
+touches the changed code. Per-round deltas for renderpass: -1330.8 -1395.9
+-1210.9 -1286.4 -1190.0, i.e. every round. -1286 ns of a 1919 ns
+begin/end pair is -67%.
+
+## 3. GPU price
+
+    repro: BENCH=../build/a740-candidates-bench BENCH_ARGS="cmdbuf" \
+               BASE_ICD=../out/p70/freedreno_icd.hostout.json \
+               CAND_ICD=../out/cand-0073/freedreno_icd.hostout.json \
+               ROUNDS=5 OUTDIR=/tmp/opencode/ab-0073-cmdbuf scripts/run-ab-bench.sh
+           # the 32 x 200 shape is the bench's own default, see its header line
+    repro: BENCH=../build/a740-rp-bench RP_W=1600 RP_H=900 RP_DRAWS=8 RP_CYCLES=24 \
+               BASE_ICD=... CAND_ICD=... ROUNDS=4 OUTDIR=/tmp/opencode/ab-0073-rp8 \
+               scripts/run-ab-bench.sh
+
+    workload            metric    p70 med   cand med  paired delta   floor
+    a740-candidates-bench gpu_ns    716 093    712 343        -3 802     156
+      (workload=cmdbuf: 32 cb x 200 iters, draw-free passes)
+    a740-rp-bench       gpu_ns    690 051    690 077           +26   2 031
+      (8 draws per pass, 5 passes/cycle, 4 rounds)
+
+`cmdbuf` is a result: -3 802 ns against a 156 ns same-driver floor, -0.53%.
+`rp-bench` is not a result and should not be: those passes contain draws, so
+they take the estimator on both arms; +26 ns on a 2 031 ns floor says the new
+branch costs nothing when it is not taken. The CPU column of both workloads is
+noise (cmdbuf -101 979 ns on a 240 781 ns floor) which is why section 2 is the
+CPU evidence.
+
+## 4. Gates
+
+- probe battery: `PASS=25 of 25`, including the new `a740-zero-draw-rp-probe`
+  and the sparse-layout, LRZ, CCU and region gates (`/tmp/opencode/battery-cand-0073.txt`).
+- tile-resolve gate: 12/12 clean on both arms (fast and `no_zero_draw_fast`).
+- `rp6-vkd3d-sparse-test`: stdout diff against p70 is 0 lines.
+- `RP_CHECK=1` frame hashes: byte-identical to p70.
+
+## 5. Price and risk, as shipped
+
+Price: -1286 ns of CPU record time per begin/end pair of a draw-free pass,
+-0.53% GPU on a command-buffer-shaped workload, 0 on passes that draw.
+Risk, written in the code rather than gated: the fast answer is only equivalent
+while every non-render-pass term of `get_optimal_mode` stays multiplied or
+guarded by `drawcall_count`. A change that adds a history-dependent or
+sampling-dependent term to the model has to update this answer in the same
+commit; the comment at the site names the three terms that carry the invariant,
+and `scripts/zero-draw-rp-mode-check.sh` is the check that catches it (one
+command, one library, 21 comparisons). `TU_DEBUG=no_zero_draw_fast` restores the
+estimator for any field report.
+
+## 6. Reproducibility
+
+    repro: scripts/apply-patch-stack.sh <tree at adb5358d556> patches <43 numbers>
+
+Applying the 43 files of `patches/RELEASE-STACK.txt` in sorted order onto Mesa
+`adb5358d556` gives tree `cb3685457315ffc4854fb0a9f30bda5c96228332`, identical to
+the tree of `6a7644fefdb` - the tree the measured `out/cand-0073` was built from.
+0073 sorts last and must: its `tu_util.h`/`tu_util.cc` hunks take the bit-41 line
+0072 adds as context, and its `tu_autotune.cc` hunk sits inside the function
+0059/0060 introduced.
+
+## Files
+
+- `patches/0073-turnip-answer-a-draw-free-render-pass-without-the-autotuner.patch`
+- `tests/a740-zero-draw-rp-probe.c`, `scripts/zero-draw-rp-mode-check.sh`
+- `tests/a740-cmd-cost-bench.c`, `scripts/run-cmd-cost-ab.sh` (the CPU census)
+- raw arms: `/tmp/opencode/zero-draw-mode/`, `/tmp/opencode/cmd-cost-ab-0073.txt`,
+  `/tmp/opencode/ab-0073-cmdbuf/`, `/tmp/opencode/ab-0073-rp8/`
