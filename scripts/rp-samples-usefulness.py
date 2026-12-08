@@ -164,7 +164,11 @@ def main():
         tot["blind"] += blind
         tot["scored"] += len(known)
         tot["useless"] += skip
-        per_file.append((str(f.relative_to(repo)), n, blind, len(known), skip))
+        try:
+            shown = str(f.relative_to(repo))
+        except ValueError:
+            shown = str(f)  # a hand-made or out-of-repo log is scored the same way
+        per_file.append((shown, n, blind, len(known), skip))
 
     print(f"{'file':<58} {'dec':>6} {'blind':>6} {'scored':>7} {'useless':>8} {'%useless':>9}")
     for name, n, blind, known, skip in per_file:

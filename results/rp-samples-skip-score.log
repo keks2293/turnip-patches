@@ -34,6 +34,17 @@ RUN
   python3 scripts/rp-samples-usefulness.py
   # 880 deciding render passes over 182 captured cells
 
+SELF-TEST (so that 0 means "not there" and not "cannot see it")
+A three-line log is scored, one symmetric pass with the tile charge on, one pass with the
+transient-depth mix (sysmem_pp 12, gmem_pp 8), and one cleared-only pass (4:0):
+
+  python3 scripts/rp-samples-usefulness.py /tmp/scorer-selftest
+  # decisions 3, useless 2 of 3 = 66.7%
+  # S / (1.1 G + TR): 0.126 (the symmetric one with TR on), 1.364 (12:8), inf (4:0)
+
+The two rows the rule says are useless are the two with a cleared attachment that GMEM does
+not pay for, so the scorer detects the region when it exists.
+
 RESULT: not one of the 880.
 
   S / (1.1 G + TR)   min 0.000   median 0.098   max 0.909     (skip needs > 1)
