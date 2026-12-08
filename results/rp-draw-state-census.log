@@ -1,0 +1,31 @@
+Render pass boundary draw-state census: the share of the 30-group reload that repeats what
+was loaded before the boundary's DISABLE_ALL_GROUPS, which is the share a shadow would drop.
+
+stream                     mode      dis  reloads  entries  match   share all-matching  reload_dw saveable_dw
+032025686-counter          within     38       30      900    240  26.7%            0       2730         720
+032025686-counter          carried    38       30      900    285  31.7%            0       2730         855
+      fixed groups 227/510 = 44.5%, dynamic groups 58/390 = 14.9%
+      per group matched/emitted: CONST 0/30, DESC_SETS 0/30, DESC_SETS_LOAD 23/30, DS 29/30, DYNAMIC+0 29/30, DYNAMIC+1 29/30, DYNAMIC+10 0/30, DYNAMIC+11 0/30
+      boundaries that disabled a loaded input-attachment group: 70, of which the next pass lists it again with a different address: 0
+2320256166-counter         within     14        6      180      6   3.3%            0        546          18
+2320256166-counter         carried    14        6      180    146  81.1%            0        546         438
+      fixed groups 81/102 = 79.4%, dynamic groups 65/78 = 83.3%
+      per group matched/emitted: CONST 0/6, DESC_SETS 5/6, DESC_SETS_LOAD 5/6, DS 5/6, DYNAMIC+0 5/6, DYNAMIC+1 5/6, DYNAMIC+10 5/6, DYNAMIC+11 5/6
+      boundaries that disabled a loaded input-attachment group: 22, of which the next pass lists it again with a different address: 0
+3320256166-counter         within     14        6      180      6   3.3%            0        546          18
+3320256166-counter         carried    14        6      180    146  81.1%            0        546         438
+      fixed groups 81/102 = 79.4%, dynamic groups 65/78 = 83.3%
+      per group matched/emitted: CONST 0/6, DESC_SETS 5/6, DESC_SETS_LOAD 5/6, DS 5/6, DYNAMIC+0 5/6, DYNAMIC+1 5/6, DYNAMIC+10 5/6, DYNAMIC+11 5/6
+      boundaries that disabled a loaded input-attachment group: 22, of which the next pass lists it again with a different address: 0
+
+saveable_dw = matched entries x 3, the dwords a shadow would not emit; a reload whose every
+entry matches costs nothing at all, header included. The 4-dword disable stays: the two
+input-attachment groups the reload leaves out mean the pair is not idempotent, so a shadow
+has to reload those two as well or keep their loaded state tracked.
+
+The shadow holds the value the last load of a group programmed, and is deliberately not
+cleared at a disable: the question is what the disable costs. An address match is the right
+test for the groups the firmware skips when re-set to the same value, and for the DIRTY ones
+(tu_cs_emit_draw_state: DESC_SETS_LOAD, the shader groups and the writeable ones) the
+firmware re-reads the memory at every draw, so keeping the group loaded picks up an in-place
+change exactly as re-listing it does.

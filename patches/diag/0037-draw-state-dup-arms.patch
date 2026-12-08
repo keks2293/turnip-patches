@@ -1,0 +1,166 @@
+diag: price the render pass boundary's draw-state pair two ways
+
+TU_DEBUG=draw_state_dup appends a second full 30-group reload at the first draw of a pass: the same
+groups, the same addresses, from the same cmd->state. 91 dwords per boundary. This one is
+behaviour-neutral - CTS 953 cases verdict-for-verdict unchanged - and so it prices the CP parsing and
+whatever the firmware does with a reload it does not need.
+
+TU_DEBUG=draw_state_dup_pair emits a DISABLE_ALL_GROUPS with it, the way a real boundary does, so the
+price includes the firmware having to execute the groups again instead of only parsing them. That one
+is not idempotent, and the reason is worth having: the reload is 30 of the 32 groups because it
+leaves out TU_DRAW_STATE_INPUT_ATTACHMENTS_GMEM/SYSMEM - a secondary command buffer has no state IB
+to restore them - so the disable takes away two groups that nothing in the same pass puts back, and
+dEQP-VK.multiview.input_attachments.no_queries.1_2_4_8 goes Pass -> Fail with it on. Anything that
+removes the disable has to answer for those two groups; the input attachment draw state is built
+fresh at pass begin (tu_set_input_attachments) and is not kept anywhere a later emit could re-list
+from.
+
+Generated-by: LLM
+
+
+Base: the p71 line tip 30fde7650ee, i.e. the release set as of 27.0.0-devel-p71. Verified with
+`git apply --check`; it is not written against the older adb5358d556 base that the README names.
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 034abfca498..97f52940a8e 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -9086,29 +9086,77 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+    if (dirty & TU_CMD_DIRTY_DRAW_STATE) {
+       tu_pipeline_update_rp_state(&cmd->state);
+ 
+-      tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE, 3 * (TU_DRAW_STATE_COUNT - 2));
+-
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_PROGRAM_CONFIG, program->config_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS, program->vs_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS_BINNING, program->vs_binning_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_HS, program->hs_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DS, program->ds_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_GS, program->gs_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_GS_BINNING, program->gs_binning_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_FS, program->fs_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VPC, program->vpc_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_PRIM_MODE_GMEM, cmd->state.prim_order_gmem);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_CONST, cmd->state.shader_const);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DESC_SETS, cmd->state.desc_sets);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DESC_SETS_LOAD, cmd->state.load_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VB, cmd->state.vertex_buffers);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS_PARAMS, cmd->state.vs_params);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_FS_PARAMS, cmd->state.fs_params);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_LRZ_AND_DEPTH_PLANE, cmd->state.lrz_and_depth_plane_state);
+-
+-      for (uint32_t i = 0; i < ARRAY_SIZE(cmd->state.dynamic_state); i++) {
+-         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DYNAMIC + i,
+-                               cmd->state.dynamic_state[i]);
++      /* The full reload: every group the CP is left without after a
++       * tu_disable_draw_states(), 30 entries and 91 dwords with the header.
++       * Factored out only so the diagnostic knob below can emit it a second
++       * time; the single call is the code that ships.
++       */
++      auto emit_all_draw_states = [&] () {
++         tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE,
++                         3 * (TU_DRAW_STATE_COUNT - 2));
++
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_PROGRAM_CONFIG,
++                               program->config_state);
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS, program->vs_state);
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS_BINNING,
++                               program->vs_binning_state);
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_HS, program->hs_state);
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DS, program->ds_state);
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_GS, program->gs_state);
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_GS_BINNING,
++                               program->gs_binning_state);
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_FS, program->fs_state);
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VPC, program->vpc_state);
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_PRIM_MODE_GMEM,
++                               cmd->state.prim_order_gmem);
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_CONST,
++                               cmd->state.shader_const);
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DESC_SETS,
++                               cmd->state.desc_sets);
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DESC_SETS_LOAD,
++                               cmd->state.load_state);
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VB,
++                               cmd->state.vertex_buffers);
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS_PARAMS,
++                               cmd->state.vs_params);
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_FS_PARAMS,
++                               cmd->state.fs_params);
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_LRZ_AND_DEPTH_PLANE,
++                               cmd->state.lrz_and_depth_plane_state);
++
++         for (uint32_t i = 0; i < ARRAY_SIZE(cmd->state.dynamic_state); i++) {
++            tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DYNAMIC + i,
++                                  cmd->state.dynamic_state[i]);
++         }
++      };
++
++      emit_all_draw_states();
++
++      /* DIAGNOSTIC ONLY (TU_DEBUG=draw_state_dup): pay for the full 30-group
++       * reload a render pass boundary costs one more time on the same command
++       * stream, so a measurement can price the reload without first building
++       * the shadow that would remove it.
++       *
++       * Only the reload, and that is not a shortcut.  An earlier form of this
++       * probe emitted a DISABLE_ALL_GROUPS with it, the way a real boundary
++       * does, and dEQP-VK.multiview.input_attachments.no_queries.1_2_4_8 went
++       * Pass -> Fail: the reload is 30 of the 32 groups because it deliberately
++       * leaves out TU_DRAW_STATE_INPUT_ATTACHMENTS_GMEM/SYSMEM (secondary command
++       * buffers have no state IB to restore them), so the pair is not idempotent
++       * - the disable takes away two groups and nothing in the same pass puts
++       * them back.  Anything that removes the reload by shadowing the loaded
++       * groups has to answer for those two as well.
++       */
++      if (TU_DEBUG(DRAW_STATE_DUP))
++         emit_all_draw_states();
++      if (TU_DEBUG(DRAW_STATE_DUP_PAIR)) {
++         tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE, 3);
++         tu_cs_emit(cs, CP_SET_DRAW_STATE__0_COUNT(0) |
++                        CP_SET_DRAW_STATE__0_DISABLE_ALL_GROUPS |
++                        CP_SET_DRAW_STATE__0_GROUP_ID(0));
++         tu_cs_emit(cs, CP_SET_DRAW_STATE__1_ADDR_LO(0));
++         tu_cs_emit(cs, CP_SET_DRAW_STATE__2_ADDR_HI(0));
++         emit_all_draw_states();
+       }
+    } else {
+       /* emit draw states that were just updated */
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 07e90e3ddbd..bccdaf57ea5 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -61,6 +61,8 @@ static const struct debug_control tu_debug_options[] = {
+    { "no_lrz_memo", TU_DEBUG_NO_LRZ_MEMO },
+    { "no_eocb_clean", TU_DEBUG_NO_EOCB_CLEAN },
+    { "no_zero_draw_fast", TU_DEBUG_NO_ZERO_DRAW_FAST },
++   { "draw_state_dup", TU_DEBUG_DRAW_STATE_DUP },
++   { "draw_state_dup_pair", TU_DEBUG_DRAW_STATE_DUP_PAIR },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index 4bb20b89001..4052d8c2a71 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -85,6 +85,20 @@ enum tu_debug_flags : uint64_t
+     * from the answer the render pass gives for itself in tu_autotune.cc.
+     */
+    TU_DEBUG_NO_ZERO_DRAW_FAST         = BITFIELD64_BIT(42),
++   /* Emit the render pass boundary's full 30-group draw-state reload a second time at
++    * the first draw, to price the reload before anything that could remove it exists.
++    * Not the DISABLE_ALL_GROUPS that goes with it: that one takes away the two input
++    * attachment groups the reload leaves out.  Diagnostic only.
++    */
++   TU_DEBUG_DRAW_STATE_DUP           = BITFIELD64_BIT(43),
++   /* As draw_state_dup, and also emits the DISABLE_ALL_GROUPS a boundary starts with, so
++    * the price includes the firmware having to execute the groups again rather than only
++    * the CP parsing the packet.  NOT idempotent: the reload does not restore the two
++    * input attachment groups the disable takes away, and dEQP-VK.multiview.
++    * input_attachments.no_queries.1_2_4_8 fails with it on.  Use it only on workloads
++    * that read no input attachment.  Diagnostic only.
++    */
++   TU_DEBUG_DRAW_STATE_DUP_PAIR      = BITFIELD64_BIT(44),
+ };
+ 
+ struct tu_env {

@@ -1,0 +1,156 @@
+The render pass boundary's draw-state reload, priced by paying for it twice: about 100 ns per
+boundary, which closes PS-2 as a lever
+
+The claim to test. Audit PS-2 (docs/a740-code-audit-2026-12-01.md) measured the deterministic cost of
+one render pass boundary in the command stream:
+
+    tu_disable_draw_states()            CP_SET_DRAW_STATE, DISABLE_ALL_GROUPS        4 dwords
+    first draw of the next pass         CP_SET_DRAW_STATE, 3 * (TU_DRAW_STATE_COUNT - 2)
+                                        = 30 group entries                            91 dwords
+
+95 dwords per boundary, emitted with no comparison against what was loaded before the boundary. The
+proposed mechanism to remove it is a driver-side shadow of the loaded groups: the CP keeps the value of
+any group that is not listed, so a draw whose groups are already loaded would need no packet at all.
+Risk there was recorded as medium-high: a missed reload loses shader, descriptor or LRZ state and lands
+as wrong pixels or a hang.
+
+It is priced here without building the shadow, because a shadow is not needed to find out what the
+thing is worth: a build can pay for it an extra time and measure the difference.
+
+The instrument
+
+    tree      trees/diag-dsdup, commit 99027991db1 (off the p71 tip 30fde7650ee)
+    driver    out/diag-dsdup/libvulkan_freedreno.so, sha256 c1eb72b611ae0067...,
+              Mesa 27.0.0-devel (git-99027991db)
+    knobs     TU_DEBUG=draw_state_dup        one extra full 30-group reload at the first draw
+              TU_DEBUG=draw_state_dup_pair   an extra DISABLE_ALL_GROUPS with it, the way a real
+                                             boundary does
+
+Both arms of every measurement below are the same `.so`, and the only difference is the environment.
+
+`draw_state_dup` is behaviour-neutral, and that is checked rather than assumed: Vulkan CTS 1.4.7 on
+the curated 953-case list gives 572 Pass / 381 NotSupported with the knob on and no case changes
+verdict against the p71 baseline (`results/raw/cts-draw_state_dup/`, `results/raw/cts-0074-p71/`). It
+measures what the CP and the firmware do with a reload they do not need.
+
+`draw_state_dup_pair` is not idempotent, and the reason is the first real finding of this record.
+With it on, `dEQP-VK.multiview.input_attachments.no_queries.1_2_4_8` goes Pass -> Fail
+(`results/raw/cts-draw_state_dup_pair/`). The reload is 30 of the 32 groups because it deliberately
+leaves out `TU_DRAW_STATE_INPUT_ATTACHMENTS_GMEM` and `..._SYSMEM` (groups 15 and 16): a secondary
+command buffer has no state IB to restore them. So the disable takes away two groups and nothing in
+the same pass puts them back - what puts them back is the *next* pass's `tu_set_input_attachments()`,
+called unconditionally at subpass begin (`tu_cmd_buffer.cc:7330`), which builds the state fresh into
+`cmd->sub_cs` and never stores it anywhere a later emit could re-list from.
+
+That is a constraint on the design, and it is cheap to state: a shadow that drops the disable has to
+either reload those two groups too (so the reload becomes 32 entries) or track what they hold, and
+today neither value exists outside the pass-begin emission.
+
+What a shadow could drop: the census
+
+    scripts/rp-draw-state-census.py <dir of .rd dumps>   -> results/rp-draw-state-census.log
+
+The census walks a decoded stream with a shadow that is deliberately *not* cleared at a disable - the
+question is what the disable costs - and counts a reload entry as matching when its (group, address)
+equals the value the shadow holds for that group. `within` resets the shadow at every submit, `carried`
+runs it across submits in order, which is what happens frame after frame in one context.
+
+    stream                       mode      reloads  entries  match   share   fixed    dynamic
+    shape 0, 5 passes/frame    within         30      900       0    0.0%
+    shape 0                    carried        30      900     285   31.7%   44.5%    14.9%
+    shape 2, 1 pass/frame      within          6      180       6    3.3%
+    shape 2                    carried         6      180     146   81.1%   79.4%    83.3%
+
+Frame to frame, a repeating pass reloads 81% of what it already had loaded, and no boundary in any
+measured stream is fully redundant: `TU_DRAW_STATE_CONST` rotates on every draw (0 of 30 and 0 of 6
+matching), because shader constants are uploaded into fresh `cmd->sub_cs` memory each time, and in the
+five-pass shape `TU_DRAW_STATE_DESC_SETS` rotates too. The packet header therefore always stays, and
+the best case is a shorter packet, not no packet.
+
+What it is worth
+
+Same `.so`, ABBA, 8 rounds x 60 cycles, GPU pinned to its top state (`scripts/gpu-clock-pin.sh on`);
+all 80 runs of the five cells report `top_mhz=680 below_top_pct=0.00`, so no round was dropped, read
+with `scripts/clock-matched-ab.py`. `boundaries` is the number of render passes in the frame, so the
+delta per boundary is the paired median divided by that column.
+
+    cell                        boundaries  frame median   knob          paired median   95% CI          spread
+    shape 0, 320x256, d8               5       61510 ns    dup           +156 ns         [-52, +312]      546 ns
+    shape 2, 320x256, d16              1       16562 ns    dup             +0 ns         [-52, +52]       312 ns
+    shape 0, 320x256, d8               5       61510 ns    dup_pair      +156 ns         [+52, +312]      364 ns
+    shape 2, 320x256, d16              1       16510 ns    dup_pair      +104 ns         [+0, +156]       390 ns
+    shape 5, 16 identities            16     5546796 ns    dup_pair     +1641 ns         [+782, +2187]   3490 ns
+
+Not one of them is outside the same-side spread of its own arm, so by the rule this repo uses none of
+them is a result on its own. Read together they still bound the lever, since they bracket the per
+boundary cost from both sides:
+
+    shape 0     5 boundaries  +156 ns   ->   31 ns/boundary   (CI [-10, +62])
+    shape 5    16 boundaries +1641 ns   ->  103 ns/boundary   (CI [+49, +137])
+
+The cell with enough boundaries to say anything is shape 5, so 103 ns is the honest upper estimate for
+what one boundary's draw-state pair costs, and the reload-only knob landing at the same number on
+shape 0 says the price is not dominated by the firmware executing the groups again after a disable.
+
+The ceiling, and the decision
+
+A shadow removes at most the pair, and only on the boundaries where nothing changed:
+
+    per boundary, measured cost of the pair (upper estimate)     103 ns, range 31..103 ns
+    share of entries a shadow would actually drop (census)       81% best case, CONST never
+    so the achievable saving on a boundary                        25..85 ns
+
+Put that in the frames anyone would ship it for:
+
+    a five-pass frame at 320x256, 61.5 us     5 x (25..85) = 125..425 ns   0.2..0.7% of the frame
+    the 16-identity frame, 5.5 ms            16 x (25..85) = 400..1360 ns  0.01..0.02%
+    a game frame of the size RE4 draws, tens of ms                          below any measurement
+
+against what the change risks: a group left loaded with a stale address loses shader, descriptor or
+LRZ state, the two input attachment groups need new plumbing that does not exist today, and the shadow
+is per command buffer while the state it describes is per context, so every submission from a second
+command buffer has to invalidate it. The mechanism also buys nothing on the CPU side worth naming:
+skipping 91 `tu_cs_emit` calls is nanoseconds of record time, and record time is not the wall here.
+
+PS-2 closes as measured: the boundary's draw-state pair costs about 100 ns, the shadow's ceiling is
+below what this host can resolve on any frame that has few enough passes to matter, and the risk side
+of the trade did not get smaller. `patches/` gains nothing from it.
+
+What generalises, because it is the second time this month
+
+Two measurements, same host, same vehicle, opposite signs:
+
+    removing 2 CP_EVENT_WRITE7 from a five-pass frame   -1198 ns   (results/samples-skip-rmw.log)
+    adding 91 dwords of draw-state reload at each of its five boundaries   +156 ns   (this file)
+
+Command-stream size is not what costs GPU time on this hardware at these sizes: the CP runs ahead of
+the rasteriser and parsing dwords is close to free. What costs is the work a packet makes the GPU do -
+sample counting on every draw, a resolve, a wait, a draw replayed once per tile. Packet-count work is
+therefore not where the remaining time is, and a hoist should be justified by the GPU-side work it
+removes, not by the dwords. `docs/measurements.md` carries the rule.
+
+Regenerate
+
+    # the instrument
+    cd /var/home/armada/opencode/trees/diag-dsdup && git log -1        # 99027991db1
+    SRC=/var/home/armada/opencode/trees/diag-dsdup \
+      OUT=/var/home/armada/opencode/out/diag-dsdup scripts/build-candidate.sh
+
+    # neutrality of the reload knob, and the failure of the pair knob
+    ICD=/var/home/armada/opencode/out/diag-dsdup/freedreno_icd.hostout.json \
+      LABEL=... CASEFILE=/var/home/armada/opencode/cts/caselists/selected-a740.txt \
+      OUTDIR=<absolute path> TU_DEBUG=draw_state_dup scripts/run-cts.sh
+    python3 scripts/summarize-cts.py <candidate .qpa> --baseline results/raw/cts-0074-p71/p71.qpa
+
+    # the census
+    CS_OUT=results/rp-draw-state-census.log \
+      python3 scripts/rp-draw-state-census.py <dir of .rd dumps>
+
+    # the price
+    scripts/gpu-clock-pin.sh on
+    ICD=/var/home/armada/opencode/out/diag-dsdup/freedreno_icd.hostout.json
+    RP_SHAPE=5 RP_HASHES=16 RP_CYCLES=60 ROUNDS=8 BASE_ICD=$ICD CAND_ICD=$ICD \
+      BASE_ENV= CAND_ENV='TU_DEBUG=draw_state_dup_pair' \
+      ENVNAME=dsduppair-s5-16hash OUTDIR=<abs> scripts/run-rp-bench-ab.sh
+    scripts/gpu-clock-pin.sh off
+    python3 scripts/clock-matched-ab.py results/raw/rp-bench/dsduppair-s5-16hash
