@@ -1,0 +1,86 @@
+RE4: the bandwidth estimator is off in this title by drirc, and turning it on costs frames
+Date: 2026-12-08. Driver: the published p71 (.so sha256 7827334bf36a2fae...), both sides the same
+library; the only difference is one environment variable.
+
+WHY
+Every render-mode win on the ship line - 0053 tile-replay charge, 0057/0058 read-modify-write
+credit, 0059/0060 small-pass deciding, 0073 draw-free fast path - changes what
+`bandwidth_algo::get_optimal_mode` answers. Whether any of that can reach a DX title depends on
+one question nobody had answered on this unit: which autotune algorithm a DX game actually runs.
+`algorithm::DEFAULT` is BANDWIDTH (tu_autotune.cc:103), which suggests it runs everywhere.
+
+RUN 1 - what RE4 actually runs (no fps, diagnostic driver only)
+A diagnostic tree with the two compile-time log macros on
+(`trees/diag-autotune-log-p71`, branch `diag-autotune-log-p71`, tip `4d02b291209`, built to
+`out/autotune-log-p71`, .so sha256 a0c19388f4c7bd3e...), one 150 s window:
+
+  env ICD=/var/home/armada/opencode/out/autotune-log-p71/freedreno_icd.hostout.json \
+      GAME=re4 TAG=autotune SEC=150 scripts/run-game.sh icd 150
+  # raw: results/raw/re4-autotune-decisions/game-raw.log
+
+  10 624 autotune decision lines, all of them "N draw calls, using SYSMEM (early)"
+  0 lines of the bandwidth form ("autotune-bw <hash>: N selecting <MODE>")
+
+The "(early)" line is printed only from the `early_return_mode` branch
+(`tu_autotune.cc:2195-2199`), and SYSMEM there means `algorithm::PREFER_SYSMEM`. The setting does
+not come from the environment, from the prefix or from the user drirc (checked: no
+`TU_AUTOTUNE_ALGO` anywhere in the environment header, the prefix scripts or `~/.config/drirc.d`);
+it comes from upstream, installed on this host:
+
+  /usr/share/drirc.d/00-turnip-defaults.conf:40
+      <option name="tu_autotune_algorithm" value="prefer_sysmem" />
+      <!-- DX games almost always tend to prefer SYSMEM over GMEM, so we just
+           hardcode this for DXVK and VKD3D-Proton. -->
+
+So under vkd3d the estimator does not run: no per-pass samples counter, no key lookup, and none of
+the model terms the ship stack changes. The drawcall counts in the same log say the estimator would
+have had plenty to decide (the common identities are 62, 133, 216 draws), and the top-of-function
+forced reasons (SINGLE_PRIM_MODE, fragment density map, MSRTSS) did not fire for any of them.
+
+RUN 2 - what turning it on costs
+  scripts/run-game-ab.sh re4-algo-bandwidth, ICD_A = ICD_B = out/p71/freedreno_icd.hostout.json,
+  ENV_B="TU_AUTOTUNE_ALGO=bandwidth" (recorded per round in the .info sidecars), ORDER=ABBA
+  ROUNDS=1, SEC=200 HUDSEC=190 SHOT_AT=100 SAMPLER=1, under scripts/with-agent-off.sh.
+  WIN=90:160 scripts/game-menu-ab-report.py results/raw/re4-algo-bandwidth:
+
+  round  n     p25    med    gpu_load clock  avail_min  psi  scan  majflt  verdict
+  1a     698  26.69  27.38   100%     680    1 019      0.0%  0     3       clean
+  2b     698  26.54  27.26   100%     680    1 405      0.0%  0     1       clean
+  3b     698  26.58  27.31   100%     680    1 313      0.0%  0     4       clean
+  4a     697  26.64  27.35    99%     680    1 321      0.0%  0     4       clean
+
+  p25:    a(prefer_sysmem)=26.67 (26.69/26.64)  b(bandwidth)=26.56 (26.54/26.58)
+          -0.11 fps (-0.4%), widest same-side spread 0.05 -> beyond the spread, a result
+  median: a=27.36 (27.38/27.35)                 b=27.29 (27.26/27.31)
+          -0.08 fps (-0.3%), widest same-side spread 0.06 -> beyond the spread, a result
+
+Both statistics mark it and both sides are clean on their own columns. The direction is the
+estimator losing: enabling it costs about a third of a percent of this scene's frames.
+
+WHAT THIS SETTLES
+1. Upstream's drirc default is right for this title, measured rather than believed: the estimator
+   as it ships (with 0053, 0057/0058, 0059/0060) is not better than "SYSMEM unless there is strong
+   evidence" in RE4, it is worse by 0.3-0.4%.
+2. No render-mode work can be priced on a DX title by turning the estimator on, and the model
+   changes on the ship line do not reach DX titles at all while that drirc entry applies. The
+   tiled-path wins are the same story: 0061 removes a wait inside the per-tile loop, and a pass
+   answered SYSMEM has no tile loop. This is a statement about reach, not about those patches,
+   each of which was measured where it runs.
+3. The remaining shape of the question is narrower than "make the estimator better here": the
+   estimator's own GMEM picks are a net loss in this title, so a hybrid would need a criterion
+   stricter than the model's, and the game cannot resolve per-pass effects (the same conclusion
+   the LRZ and compression A/Bs reached from the other side).
+4. Instrument note, in the direction of better: this series has the tightest same-side spread
+   measured on this scene, 0.05 fps at p25 and 0.06 at median, against 0.11 in re4-lrz-ab and 0.45
+   in re4-noubwc-ab. The clean window is the same 90-160 s; the floor to quote stays the worst
+   observed (0.45), and a delta of this size is credible here because both repetitions separate
+   with no overlap, not because the spread is small.
+
+HOW TO REPEAT
+  scripts/with-agent-off.sh --label re4-algo-bandwidth --min-avail 4.3 --max-total 2100 --clean-tmp -- \
+    env ICD_A=<p71.json> ICD_B=<p71.json> ENV_B="TU_AUTOTUNE_ALGO=bandwidth" GAME=re4 ORDER=ABBA \
+        ROUNDS=1 SEC=200 HUDSEC=190 SHOT_AT=100 SAMPLER=1 MIN_AVAIL_GB=4.3 \
+        scripts/run-game-ab.sh re4-algo-bandwidth
+  WIN=90:160 scripts/game-menu-ab-report.py results/raw/re4-algo-bandwidth
+Raw: results/raw/re4-algo-bandwidth/ (4 rounds), results/raw/re4-autotune-decisions/game-raw.log
+(the decision capture, diagnostic driver, not an fps run).
