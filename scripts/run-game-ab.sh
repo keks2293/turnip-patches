@@ -3,6 +3,11 @@
 #
 #   ICD_A=/path/a.json ICD_B=/path/b.json scripts/run-game-ab.sh <label>
 #
+#   ENV_B="TU_DEBUG=nolrz"   words of VAR=value put in front of that side's launch, for an
+#                A/B where the two sides are one driver and a switch instead of two drivers.
+#                ENV_A does the same for side A. Both go into the round header and the .info
+#                sidecar, so a mixed-env series cannot be read later as a driver comparison.
+#
 #   SEC=150      seconds per round given to scripts/run-game.sh (plus ~25 s of launch)
 #   ORDER=ABBA   the order of rounds inside each repetition; AB and A also make sense
 #                ("A" = one round of A, used when the other side was measured earlier)
@@ -128,9 +133,22 @@ done
 
 seq=0
 
+# The two sides are not always two drivers. The interesting questions of the L2/UCHE profile are
+# switches inside one driver - TU_DEBUG=nolrz (is LRZ worth its L2 traffic), autotune dumps,
+# the depth bucket - and an env override is the only way to A/B them without building twice for
+# a flag that will not ship. ENV_A/ENV_B carry that difference as words of VAR=value.
+#
+# Both are recorded in the round's .info sidecar and printed in the round header: a table that
+# compares "driver A" with "driver B plus an env switch" is not comparing drivers, and that is
+# the kind of mistake the sidecar exists to make impossible after the fact.
+SIDE_ENV=""
+
 # One round's launch, shared by the screenshot and non-screenshot paths.
 round_launch() {
-   env HUDLOG="$HUDSEC" HUDINTERVAL=100 TAG="$1" ICD="$2" \
+   local extra=()
+   # shellcheck disable=SC2206  # word splitting is the point: VAR=value VAR2=value2
+   [ -n "$SIDE_ENV" ] && extra=($SIDE_ENV)
+   env "${extra[@]}" HUDLOG="$HUDSEC" HUDINTERVAL=100 TAG="$1" ICD="$2" \
       "$REPO/scripts/run-game.sh" icd "$SEC" > "$OUTDIR/$1.launch.log" 2>&1
 }
 
@@ -138,10 +156,14 @@ run_side() {
    local side="$1" icd="$3"
    local tag="$2$side"
    local so syspid="" rc sysinfo
+   # The loop hands out the lowercase side letter (it is what names the round files), while the
+   # variables are ENV_A / ENV_B, so the letter is upper-cased here rather than duplicated.
+   local env_var="ENV_${side^^}"
+   SIDE_ENV="${!env_var:-}"
    local syscsv="$OUTDIR/$tag.system.csv"
    so="$(python3 -c "import json,sys;print(json.load(open('$icd'))['ICD']['library_path'])")"
 
-   echo "== $tag  icd=$icd"
+   echo "== $tag  icd=$icd${SIDE_ENV:+  env=$SIDE_ENV}"
    if [ "$SAMPLER" = "1" ]; then
       python3 "$REPO/scripts/stall-cause-sampler.py" --out "$syscsv" --match "$MATCH" \
          --seconds $((SEC + 90)) > "$OUTDIR/$tag.sampler.log" 2>&1 &
@@ -180,6 +202,7 @@ run_side() {
    {
       echo "label:     $tag"
       echo "icd:       $icd"
+      echo "env:       ${SIDE_ENV:-<none>}"
       echo "driver:    $so"
       echo "so_sha256: $(sha256sum "$so" | cut -d' ' -f1)"
       echo "csv:       $OUTDIR/$tag.csv"
