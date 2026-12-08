@@ -19,8 +19,10 @@ each level.  If the slow runs are the low-frequency runs, the second mode is a
 power state and not a driver property, and every A/B on this host has to say
 which frequency it was measured at.
 
-Nothing here writes to sysfs: pinning min_freq needs root and is deliberately
-not attempted.
+Nothing here writes to sysfs. Pinning min_freq used to look like a root-only move;
+it is not - the file is group-writable for wheel, which the measuring user is in.
+That is scripts/gpu-clock-pin.sh's job, and this script stays read-only so a
+measurement of the governor's effect does not change the governor.
 """
 
 import os
