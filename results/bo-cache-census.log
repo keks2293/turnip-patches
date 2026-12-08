@@ -1,0 +1,146 @@
+# GEM object churn and the price of one allocation, A740
+
+Date: 2026-12-08. Driver arms: `out/p70` (ship line) for prices, `out/diag-bo`
+(`trees/diag-bo`, p70 plus three diagnostic commits) for counting. GPU clock:
+not involved - nothing here is timed on the GPU.
+
+## Why this was measured
+
+The memory line was closed on the finding that `fd_bo_cache` - the size-bucketed
+reuse cache with a 1 s keep window that the GL driver uses - has no references in
+the Vulkan backend.  Two questions follow: is that true, was it ever not true, and
+would putting a reuse cache in front of the GEM allocator buy anything.  All three
+are answered below, the last one with a number for each of the two factors: the
+count of allocations a workload makes and the cost of one.
+
+## 1. The cache was never in this path; nothing was turned off
+
+    $ grep -rc fd_bo src/freedreno/vulkan/ | wc -l
+    0
+    $ git log --oneline -S "bo_cache" -- src/freedreno/vulkan
+    (empty - no commit ever added or removed the string)
+
+Checked at five points in upstream history, all zero hits of `fd_bo` under
+`src/freedreno/vulkan/`:
+
+    2021-06-01 3dff0c30cf  0        (allocations were struct drm_msm_gem_new in tu_drm.c:288)
+    2022-06-01 2a22885a45  0
+    2023-06-01 6c62eaf22d  0
+    2024-06-01 71d455b96f  0
+    2025-06-01 aae67ab678  0
+
+Today the allocation is one call:
+
+    tu_knl_drm_msm.cc:683  msm_common_gem_new(dev->fd, size, msm_flags, &gem_handle)
+
+so the file moved (tu_drm.c -> tu_knl_drm_msm.cc in the kernel-abstraction
+refactor) and the ioctl did not.  The users of libfreedreno's object model are
+`src/gallium/drivers/freedreno/` (GL), `src/freedreno/computerator/`,
+`src/freedreno/perfcntrs/fdperf.c` and `src/freedreno/ds/fd_pps_driver.cc`.
+
+The idea does exist in turnip, twice, in narrower form, with comments:
+
+    tu_suballoc.h:29   /** Optional BO cached for recycling as the next suballoc->bo,
+                           instead of having to allocate one. */
+                       struct tu_bo *cached_bo;
+    tu_suballoc.cc:74  /* Reuse a recycled suballoc BO if we have one and it's big enough,
+                          otherwise free it. */
+    tu_suballoc.cc:116 if (p_atomic_read(&bo->bo->refcnt) == 1 && !suballoc->cached_bo)
+
+That is a one-entry cache for command-stream BOs: the BO just released becomes the
+next one.  And the object struct is recycled even when the handle is not:
+
+    tu_knl_drm_msm.cc msm_bo_gem_close() "Our BO structs are stored in a sparse array in
+      the physical device, so we don't want to free the BO pointer, instead we want to
+      reset it to 0, to signal that array entry as being free."
+
+## 2. Churn: what a reuse cache would have to work with
+
+    repro: scripts/bo-census.sh            (diag ICD out/diag-bo)
+
+    workload                gem_new  gem_close  per unit            units
+    rp                          20          0    0.3125 per cycle   64 cycles, 5 passes each
+    cmdcost-renderpass          15          0    0.0083 per cb_lc   1800 cb lifecycles
+    cmdcost-draw                16          0    0.0089 per cb_lc   1800
+    cmdcost-nothing             13          0    0.0072 per cb_lc   1800
+    candidates-cmdbuf           72          0    0.3600 per iter    200 iterations x 32 cb
+
+`gem_close` is zero in every row: during these runs nothing is freed, so there is no
+alloc/free pair and nothing for a cache to reuse.  The totals are the warmup:
+
+    rp                  vkAlloc() 10 (the bench's own alloc_count=10, done once),
+                             global 1, pipeline_suballoc 1, device sub cs 1,
+                             query pool 1, descriptor pool 1, ...
+    candidates-cmdbuf   cmd cs 32 + draw cs 32 = one of each per command buffer,
+                             allocated at first record, kept for the whole run
+
+The steady-state rate is therefore 0 objects per frame on a pass-shaped workload,
+per command-buffer lifecycle on a record-shaped one, and per re-recorded command
+buffer on the 32-buffer workload.  Re-recording is free of allocation because the
+suballocator's `cached_bo` above is exactly what absorbs it.
+
+## 3. Price: what one allocation costs when it does happen
+
+    repro: taskset -c 3 VK_DRIVER_FILES=out/p70/freedreno_icd.hostout.json \
+               MAC_ITERS=400 build/a740-mem-alloc-cost
+
+    kind=device_local                     kind=host_cached
+    size  alloc_ns   free_ns   pair_ns    alloc_ns   free_ns   pair_ns
+     4K     23 541     5 312     28 853     25 572     7 656     33 228
+    16K     27 759     5 468     33 227     28 593     7 969     36 562
+    64K     37 082     5 052     42 134     38 176     7 240     45 416
+   256K     90 466     6 406     96 872     77 757     5 520     83 277
+  1024K    286 032     7 656    293 688    244 835     6 145    250 980
+
+`rss_kib=0` on every row: the pages come back on `vkFreeMemory`, which is the memory
+ledger holding (`results/mem-candidates-audit.log`, `worst_retained=0`).  The price
+is not size-independent, so the driver-side work is where the time is.  Split by
+step, from the same diagnostic build (`BO_CENSUS_DUMP`-independent, printed at exit,
+microseconds averaged over all allocations in the size class):
+
+    class    n       total  iova  gem_new  bo_init  set_name
+    <=16K    1201     28.5   0.1     3.5     24.1      0.8
+    <=64K     601     40.7   0.1     3.2     36.6      0.9
+    <=256K    601     83.7   0.1     3.2     79.5      0.9
+    <=1M      600    270.2   0.1     3.4    265.6      1.2
+
+    bo-census: path has_vm_bind=1 has_set_iova=1 has_cached_coherent=1
+
+So of a 28.5 us allocation, the GEM_NEW ioctl is 3.5 us, the userspace iova
+allocator 0.1 us, the object-name ioctl 0.8 us, and `tu_bo_init()` 24.1 us - 85%.
+On this kernel `has_vm_bind` is set, and `tu_bo_init()` begins with
+
+    msm_bo_init -> tu_bo_init -> msm_allocate_vm_bind -> tu_map_vm_bind(MSM_VM_BIND_OP_MAP, ...)
+
+i.e. one bind ioctl per object, whose cost grows with the object (24 us at 16 KiB,
+266 us at 1 MiB).  The free path is 5-8 us, flat.
+
+## 4. Verdict
+
+No patch.
+
+- A reuse cache can only remove allocations that happen.  On the shapes measured
+  here the rate is zero and `gem_close` is zero, so there is nothing to reuse; the
+  churn that does exist in a recording workload is already absorbed by the one-entry
+  suballoc recycler.
+- Its price would be paid on the axis this driver is measured against: a GEM object
+  owns its pages, so holding one back holds physical memory, and the current
+  behaviour - pages returned inside `vkFreeMemory`, `rss_kib=0` above - is what the
+  memory ledger records as clean.
+- Where an object really is created the cost is not the allocator but the bind: 85%
+  of it, in a kernel-side map whose price scales with size.  A cache would hide that
+  for a churning workload; it would not make one allocation cheaper.
+
+The open half is the bind: 24 us to bind 16 KiB is a fixed cost per object, so
+anything that reduces the number of objects (bigger suballocated pools, batched bind
+ops) buys that 24 us each.  That is a different candidate from a reuse cache and it
+is on the backlog as such.
+
+## Files
+
+- `scripts/bo-census.sh` - the churn table.
+- `tests/a740-mem-alloc-cost.c` - the price table; VVL-clean (0 errors, MAC_ITERS=20).
+- `trees/diag-bo` (`out/diag-bo`) - the counting build: p70 plus
+  "diagnostic: census GEM new/close ioctls per object kind",
+  "diagnostic: census also dumps at process exit and reports the per-interval delta",
+  and the per-step timers.  Never ship it (docs/release.md checklist 1).
