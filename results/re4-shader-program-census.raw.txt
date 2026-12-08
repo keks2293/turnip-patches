@@ -1,0 +1,29 @@
+Shader program census: what the compiler leaves in a real client's programs.
+capture: game-icd-shdis.log
+
+stage       progs   body   max   prol  ldg/lddf  progs w ldg   ldc  ldib  const rd
+VERT          316    803  2166  109.9         0            0 10489     0     72266
+BVERT         314    708  2855  102.1         0            0  9087     0     73715
+FRAG          313    843  3000   59.4         0            0 10229     0     67854
+CL            174    219  3081   17.2       153           48   794    67      5042
+
+B. The binning program: a clean one computes gl_Position and nothing else, so any load in a
+   BVERT, or a body near the VERT's own, is the residue that idea is about.
+   314 BVERT programs; mean body 708 against VERT 803
+   with any load: 260; global loads: 0; const reads: 73715
+
+C. Global loads in the vertex stage: a read through an address the shader computed cannot
+   live in a constant register, so this is the ceiling of the BDA idea.
+   VS programs with a global load: 0 of 316
+   VS const-register reads in the per-vertex body: 72266 total, 228.7 per program
+
+A. Varyings: slot counts from the NIR dumps. The capture does not say which VS links with
+   which FS, and a client that compiles on worker threads interleaves the dumps, so read the
+   histograms; the per-shader unread list is not trustworthy enough to plan a patch on.
+   858 distinct vertex shaders (from 2908 NIR dumps), output slots per shader: 0 slots x58, 1 slots x44, 2 slots x43, 3 slots x79, 4 slots x32, 5 slots x89, 6 slots x144, 7 slots x205, 8 slots x103, 9 slots x61
+   VARYING_SLOT_* written by some VS: 15, read by some FS: 9, unread: ['FRAG_RESULT_DATA0', 'FRAG_RESULT_DATA1', 'FRAG_RESULT_DATA2', 'FRAG_RESULT_DATA3', 'FRAG_RESULT_SAMPLE_MASK', 'VARYING_SLOT_POS']
+   730 fragment shaders, input slots per shader: 0 slots x110, 1 slots x58, 2 slots x56, 3 slots x17, 4 slots x74, 5 slots x111, 6 slots x164, 7 slots x82, 8 slots x58
+
+Read the header of this script for what these numbers do and do not decide. The GPU price of
+a per-vertex instruction is in results/ir2-varying-dce-cost.log; whether any saving is
+resolvable is what scripts/run-rp-bench-ab.sh answers.

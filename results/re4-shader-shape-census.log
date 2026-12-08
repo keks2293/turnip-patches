@@ -1,0 +1,139 @@
+Three compiler ideas for the VKD3D path, scored against the programs the client actually compiles:
+no global loads anywhere in RE4's own shaders, no binning pass to clean, and one question this
+capture cannot answer.
+
+The claims to test
+--------------------------------------------------------------------------------
+Three of the ideas put forward for the VKD3D path were reasoned from the driver source, and each one
+is a claim about what a specific client's shaders look like after the compiler is finished:
+
+  A. Because VKD3D builds pipelines from GPL libraries, the cross-stage varying pass has no consumer
+     in the same compile, so the vertex stage fills VPC slots nothing reads (audit IR-2).
+  B. The binning vertex program keeps loads and computation that cannot affect gl_Position.
+  C. Reads of constant data that reach the shader as a device address stay global loads
+     (`ldg`) instead of becoming constant-register reads, so a matrix read costs memory latency per
+     vertex instead of a register read.
+
+The fourth idea in the same list - a vertex-count penalty in the autotuner's GMEM/SYSMEM choice - is
+a reach question rather than a shader-shape one, and it was already answered by measurement
+(`results/re4-autotune-algo.log`), so it is scored at the end.
+
+The instrument is a capture, not a build
+--------------------------------------------------------------------------------
+    ICD=/var/home/armada/opencode/out/p71/freedreno_icd.hostout.json TAG=shdis \
+      MESA_SHADER_CACHE_DISABLE=1 IR3_SHADER_DEBUG=disasm,vs,fs \
+      scripts/run-game.sh icd 90
+    OUT=results/re4-shader-program-census.raw.txt \
+      python3 scripts/ir3-program-census.py results/raw/game-icd-shdis.log
+
+RE4, DX12 through vkd3d-proton under proton-cachyos-11.0-arm64, the ship line as of p71
+(`out/p71/libvulkan_freedreno.so`, sha256 7827334bf36a...), 90 s with a timer (18:15:44Z - 18:17:27Z,
+rc=124 is the timer), shader cache disabled so nothing comes from disk and every compile in the run
+is printed. The capture is 490 MB of NIR and disassembly, kept gzipped as
+`results/raw/game-icd-shdis.log.gz`: 1 117 native programs and 5 065 NIR dumps.
+
+What the client's programs contain
+--------------------------------------------------------------------------------
+`body` is the instructions from the first label to `end`, the per-vertex or per-fragment work;
+`prol` the prologue before it, which runs once per draw; `const rd` constant-register reads inside
+the body.
+
+    stage    programs   body   max    prol   ldg/lddf   progs with ldg    ldc    const rd
+    VERT        316      803   2166   110.1        0             0       10 551   72 266
+    BVERT       314      708   2 855  102.1        0             0        9 087   73 715
+    FRAG        313      843   3 000    59.4       0             0       10 229   67 854
+    CL          174      219   3 081    17.2      153            48        794    5 042
+
+C is closed for this client, and the closure is unambiguous.
+--------------------------------------------------------------------------------
+**Zero global loads in RE4's own programs**: 0 of 316 vertex and 0 of 313 fragment programs contain
+`ldg` or `lddf`. Every one of the 153 `ldg.a.u32 r, g[c0.z+r1.x+0]` instructions in the capture is
+in `CL`, turnip's own clear programs, which reach memory deliberately.
+
+What the game's shaders use instead is the constant path: 10 551 `ldc` in the vertex programs, 228.7
+constant-register reads per vertex program body, with the `ubo_ranges` and `preamble` offsets in each
+program header showing the UBO ranges already resident in `c` registers. There is nothing for a
+"recognise the invariant `load_global` and promote it to a constant register" pass to convert: the
+DXBC that vkd3d-proton hands turnip for this game already arrives as descriptor-relative uniform
+reads, and ir3's `ir3_nir_analyze_ubo_ranges` already turned them into constant registers.
+
+Boundary, stated because the idea would be reopened on the wrong evidence otherwise: only VS and FS
+were captured, so a client whose *compute* shaders read through device addresses is outside this
+measurement. It says nothing about RE4's VS being improvable, either - only that the specific
+mechanism the idea names is not present.
+
+B is real as a mechanism and worth nothing on this host
+--------------------------------------------------------------------------------
+Same-key pairs, that is a VERT and its BVERT variant compiled from the same source and key: 10 pairs,
+and **9 of them have byte-identical instruction streams**. One was reduced (223 instructions to 43).
+The binning variant therefore keeps the whole vertex program in most cases, which is what the claim
+says; audit IR-5 records the reason for the part that is understood (`lower_binning` matches only
+`store_output`, so work with side effects is untouched, `ir3/ir3_nir.c:1213`).
+
+What it is worth here is zero, because **the binning pass never runs for this client**. The render
+mode is not decided by the estimator in a DX title: the installed upstream
+`/usr/share/drirc.d/00-turnip-defaults.conf:40` selects `prefer_sysmem` for the vkd3d and DXVK
+engines, and all 10 624 logged RE4 decisions take the early SYSMEM branch
+(`results/re4-autotune-algo.log`). SYSMEM means no binning pass, so the 314 binning variants in this
+capture are compiled and never executed. The cost they do cause is compile time and memory, which is
+audit IR-6 and belongs to the CPU row of the backlog, not a GPU lever.
+
+Reopen it for a client that renders GMEM - native Vulkan or Zink - and note what a real test needs: a
+vertex shader whose expensive work feeds only varyings. Byte-identical variants alone do not prove
+the pass failed, since a program whose non-position work was already dead looks the same after a
+correct strip.
+
+A is not answerable from a shader dump, and the capture says why
+--------------------------------------------------------------------------------
+Vertex output slots per shader (858 distinct vertex shaders): 0 x58, 1 x44, 2 x43, 3 x79, 4 x32,
+5 x89, 6 x144, **7 x205**, 8 x103, 9 x61. Fragment input slots (730 shaders): 0 x110, 1 x58, 2 x56,
+3 x17, 4 x74, 5 x111, **6 x164**, 7 x82, 8 x58.
+
+So vertex stages do carry up to nine output slots and fragment stages read up to eight, and the
+aggregate shows no `VARYING_SLOT_*` that some vertex shader writes and no fragment shader reads. That
+aggregate cannot settle A for two reasons, both of them properties of the capture:
+
+  - it does not record which vertex shader linked with which fragment shader. A VS with seven slots
+    linked to an FS that reads three is exactly the case the idea is about, and it is invisible in
+    a per-shader histogram.
+  - vkd3d-proton compiles pipelines on worker threads, and the dumps interleave: 196 of 2 908
+    vertex-stage records picked up fragment `store_output` lines belonging to another shader. The
+    histograms survive that; the per-shader slot sets do not.
+
+The two facts that would decide it are driver-side and need a diag build, not a capture: whether the
+final link asks for link-time optimization (`builder->create_flags &
+VK_PIPELINE_CREATE_2_LINK_TIME_OPTIMIZATION_BIT_EXT`, read at `tu_pipeline.cc:1890`, which is what
+makes turnip clone the library NIR and recompile it instead of reusing the binaries), and per link
+the slots the vertex stage writes against the slots the fragment stage reads. Price anything found
+with the measured factor first: `results/ir2-varying-dce-cost.log` measured 18 extra instructions per
+vertex across 786 432 vertices at about 32 ns of a 436 us pass.
+
+D was already closed, and by a different instrument
+--------------------------------------------------------------------------------
+A vertex-count term in the estimator cannot reach a DX title on this host: the estimator is not
+consulted there (`prefer_sysmem`, 10 624 of 10 624 decisions). And in the mode those titles are pinned
+to there is no binning pass, so the "the foliage goes through the VPC twice" cost the term was meant
+to avoid does not exist. Where the estimator does decide - native Vulkan and Zink - the open question
+is measured time per mode, backlog P0 row PS-11, not an unmeasured penalty coefficient.
+
+What generalises
+--------------------------------------------------------------------------------
+Three of four ideas about a client's shaders were reasoned from the driver, and a two-minute pass
+over a capture falsified or de-reached all three: no global loads at all, no binning execution, and
+a varying question that the capture cannot even pose correctly. Shader shape is measured from the
+client, from `IR3_SHADER_DEBUG` plus `MESA_SHADER_CACHE_DISABLE=1`, before any compiler work is
+scheduled. The census is `scripts/ir3-program-census.py`; on a multithreaded client read the
+per-program counts and the histograms, not the per-shader slot sets.
+
+Regenerate
+--------------------------------------------------------------------------------
+    # the capture (490 MB, gzip it afterwards; results/raw is gitignored)
+    ICD=/var/home/armada/opencode/out/p71/freedreno_icd.hostout.json TAG=shdis \
+      MESA_SHADER_CACHE_DISABLE=1 IR3_SHADER_DEBUG=disasm,vs,fs scripts/run-game.sh icd 90
+    # the census
+    OUT=results/re4-shader-program-census.raw.txt \
+      python3 scripts/ir3-program-census.py results/raw/game-icd-shdis.log
+    # the SYSMEM claim
+    results/re4-autotune-algo.log
+    # the price of a per-vertex instruction
+    results/ir2-varying-dce-cost.log
