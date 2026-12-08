@@ -52,6 +52,20 @@ no pass of a pass that blends. On the streams captured before the field existed
 only be bounded through the `MIN2(., D)` clamp, which gives 384 of 880 = 43.6% and is a floor, not
 a measurement.
 
+The reach on a native client is measured too, and it is the number that matters for shipping. Vulkan
+CTS 1.4.7, the curated 953-case list, run against the diagnostic build (the same run as [6], so the
+decisions are the ones the candidate made while passing):
+
+    decisions                                       759, from 751 identities
+    credit == 0, read from the printed field        759 = 100.0%
+    identities that never read the destination      751 of 751
+
+Every decided pass of that run overwrites rather than blends - `rmw_bandwidth_per_sample` is zero for
+all 751 identities - so the gate fires on all of them. That is a property of the cases in this list,
+not of CTS: the negative half of the evidence is the shape-3 grid above, the same condition scored in
+the driver on a pass that does blend. `results/rp-mode-markup-native.log` carries the CTS stream and
+what else it says.
+
 [2] The decisions do not move
 
 Two independent checks, because the claim is that nothing else changes.
@@ -186,9 +200,12 @@ covered by the pass-heavy shapes above rather than by the list.
   - The `11/10` markup is still in the tree, in all three places. The same `C == 0` knowledge makes
     its test exact - it changes an answer only where `G + TR < S <= 1.1 G + TR` - and that band is
     empty on everything measured here (0 of 120 shape-2 decisions, 0 of 120 shape-3 decisions, 0 of
-    the 384 scoreable old decisions, and 0 of 57 cells of `results/rp-mode-markup.log`). An empty
-    band on synthetic shapes is not yet a price on a real client, so removal stays unscored and
-    unshipped: it needs a Vulkan-native decision stream from a real application or from CTS.
+    the 384 scoreable old decisions, 0 of 57 cells of `results/rp-mode-markup.log`, and 0 of 759
+    decisions of a native client, Vulkan CTS under the diagnostic build). Removal therefore has no
+    cost on anything captured and is still not shipped: the emptiness is a property of the shapes
+    measured, not a proof, and the nearest measured neighbours of the band say removal moves passes
+    to the side that measures slower. The full argument and the CTS stream are
+    `results/rp-mode-markup-native.log`; one diagnostic run of a new application re-scores it.
   - No FPS claim, and no claim about a game frame. RD dumps are packet evidence.
   - The `S > 1.1 G + TR` skip (the other direction, a pass already in GMEM) stays closed at 0 of 712
     and 0 of 880 decisions: `results/rp-mode-counter-skip.log`, `results/rp-samples-skip-score.log`.

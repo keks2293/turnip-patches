@@ -1,0 +1,92 @@
+The 11/10 GMEM markup, scored against a native-client decision stream: it decides nothing, and it stays
+
+Question. The render-mode estimator charges the tiled path a 10% penalty on its attachment traffic:
+
+    gmem = 1.1 G + D - C + TR                      (0057, the credit arm, the default)
+
+0057's own comment says what that constant is: "the magic numbers of 11 and 10 are randomly chosen",
+carried over from the pre-0057 discount `gmem = (11 G + D) / 10`. A number with no measurement behind
+it invites removal, and the argument for removal was that 0057 replaced the discount with a priced
+credit, so the penalty is a leftover. This file settles it against data instead of against taste.
+
+Why the test is exact. Where the coalesced credit is zero the comparison has no measurement in it at
+all, only the two attachment totals and the tile charge:
+
+    sysmem  <=>  S <= 1.1 G + TR - C        with C == 0:   S <= 1.1 G + TR
+    dropping the markup in the same pass:                  S <=    G + TR
+
+so the markup changes the answer exactly for
+
+    G + TR  <  S  <=  1.1 G + TR
+
+and for nothing else. `C` is provably zero for a pass whose recorded draws never read the destination,
+because the credit carries `rmw_per_sample` as a factor and `tu_calc_bandwidth` charges it only for an
+attachment that is blended or read back by a logic op (`results/samples-skip-rmw.log` sec. 1). Every
+decision below is one where `C` is known to be zero from the printed `rmw_bandwidth_per_sample`, so the
+band test is evaluated on the driver's own numbers, not reconstructed.
+
+The stream. Vulkan CTS 1.4.7, the curated 953-case list, run against the diagnostic build of the 0074
+candidate, which prints every term of the model per decided pass:
+
+    ICD=/var/home/armada/opencode/out/diag-0074-log/freedreno_icd.hostout.json \
+    LABEL=cts-diag0074 CASEFILE=/var/home/armada/opencode/cts/caselists/selected-a740.txt \
+    OUTDIR=results/raw/cts-0074-diag scripts/run-cts.sh
+    python3 scripts/rp-samples-usefulness.py results/raw/cts-0074-diag/cts-diag0074.stdout.log
+
+    decisions                                          759, from 751 identities
+    credit == 0 (read from the printed field)          759 = 100.0%
+    the markup changes the answer                        0 of 759
+    S / (1.1 G + TR):  min 0.000  median 0.909  max 8.183
+    attachment mixes (sysmem_pp:gmem_pp)  4:4 x661, 0:8 x38, 16:16 x16, 0:16 x14, 8:8 x11,
+                                          0:96 x3, 2:2 x3, 0:32 x3
+    decisions carrying the tile-replay charge            0 of 759  (the cases render small)
+
+Every pass CTS draws in this list overwrites rather than blends, so the gate's condition holds for all
+of them, and the mixes that dominate are `S == G` - a ratio of 0.909, just under the markup's threshold
+and below the band entirely. Nothing in the stream sits in `G < S <= 1.1 G`.
+
+All the evidence together. The band has now been tested on every decision this stack has captured:
+
+    source                                          scoreable decisions   flips
+    this CTS stream (native client)                             759          0
+    the map and feature grids of the 0074 diag build            120          0
+    the pre-field streams, bounded through MIN2(., D)           384          0
+    results/rp-mode-markup.log, against measured mode costs     57           0
+
+Zero flips on 1320 decisions and 57 measured cells. So the markup is not load-bearing on anything
+measured: no captured pass of any client or vehicle changes mode if it goes.
+
+And that is why it stays. Two reasons, one of them about what "no-op" means here.
+
+  1. Emptiness on measured shapes is not a proof of emptiness in general. The band is
+     `G < S <= 1.1 G` with the tile charge off: a pass whose sysmem-side attachment traffic exceeds its
+     tiled-side traffic by 1% to 10%. The mix that produces it is entirely ordinary - a colour
+     attachment stored to memory plus a second attachment whose clears and MSAA resolves the estimator
+     charges to sysmem - and no client measured here happens to build one. Removing a term is only
+     free with respect to the decisions you have.
+
+  2. Where the band does appear, the direction the markup pushes is the measured-right one. The
+     feature matrix (`results/rp-mode-feature.log`, the same cell grid with each mode forced and
+     timed) has the two shapes that sit nearest `S` just above `G` with no surviving destination
+     read: `p2` blends but the depth test rejects the readers, so the pass is credited nothing, and
+     SYSMEM is faster there by 19% to 65%; `p5` never reads its destination at all and SYSMEM is
+     faster by 10% to 21%. Both are cases where the estimator would be wrong to choose GMEM, which
+     is what taking the markup away does to a pass in the band: the markup raises the GMEM side and
+     widens the SYSMEM region. So the removal is a behaviour change in a band no client has been
+     measured in, whose nearest measured neighbours say the change goes the wrong way.
+
+So: the markup stays, with its arbitrariness recorded rather than laundered. What would reopen it is
+not another synthetic shape but a client that lands in the band - at which point the right move is the
+one 0057 and 0053 made for the other two terms, replace the constant with a charged quantity that fits
+the matrix, not delete the term. `scripts/rp-samples-usefulness.py` prints the flip count on any stream
+that carries `rmw_bandwidth_per_sample`, so the test costs one diagnostic run against a new application.
+
+One more thing this stream says, which is about 0074 rather than the markup. `S / (1.1 G + TR)` reaches
+8.183 here, and 5 of 759 decisions are already above 1: on a real client there are passes that sit in
+GMEM before the counter is read at all, which the synthetic vehicles never produced (0 of 880, maximum
+0.909, `results/rp-mode-counter-skip.log`). The skip that 0074 ships does not depend on that direction
+and does not need it: 0074's condition is the credit being zero, which covers 100% of this stream. The
+other direction is now worth 0.7% of a native client's passes and no further work.
+
+Regenerate: the two commands above; the scorer prints the band test with `the 11/10 markup changes the
+answer:` on any directory or file of autotune-log output.
