@@ -1,0 +1,194 @@
+turnip: drop the samples metric from a pass that cannot earn the credit
+
+With the read-modify-write credit on, the counter reaches the render-mode answer
+through exactly one term:
+
+    sysmem = S + D      gmem = markup * G + D - C + R
+    C = MIN2(2 * (mean_samples - pixels) * rmw_per_sample, D)
+
+D is on both sides and cancels, so the value of mean_samples matters only where C
+is not zero.  C carries rmw_per_sample as a factor, and that factor is not a
+measurement: tu_calc_bandwidth counts a destination read only for an attachment
+that is blended or read back by a logic op.  A render pass whose recorded draws are
+all plain overwrites therefore has C == 0 for every value the counter can return,
+and the pair of CP_EVENT_WRITE7 that produces it cannot change the mode.
+
+rp-mode-feature.log closed a static bound towards SYSMEM because the credit grows
+with the counter this bound would skip.  It does not grow with the counter here.
+The other direction, skipping a pass already in GMEM, scored 0 of 712 and 0 of 880
+decisions (rp-mode-counter-skip.log, rp-samples-skip-score.log) because it needs
+the attachment term to outweigh the tile charge; this one needs a pipeline that
+blends nowhere.
+
+Two things keep the argument honest.  The credit arm only: in the one
+GMEM_RMW_COALESCE replaces, gmem = (markup * G + D) / 10, D does not cancel and the
+counter decides again.  And the flag is per render pass identity and sticky, because
+skipping the counter also skips this instance's update of mean_samples_passed; for
+an identity that blends in only some instances that would move the average a later
+blended instance reads, which is a claim this does not make.  One instance with a
+destination read puts the counter back for all of them.
+
+TU_DEBUG=no_samples_skip programs the counter for these passes as before.  The
+bandwidth log now also prints rmw_per_sample, which is the field the offline score
+of the gate's coverage needs and that the captured streams do not have.
+
+Generated-by: LLM
+
+
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index a59aa4143db..b0049e8dc51 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -197,6 +197,16 @@ struct PACKED tu_autotune::config_t {
+       return true;
+    }
+ 
++   /* Takes a metric bit back off.  update_metric_flags() only ever adds bits, because it
++    * answers the question "what does this algorithm ask for" rather than "what does this
++    * render pass need", so removing one has to go around it: calling it here would put the
++    * bit straight back.
++    */
++   constexpr void disable_metric(metric_flag f)
++   {
++      metric_flags &= ~static_cast<uint8_t>(f);
++   }
++
+    std::string to_string() const
+    {
+ #define ALGO_STR(algo_name)                                                                                            \
+@@ -1158,6 +1168,13 @@ struct tu_autotune::rp_history {
+     private:
+       exponential_average<uint32_t> mean_samples_passed;
+ 
++      /* Whether some instance of this render pass has drawn with the destination read:
++       * blending on, or a logic op that reads it (tu_calc_bandwidth).  Sticky, because the
++       * counter is programmed before the draws that would show it, so when the answer turns
++       * out to be yes the only correction available is to measure from here on.
++       */
++      std::atomic<bool> any_draw_reads_dst;
++
+       /* GMEM overhead to charge per draw call per extra tile, in the model units
+        * (bytes) the terms of get_optimal_mode are counted in.  Where the number comes
+        * from is written there.
+@@ -1165,6 +1182,24 @@ struct tu_autotune::rp_history {
+       static constexpr uint64_t TILE_REPLAY_BANDWIDTH = 2ull << 20;
+ 
+     public:
++      bandwidth_algo(): any_draw_reads_dst(false)
++      {
++      }
++
++      /* The two questions the gate in tu_autotune::get_optimal_mode asks.  Relaxed on
++       * purpose: the state only decides whether to program the counter, so a race costs one
++       * sampled or one blind render pass, never a mode the model would not have answered.
++       */
++      bool any_draw_reads_dst_seen() const
++      {
++         return any_draw_reads_dst.load(std::memory_order_relaxed);
++      }
++
++      void note_draw_reads_dst()
++      {
++         any_draw_reads_dst.store(true, std::memory_order_relaxed);
++      }
++
+       void update(uint32_t samples)
+       {
+          mean_samples_passed.add(samples);
+@@ -1335,13 +1370,14 @@ struct tu_autotune::rp_history {
+             ", render_areas[0]=%" PRIu32 "x%" PRIu32 ", sysmem_bandwidth_per_pixel=%" PRIu32
+             ", gmem_bandwidth_per_pixel=%" PRIu32 ", sysmem_bandwidth=%" PRIu64 ", gmem_bandwidth=%" PRIu64
+             ", vsc_tile_count=%" PRIu32 ", tile_replay_bandwidth=%" PRIu64
+-            ", coalesced_rmw_bandwidth=%" PRIu64,
++            ", coalesced_rmw_bandwidth=%" PRIu64 ", rmw_bandwidth_per_sample=%" PRIu32,
+             history.hash, rp_state->drawcall_count, render_mode_str(mode), mean_samples,
+             static_cast<float>(rp_state->drawcall_bandwidth_per_sample_sum) / rp_state->drawcall_count,
+             total_draw_call_bandwidth,
+             extent.width, extent.height, pass->sysmem_bandwidth_per_pixel, pass->gmem_bandwidth_per_pixel,
+             sysmem_bandwidth, gmem_bandwidth, vsc_tile_count, tile_replay_bandwidth,
+-            coalesced_rmw_bandwidth);
++            coalesced_rmw_bandwidth,
++            rp_state->drawcall_rmw_bandwidth_per_sample_sum / MAX2(rp_state->drawcall_count, 1u));
+ 
+          return mode;
+       }
+@@ -2286,6 +2322,51 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+          history.preempt_optimize.mark_as_latency_sensitive();
+       }
+    }
++
++   /* The samples counter feeds exactly one term of the bandwidth model once the read-modify-write
++    * credit is on.  With S and G the attachment traffic of this pass, D the draw traffic, R the
++    * tile-replay charge and C the credit for the destination reads the pass repeats per pixel,
++    *
++    *    sysmem = S + D          gmem = markup * G + D - C + R
++    *    C = MIN2(2 * (mean_samples - pixels) * rmw_per_sample, D)
++    *
++    * D sits on both sides and cancels, so the counter reaches the answer only through C.  And C is
++    * a product of rmw_per_sample, which is not a measurement: tu_calc_bandwidth counts a
++    * destination read only for an attachment that is blended or read back by a logic op, so a draw
++    * that just overwrites adds nothing to it.  For a render pass whose recorded draws are all of
++    * that kind, C is zero for every value the counter could return and the pair of CP_EVENT_WRITE7
++    * that measures it cannot change this pass's answer, so the metric is dropped.
++    *
++    * That is the half of the question results/rp-mode-feature.log left open: a static bound towards
++    * SYSMEM was unsound there because the credit grows with the same counter the bound would skip,
++    * and here the credit grows with nothing.  The other direction, skipping a pass that is already
++    * GMEM without the counter, is what results/rp-mode-counter-skip.log scored at 0 of 712 and
++    * results/rp-samples-skip-score.log at 0 of 880: it needs the attachment term to outweigh the
++    * tile charge, which no measured shape does.  This one needs only a pipeline that blends
++    * nowhere, and it says nothing about the markup constant.
++    *
++    * Two things the argument needs:
++    *
++    *  - the credit arm.  In the one GMEM_RMW_COALESCE replaces, gmem = (markup * G + D) / 10, D
++    *    does not cancel and the counter decides passes again, so the gate keeps out of it.
++    *  - the flag is per render pass identity and sticky.  Dropping the counter also drops this
++    *    instance's update of mean_samples_passed, and for an identity that blends in only some of
++    *    its instances that would change the average a later blending instance reads.  That is a
++    *    different claim from the one above and is not made here: one instance with a destination
++    *    read puts the counter back for all of them.
++    *
++    * TU_DEBUG=no_samples_skip programs the counter for these passes as before, on one library.
++    * Coverage over the decision streams, and the decisions with and without the gate, are in
++    * results/samples-skip-rmw.log.
++    */
++   if (config.is_enabled(algorithm::BANDWIDTH) && config.test(mod_flag::GMEM_RMW_COALESCE) &&
++       !TU_DEBUG(NO_SAMPLES_SKIP)) {
++      if (rp_state->drawcall_rmw_bandwidth_per_sample_sum > 0)
++         history.bandwidth.note_draw_reads_dst();
++      else if (!history.bandwidth.any_draw_reads_dst_seen())
++         config.disable_metric(metric_flag::SAMPLES);
++   }
++
+    *rp_ctx = cb_ctx.attach_rp_entry(device, std::move(history_handle), config, rp_state->drawcall_count);
+ 
+    if (config.test(mod_flag::PREEMPT_OPTIMIZE) && history.preempt_optimize.is_latency_sensitive()) {
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 07e90e3ddbd..7bc6388559a 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -61,6 +61,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "no_lrz_memo", TU_DEBUG_NO_LRZ_MEMO },
+    { "no_eocb_clean", TU_DEBUG_NO_EOCB_CLEAN },
+    { "no_zero_draw_fast", TU_DEBUG_NO_ZERO_DRAW_FAST },
++   { "no_samples_skip", TU_DEBUG_NO_SAMPLES_SKIP },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index 4bb20b89001..4597b5d9dbb 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -85,6 +85,11 @@ enum tu_debug_flags : uint64_t
+     * from the answer the render pass gives for itself in tu_autotune.cc.
+     */
+    TU_DEBUG_NO_ZERO_DRAW_FAST         = BITFIELD64_BIT(42),
++   /* Program the render-mode autotuner's samples counter for every render pass, including the
++    * ones that cannot earn the read-modify-write credit the counter feeds.  The way back from
++    * the gate in tu_autotune.cc.
++    */
++   TU_DEBUG_NO_SAMPLES_SKIP           = BITFIELD64_BIT(43),
+ };
+ 
+ struct tu_env {

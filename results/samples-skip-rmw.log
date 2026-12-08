@@ -1,0 +1,205 @@
+The samples metric, dropped where it cannot be earned (0074)
+
+Claim. With the read-modify-write credit on (0057/0058, the default), the per-pass samples
+counter reaches the render-mode answer through one term,
+
+    sysmem = S + D          gmem = 1.1 G + D - C + TR
+    C = MIN2(2 * (mean_samples - pixels) * rmw_per_sample, D)
+
+`D` sits on both sides and cancels, so the counter value matters only where `C` is not zero. `C`
+carries `rmw_per_sample` as a factor and that factor is not a measurement: `tu_calc_bandwidth`
+charges it only for an attachment that is blended or read back by a logic op. A render pass whose
+recorded draws are all plain overwrites therefore has `C == 0` for every value the counter could
+return, and the pair of `CP_EVENT_WRITE7` that produces it cannot change the mode. 0074 drops
+`metric_flag::SAMPLES` for those passes.
+
+`TU_DEBUG=no_samples_skip` programs the counter for them as before, which makes every arm below a
+comparison of one `.so` against itself through the environment.
+
+Artefacts
+
+    candidate  Mesa 27.0.0-devel (git-08f2049767), out/cand-0074/libvulkan_freedreno.so
+               sha256 e13a676a3719e97e6b0328b2dc4296a17fd7ab267841fc9d298c5b13b1f3f078
+    baseline   the 27.0.0-devel-p71 line, out/p71/libvulkan_freedreno.so
+               sha256 7827334bf36a4385cb3fceefafbabe9e1598ee6e2fae86c0dd12e666df96bbd8
+    diagnostic same candidate with the autotune bandwidth log compiled in (git-2732a1256d),
+               out/diag-0074-log/libvulkan_freedreno.so
+               sha256 619b5f6013e5709fb1d5bd550055e7c57d29d1f8c3642ff6d8cb0ed78279800c
+    patch      patches/0074-turnip-drop-the-samples-metric-when-no-draw-reads-destination.patch
+               applies cleanly onto the p71 tip 30fde7650ee (git apply --check)
+
+The candidate adds one printed field to the bandwidth log, `rmw_bandwidth_per_sample`, because the
+offline score of the gate's coverage needs it and the captured streams do not carry it.
+
+[1] Coverage: how often the gate's condition holds
+
+    python3 scripts/rp-samples-usefulness.py results/raw/rp-bench/gate0074-dec-s2-on \
+                                             results/raw/rp-bench/gate0074-dec-s3-on
+
+Each stream is one cell grid of a740-rp-bench decided by the candidate's diagnostic build, so the
+field the gate reads is read from the driver, not reconstructed.
+
+    shape 2 (forward pass, colour + depth, nothing blended)  120 decisions
+        credit == 0                                            120 = 100.0%
+        identities that never read the destination             6 of 6, 100% of decisions
+    shape 3 (one blended pass, the case the tiled path is for) 120 decisions
+        credit == 0                                              0 =   0.0%
+        identities that never read the destination             0 of 6
+
+That is the gate's reach on the two shapes that bracket it: every pass of a pass that overwrites,
+no pass of a pass that blends. On the streams captured before the field existed
+(`results/raw/rp-bench/{map-decisions,tile-counts,feature-decisions}`, 880 decisions) coverage can
+only be bounded through the `MIN2(., D)` clamp, which gives 384 of 880 = 43.6% and is a floor, not
+a measurement.
+
+[2] The decisions do not move
+
+Two independent checks, because the claim is that nothing else changes.
+
+On the diagnostic build, the mode sequence of every cell is compared between the gate and
+`TU_DEBUG=no_samples_skip`:
+
+    for f in gate0074-dec-s2-on/*.txt; do diff <(grep -oE "selecting [A-Z]+" "$f") \
+        <(grep -oE "selecting [A-Z]+" "gate0074-dec-s2-off/${f##*/%.*}-off.txt"); done
+
+    shape 2: mode sequences differ in 0 of 24 cells
+    shape 3: mode sequences differ in 0 of 24 cells
+
+On the ship candidate's own command streams, whole runs, both arms, every submit:
+
+    scripts/rp-cs-samples-skip-allsubmits.py     -> results/rp-cs-samples-skip-allsubmits.log
+
+    shape 2  CP_EVENT_WRITE7 per submit  counter 6 8 19 19 19 19 19 19   skip 6 8 17 17 17 17 17 17
+             packet + register-state sequence, counter removed: 8 of 8 submits identical
+    shape 0  CP_EVENT_WRITE7 per submit  counter 6 8 70 70 70 70 70 70   skip 6 8 60 60 60 60 60 60
+             packet + register-state sequence, counter removed: 8 of 8 submits identical
+    shape 3  CP_EVENT_WRITE7 per submit identical in both arms
+             packet + register-state sequence: 8 of 8 identical including the counter
+
+The compared sequence is the packet classes with their dword counts, the registers each packet
+writes, and the per-draw register state cffdump prints at the end. A render pass answered in the
+other mode re-emits its draws once per tile and changes the binning packets, so a sequence that
+matches with the counter removed cannot come from a different mode; and identical per-draw state
+says the two arms cannot be drawing differently.
+
+[3] What the gate removes, packet by packet
+
+    scripts/rp-cs-samples-skip-census.sh        -> results/rp-cs-samples-skip.log
+    CS_OUT=results/rp-cs-samples-skip-control.log RP_ENV="RP_SHAPE=3 ..." ...   -> the control
+
+    shape 2, one decided pass:   CP_EVENT_WRITE7 19 -> 17, total packets 127 -> 125
+                                 one packet class moves, no other class changes
+    shape 3, blended control:    CP_EVENT_WRITE7 20 -> 20, total 138 -> 138, no class moves
+
+The two events per pass are the pair `results/rp-cs-census-smallrp.log` established as the price of
+asking the estimator; here they are removed on the same class of evidence.
+
+One trap worth recording: the repeated-clear workload of that older census now decodes
+byte-identical in both arms with 24 events per pass. Its passes have no draws at all, so 0073
+answers them before the autotuner and the gate is never reached. A null on that workload says
+nothing about the gate, and the census script now says so instead of printing a table of zeros.
+
+[4] What it is worth, with the clock pinned
+
+Same `.so` on both arms, ABBA, 8 rounds x 60 cycles at 320x256, GPU pinned to its top state
+(`scripts/gpu-clock-pin.sh on`, `min_freq` = `max_freq` = 680000000), read with
+
+    python3 scripts/clock-matched-ab.py results/raw/rp-bench/gate0074pin-s0-320x256-d8 ...
+
+    workload                 paired median delta   bootstrap 95% CI   same-side spread  verdict
+    shape 0, d8, 5 passes        -1198 ns (-1.95%)   [-1406, -1094]        416 ns        effect
+    shape 2, d16, 1 pass          -208 ns (-1.26%)     [-261, -156]        287 ns     no effect
+    shape 3, blended control           +0 ns (+0.00%)         [+0, +0]         104 ns        inert
+
+    shape 0: 8 of 8 rounds faster (sign test p = 0.008), 454 of 464 paired cycles faster
+    shape 2: 8 of 8 rounds faster (p = 0.008), 352 of 464 cycles, but the delta is inside the
+             spread of a single arm, so by the rule used in this repo it is not a result
+    shape 3: the gate is inert there by construction, and the measurement agrees exactly
+
+All 16 runs of all three workloads report `dominant_mhz=680 below_top_pct=0.00`, so no round was
+dropped and no arm was served a different clock.
+
+The ship statement is therefore: one decided pass that does not read its destination gets 2 fewer
+`CP_EVENT_WRITE7` for a cost the vehicle cannot resolve at one pass per frame, and a frame of five
+such passes measures 1.95% faster GPU time, outside the run-to-run spread, at a pinned clock.
+Whether 1.95% of a 61 us frame is worth anything in a game is a different question and is not
+claimed here.
+
+[5] Why the first numbers were not admissible, and the pin
+
+The same A/B taken before the pin is kept in `results/raw/rp-bench/gate0074-s*`: its rounds disagree
+about clock state (`r1` baseline `below_top_pct=50.00` against candidate `0.00`), one candidate round
+landed at 85364 ns against a 60 us cluster, and the reported bootstrap interval was a point
+(`[-1093, -1093]`) because it resampled cycles inside one round instead of rounds. That interval was
+not a confidence interval and the direction of the mismatch favoured the candidate, so the numbers
+were quoted on a bias even though they survived the corrected measurement.
+
+Two things came out of fixing it:
+
+  - `scripts/clock-matched-ab.py` reports both arms' clock state per round, drops mismatched
+    rounds, pairs by cycle, and resamples whole rounds in the bootstrap, which is the unit that
+    actually varies.
+  - the clock can be pinned without root. `/sys/class/devfreq/3d00000.gpu/min_freq` is
+    `-rw-rw-r-- root wheel` and the measuring user is in `wheel`, contrary to what
+    `scripts/clock-attribution.py` and audit 12.6 recorded. `scripts/gpu-clock-pin.sh` wraps it,
+    saves the previous value and refuses to nest. It is a host-wide change while it is on, and a
+    number taken under it is not the shipping condition - it isolates the driver effect, it does
+    not prove the effect survives a governor that idles the GPU to 220 MHz.
+
+[6] Correctness
+
+Targeted Vulkan CTS, the curated 953-case list (`cts/caselists/selected-a740.txt`, sha256
+de3c38dc23cb...), base seed 0, pbuffer, candidate and p71 baseline:
+
+    p71       total 953   Pass 572   NotSupported 381   non-pass: none
+    cand-0074 total 953   Pass 572   NotSupported 381   non-pass: none
+    diff      no shared-case status changes
+
+Raw: `results/raw/cts-0074-p71/`, `results/raw/cts-0074-cand0074/`. The list holds 13 renderpass
+cases; it is the same list every candidate of this stack is run against, and the render-mode path is
+covered by the pass-heavy shapes above rather than by the list.
+
+[7] Reach and risk, written down
+
+  - Vulkan-native only. `/usr/share/drirc.d/00-turnip-defaults.conf` forces `prefer_sysmem` for DX
+    engines, so under DXVK/VKD3D the estimator does not run and the gate has nothing to skip. The
+    reach is native Vulkan and Zink.
+  - the flag is per render-pass identity and sticky. Dropping the counter also drops that instance's
+    update of `mean_samples_passed`, so for an identity that blends in only some of its instances a
+    per-instance decision would move the average a later blended instance reads. One instance with a
+    destination read puts the counter back for all of them. The cost of the stickiness is a gated
+    identity that keeps its counter after the first blended instance, which is the safe direction.
+  - inert in the discount arm. Where `GMEM_RMW_COALESCE` is off, `gmem = (1.1 G + D) / 10`, `D` does
+    not cancel and the counter decides passes again; the gate checks the flag and keeps out.
+  - what would break the argument: a future consumer of `mean_samples_passed` for a pass that does
+    not read its destination. Today the metric has exactly two consumers, `emit_rp_start`/
+    `emit_rp_end` and `rp_history::bandwidth.update()`, both keyed on the same bit. A third use of
+    the average - a latency heuristic, a tile-size choice - would need this gate re-examined, not
+    because it becomes wrong but because "the value cannot change the answer" stops being true.
+  - the metric bit can only come off through `config_t::disable_metric()`. `update_metric_flags()`
+    is monotone: it answers "what does this algorithm ask for", never "what does this pass need", so
+    calling it again would put the bit straight back. Any later call site that does recompute the
+    flags silently un-gates the pass.
+
+[8] Not claimed
+
+  - The `11/10` markup is still in the tree, in all three places. The same `C == 0` knowledge makes
+    its test exact - it changes an answer only where `G + TR < S <= 1.1 G + TR` - and that band is
+    empty on everything measured here (0 of 120 shape-2 decisions, 0 of 120 shape-3 decisions, 0 of
+    the 384 scoreable old decisions, and 0 of 57 cells of `results/rp-mode-markup.log`). An empty
+    band on synthetic shapes is not yet a price on a real client, so removal stays unscored and
+    unshipped: it needs a Vulkan-native decision stream from a real application or from CTS.
+  - No FPS claim, and no claim about a game frame. RD dumps are packet evidence.
+  - The `S > 1.1 G + TR` skip (the other direction, a pass already in GMEM) stays closed at 0 of 712
+    and 0 of 880 decisions: `results/rp-mode-counter-skip.log`, `results/rp-samples-skip-score.log`.
+
+Regenerate
+
+    scripts/build-candidate.sh                                   # candidate, SRC=trees/cand-0074
+    scripts/rp-mode-map-decisions.sh                             # [2] diagnostic decisions
+    scripts/rp-cs-samples-skip-census.sh                         # [3] one-submit packet census
+    scripts/rp-cs-samples-skip-allsubmits.py                     # [2] whole-run CS equality
+    scripts/gpu-clock-pin.sh on;  scripts/run-rp-bench-ab.sh ...;  scripts/gpu-clock-pin.sh off
+    python3 scripts/clock-matched-ab.py results/raw/rp-bench/gate0074pin-s0-320x256-d8
+    scripts/run-cts.sh CASEFILE=/var/home/armada/opencode/cts/caselists/selected-a740.txt \
+        ICD=... LABEL=... OUTDIR=<absolute path>                 # [6]

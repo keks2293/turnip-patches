@@ -1,0 +1,43 @@
+Command-stream census: the samples-metric gate removes exactly the counter pair (0074)
+
+Workload: `/var/home/armada/opencode/build/a740-rp-bench`  with `RP_SHAPE=2 RP_W=320 RP_H=256 RP_DRAWS=16 RP_CYCLES=3`.
+Both arms are one .so, and the only difference between them is the gate:
+
+  cand-0074/libvulkan_freedreno.so
+  sha256 e13a676a3719e97e6b0328b2dc4296a17fd7ab267841fc9d298c5b13b1f3f078
+  counter arm: TU_DEBUG=no_samples_skip   skip arm: default
+
+Capture and decode (last submit of the run):
+
+  RP_SHAPE=2 RP_W=320 RP_H=256 RP_DRAWS=16 RP_CYCLES=3 FD_RD_DUMP=enable FD_RD_DUMP_PATH=<dir> /var/home/armada/opencode/build/a740-rp-bench 
+  RNN_PATH=/var/home/armada/opencode/mesa27-src/src/freedreno/registers /var/home/armada/opencode/build/cffdump <dir>/<last submit>.rd
+
+1. CP_EVENT_WRITE7 per cmdstream, in record order (first eight)
+
+   counter  18 1
+   skip     16 1
+
+2. Packet classes the two arms differ in (whole submit):
+
+   CP_EVENT_WRITE7                        19 ->     17  (-2)
+   total packets                         127 ->    125  (-2)
+
+Reading.  The two CP_EVENT_WRITE7 per pass are the pair established in
+results/rp-cs-census-smallrp.log, and they are the only packets that move.  That is both halves
+of the claim at once:
+
+  - the gate does what it says - it stops emitting the samples counter, nothing else;
+  - the decisions are the same in both arms, on the ship candidate's own bytes.  A render pass
+    answered in the other mode re-emits the draws once per tile and changes the binning packets,
+    so a histogram that moves in one class only cannot be a difference of mode.  The diagnostic
+    build says the same thing in words, and results/samples-skip-rmw.log pairs the two.
+
+The blended control (RP_SHAPE=3, the same script with RP_ENV="RP_SHAPE=3 ...") is the other half
+of the correctness argument: there the destination is read, the gate keeps out, and the streams
+come out identical with the counter still in both arms.
+
+What the pair costs in time, measured with the clock state separated, is in
+results/samples-skip-rmw.log.
+
+Raw decoded dumps and histograms: `$outdir` (gitignored; override with CS_OUTDIR).
+Regenerate: scripts/rp-cs-samples-skip-census.sh

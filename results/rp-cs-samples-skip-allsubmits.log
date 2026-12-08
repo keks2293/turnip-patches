@@ -1,0 +1,27 @@
+Whole-run decision equality for the samples-metric gate (0074)
+  ICD   /var/home/armada/opencode/out/cand-0074/freedreno_icd.hostout.json
+  probe /var/home/armada/opencode/build/a740-rp-bench
+
+=== RP_SHAPE=2 RP_W=320 RP_H=256 RP_DRAWS=16 RP_CYCLES=6
+  submits: 8
+  CP_EVENT_WRITE7 per submit   counter: 6 8 19 19 19 19 19 19
+  CP_EVENT_WRITE7 per submit   skip:    6 8 17 17 17 17 17 17
+  packet + register-state sequence identical with the counter removed: 8 of 8
+  packet + register-state sequence identical with the counter compared: 2 of 8
+      submit 2: first difference at token 264: REGW RB_SAMPLE_COUNTER_CNTL vs PKT CP_INDIRECT_BUFFER 4d
+
+=== RP_SHAPE=0 RP_W=320 RP_H=256 RP_DRAWS=8 RP_CYCLES=6
+  submits: 8
+  CP_EVENT_WRITE7 per submit   counter: 6 8 70 70 70 70 70 70
+  CP_EVENT_WRITE7 per submit   skip:    6 8 60 60 60 60 60 60
+  packet + register-state sequence identical with the counter removed: 8 of 8
+  packet + register-state sequence identical with the counter compared: 2 of 8
+      submit 2: first difference at token 264: REGW RB_SAMPLE_COUNTER_CNTL vs PKT CP_INDIRECT_BUFFER 4d
+
+=== RP_SHAPE=3 RP_W=320 RP_H=256 RP_DRAWS=16 RP_CYCLES=6
+  submits: 8
+  CP_EVENT_WRITE7 per submit   counter: 6 8 16 16 21 21 21 21
+  CP_EVENT_WRITE7 per submit   skip:    6 8 16 16 21 21 21 21
+  packet + register-state sequence identical with the counter removed: 8 of 8
+  packet + register-state sequence identical with the counter compared: 8 of 8
+

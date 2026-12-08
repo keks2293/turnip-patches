@@ -21,15 +21,39 @@ the tile-replay charge:
       SYSMEM <=> S <= 1.1 G + TR - 0.9 D
       Again a larger counter value can only push towards GMEM, so blind-GMEM is final.
 
-Both arms give the same rule, stated without the counter value:
+RULE 1 - the pass is in GMEM before the counter is read.  Both arms give the same rule,
+stated without the counter value:
 
       useless  <=>  S > 1.1 G + TR
 
 Which is readable from the driver's own printed line.  With the printed S, G and pixels,
-`1.1 G + TR` is reconstructed rather than read out of `gmem_bandwidth`, because that
-field already carries the draw traffic and the credit of the frame it was printed for.
+`1.1 G + TR` is reconstructed rather than read out of `gmem_bandwidth`, because that field
+already carries the draw traffic and the credit of the frame it was printed for.
 
-The second thing reported is how long a decision takes to stop moving: the logs are in
+RULE 2 - the pass cannot earn the credit at all.  The credit is
+
+      C = MIN2(2 * (mean_samples - pixels) * rmw_per_sample, D)
+
+and `rmw_per_sample` is not a measurement: `tu_calc_bandwidth` charges it only for an
+attachment that is blended or read back by a logic op.  A pass whose draws are all plain
+overwrites has C == 0 for every value the counter can return, and with D cancelling the
+answer does not depend on the counter at all.  This is the condition the gate in
+`tu_autotune::get_optimal_mode` implements; the scorer reports its coverage.  Two routes
+to it, in order of strength: the printed `rmw_bandwidth_per_sample`, and - for the streams
+captured before that field existed - `total_draw_call_bandwidth == 0`, which bounds C by 0
+through the MIN2.
+
+THE MARKUP QUESTION.  The same C == 0 knowledge decides a second thing: where the credit
+is zero the comparison is `S <= 1.1 G + TR` against `S <= G + TR`, so the 11/10 penalty
+changes the answer exactly for
+
+      G + TR  <  S  <=  1.1 G + TR
+
+results/rp-mode-markup.log scored this on 57 cells and found none; the count here is the
+same test over every captured decision stream, and on the old streams it can only be made
+where C is bounded to 0 by the second route, which is reported as such.
+
+The third thing reported is how long a decision takes to stop moving: the logs are in
 record order, so for each render pass identity the index of the last mode change tells
 how many frames a "stop sampling once stable" rule would have to wait.  It is the
 ceiling of that rule, measured on data nobody collected for it.
@@ -59,6 +83,7 @@ RE_FIELD = {
     "tiles": re.compile(r"vsc_tile_count=(\d+)"),
     "tile_replay": re.compile(r"tile_replay_bandwidth=(\d+)"),
     "coalesced": re.compile(r"coalesced_rmw_bandwidth=(\d+)"),
+    "rmw_pp": re.compile(r"rmw_bandwidth_per_sample=(\d+)"),
 }
 RE_AREA = re.compile(r"render_areas\[0\]=(\d+)x(\d+)")
 
@@ -89,6 +114,20 @@ def decisions(path: pathlib.Path):
         yield d
 
 
+def terms(d):
+    """(S, G, TR) from one printed decision, or None when the line lacks a field.
+
+    Pixels come from render_areas[0], as the estimator's own log prints them, so a
+    multiview pass has S and G understated against a TR that does not scale with views.
+    Rule 1 and the markup band are both comparisons of S against G + TR, so the bias goes
+    the same way in both and the counts below are conservative for multiview passes.
+    """
+    if None in (d["sysmem_pp"], d["gmem_pp"], d["pixels"]):
+        return None
+    px = d["pixels"]
+    return d["sysmem_pp"] * px, d["gmem_pp"] * px, d["tile_replay"] or 0
+
+
 def blind_gmem_margin(d):
     """S / (1.1 G + TR), or None when the line lacks the fields to build it.
 
@@ -96,15 +135,11 @@ def blind_gmem_margin(d):
     value leaves it there (the credit can only lower the GMEM side), so its counter
     cannot change the answer.  Exactly 1 or below means the counter decides.
     """
-    if None in (d["sysmem_pp"], d["gmem_pp"], d["pixels"]):
+    t = terms(d)
+    if t is None:
         return None
-    pixels = d["pixels"]
-    s = d["sysmem_pp"] * pixels
-    g11 = d["gmem_pp"] * pixels * 11 // 10
-    # TR is printed from the build that charges it; where it is not, the build either
-    # does not charge it or tiles is 1, and TR = 0 is the only reading available.
-    tr = d["tile_replay"] or 0
-    denom = g11 + tr
+    s, g, tr = t
+    denom = g * 11 // 10 + tr
     if denom == 0:
         # No attachment traffic on either side: GMEM only answers on its own if there is
         # sysmem traffic to avoid, and a pass with none on both sides is decided by the
@@ -116,6 +151,34 @@ def blind_gmem_margin(d):
 def useless(d):
     margin = blind_gmem_margin(d)
     return None if margin is None else margin > 1.0
+
+
+def credit_zero(d):
+    """True/False when the coalesced credit is provably zero, None when the log cannot say.
+
+    Rule 2's condition.  `rmw_bandwidth_per_sample == 0` says it directly.  Where that field
+    is not in the log, `total_draw_call_bandwidth == 0` says it through MIN2(., D).
+    """
+    if d.get("rmw_pp") is not None:
+        return d["rmw_pp"] == 0
+    if d["drawcall_bw"] == 0:
+        return True
+    return None
+
+
+def markup_flip(d):
+    """Does dropping the 11/10 markup change this pass's answer?  None if C is unknown.
+
+    Only a pass with C == 0 can be scored: with a credit, removing the markup and the
+    credit trade against each other (results/rp-mode-markup.log measures the trade).
+    """
+    if credit_zero(d) is None:
+        return None
+    t = terms(d)
+    if t is None:
+        return None
+    s, g, tr = t
+    return (s <= g * 11 // 10 + tr) != (s <= g + tr)
 
 
 def main():
@@ -136,6 +199,7 @@ def main():
     ratios = []
     mix = defaultdict(int)
     per_file = []
+    identity = defaultdict(lambda: {"n": 0, "rmw": 0})
     for f in files:
         rows = list(decisions(f))
         if not rows:
@@ -144,10 +208,22 @@ def main():
         blind = sum(1 for d in rows if d["mean_samples"] == 0)
         known = [d for d in rows if useless(d) is not None]
         skip = sum(1 for d in known if useless(d))
+        # rule 2: the credit cannot be earned, so the counter cannot matter
+        c_zero = [d for d in rows if credit_zero(d) is True]
+        c_known = [d for d in rows if credit_zero(d) is not None]
+        flips = [d for d in rows if markup_flip(d) is True]
         for d in known:
             ratios.append(blind_gmem_margin(d))
             tot["tr"] += 1 if d["tile_replay"] else 0
             mix[f"{d['sysmem_pp']}:{d['gmem_pp']}"] += 1
+        for d in rows:
+            # Keyed per log directory: the identity is the tuner's hash, and the same
+            # shape in two runs is the same identity there, so merging across runs would
+            # understate the "never reads the destination" class.
+            e = identity[(f.parent.name, d["hash"])]
+            e["n"] += 1
+            if (d.get("rmw_pp") or 0) > 0 or d["drawcall_bw"] > 0:
+                e["rmw"] += 1
         # last index at which any identity changed its mind, in units of that
         # identity's own decision count
         seen = {}
@@ -164,35 +240,48 @@ def main():
         tot["blind"] += blind
         tot["scored"] += len(known)
         tot["useless"] += skip
+        tot["c_zero"] += len(c_zero)
+        tot["c_known"] += len(c_known)
+        tot["c_rmw"] += sum(1 for d in rows if d.get("rmw_pp") is not None)
+        tot["flips"] += len(flips)
         try:
             shown = str(f.relative_to(repo))
         except ValueError:
             shown = str(f)  # a hand-made or out-of-repo log is scored the same way
-        per_file.append((shown, n, blind, len(known), skip))
+        per_file.append((shown, n, blind, len(known), skip, len(c_zero), len(flips)))
 
-    print(f"{'file':<58} {'dec':>6} {'blind':>6} {'scored':>7} {'useless':>8} {'%useless':>9}")
-    for name, n, blind, known, skip in per_file:
-        pct = 100.0 * skip / known if known else 0.0
-        print(f"{name:<58} {n:>6} {blind:>6} {known:>7} {skip:>8} {pct:>8.1f}%")
+    print(f"{'file':<58} {'dec':>6} {'blind':>6} {'scored':>7} {'useless':>8} {'noCred':>7} {'markup':>7}")
+    for name, n, blind, known, skip, no_cred, flips in per_file:
+        print(f"{name:<58} {n:>6} {blind:>6} {known:>7} {skip:>8} {no_cred:>7} {flips:>7}")
 
     scored = tot["scored"]
+    dec = tot["decisions"]
     print()
-    # The ratio that decides it.  A pass can only ever skip its counter when the ratio
+    # The ratio that decides rule 1.  A pass can only ever skip its counter when the ratio
     # is above 1, so the maximum over a workload says how far from that the shapes are,
     # and a 0.0% with a maximum of 0.9 means "not close", not "not sampled".
     if ratios:
         ratios.sort()
         print(f"S / (1.1 G + TR) over the scored decisions: min {ratios[0]:.3f} "
-              f"median {ratios[len(ratios) // 2]:.3f} max {ratios[-1]:.3f}   (skip needs > 1)")
+              f"median {ratios[len(ratios) // 2]:.3f} max {ratios[-1]:.3f}   (rule 1 needs > 1)")
         print(f"decisions with the tile-replay charge on: {tot['tr']} of {scored}")
         print(f"attachment mixes seen (sysmem_pp:gmem_pp): "
               + ", ".join(f"{k} x{v}" for k, v in sorted(mix.items(), key=lambda kv: -kv[1])[:8]))
-    print(f"decisions {tot['decisions']}  scored {scored}  blind (mean_samples=0) {tot['blind']}")
+    print(f"decisions {dec}  scored {scored}  blind (mean_samples=0) {tot['blind']}")
     if scored:
-        print(f"counter cannot change the answer: {tot['useless']} of {scored} "
-              f"= {100.0 * tot['useless'] / scored:.1f}%")
+        print(f"rule 1, S > 1.1 G + TR: counter cannot change the answer: "
+              f"{tot['useless']} of {scored} = {100.0 * tot['useless'] / scored:.1f}%")
     else:
         print("no line could be scored: the fields above are missing from these logs")
+    if dec:
+        print(f"rule 2, credit == 0: {tot['c_zero']} of {dec} = {100.0 * tot['c_zero'] / dec:.1f}%  "
+              f"(credit known for {tot['c_known']}, of which by the rmw field for {tot['c_rmw']})")
+        never = [e for e in identity.values() if e["rmw"] == 0]
+        dn = sum(e["n"] for e in never)
+        print(f"  identities that never read the destination: {len(never)} of {len(identity)}, "
+              f"carrying {dn} of {dec} decisions = {100.0 * dn / dec:.1f}%")
+        print(f"the 11/10 markup changes the answer: {tot['flips']} of "
+              f"{tot['c_zero'] if tot['c_zero'] else dec} scoreable decisions")
 
     print()
     print("last frame in which an identity still changed its mode (the wait a")
