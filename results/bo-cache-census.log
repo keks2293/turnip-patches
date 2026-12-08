@@ -134,13 +134,107 @@ No patch.
 The open half is the bind: 24 us to bind 16 KiB is a fixed cost per object, so
 anything that reduces the number of objects (bigger suballocated pools, batched bind
 ops) buys that 24 us each.  That is a different candidate from a reuse cache and it
-is on the backlog as such.
+is on the backlog as such.  Sec. 5 prices it and closes it.
+
+## 5. The bind, priced as a function of the ioctl's array form
+
+Section 4 left one half open: the bind is 85% of an allocation, the uapi takes an array of ops
+(`drm_msm_vm_bind.nr_ops`) and the sparse path already uses it (`tu_submit_cmd_streams()` builds
+the array, `qsort`s it, sends `nr_ops = N`), while `tu_map_vm_bind()` - the map every object takes -
+sends `nr_ops = 1`.  Whether the array form would be worth a patch depends on how much of the 24 us
+is per-ioctl and how much is per-op, and the two scale differently.  `patches/diag/0036-` adds
+`bind_batch_bench()` to the counting build: it binds 64 objects the driver never uses, on the
+device's own `MSM_SUBMITQUEUE_VM_BIND` queue, in groups of N ops per ioctl, and unmaps them again,
+so the driver's own binding path is untouched.  Run with `scripts/bind-batch-bench.sh`; GPU at
+680 MHz, bench pinned to cpu 3, best of 5, ns per object:
+
+| object | layout | N=1 | 2 | 4 | 8 | 16 | 32 | 64 |
+|---|---|---|---|---|---|---|---|---|
+| 16 KiB | contig iova | 22 946 | 21 141 | 19 475 | 18 518 | 17 889 | 17 672 | 17 377 |
+| 16 KiB | one iova per object | 24 927 | 21 543 | 18 566 | 18 063 | 18 206 | 17 927 | 17 584 |
+| 64 KiB | contig iova | 35 266 | 32 830 | 29 116 | 29 297 | 29 476 | 29 822 | 28 961 |
+| 64 KiB | one iova per object | 33 675 | 32 096 | 30 772 | 30 254 | 29 365 | 29 357 | 29 324 |
+
+The two layouts agree, so the kernel's page-table estimate (the reason for the `qsort`) is not what
+makes a batch cheap here.  The table is one process; the fence rows below are another process of the
+same build in the same session, and the two agree to within 2.3 us at `nr_ops=1` (22.9 against
+25.2 us at 16 KiB), so deltas are quoted only within one process.  What the table says:
+
+- Batching recovers a bounded amount and then stops: 22.9 -> 17.4 us at 16 KiB (-24%), 35.3 -> 29.0
+  at 64 KiB (-18%).  From N=8 on the curve is flat, so the remaining cost is charged per op, not per
+  ioctl.
+- The per-op part is size-dependent.  The flat ends are 17.4 us at 4 pages and 29.0 us at 16 pages:
+  0.965 us per 4 KiB page and 13.5 us fixed per op.  That model predicts the 1 MiB row of sec. 3 -
+  13.5 + 256 x 0.965 = 260.6 us against the 265.6 us measured by the step timer - to within 2%, and
+  the 256 KiB row (13.5 + 64 x 0.965 = 75.3 us) against 79.5 us.  Fitting the same straight line to
+  the second process lands 10% low on the 1 MiB row, so the split between fixed and per-page is good
+  to about a microsecond; the two totals it has to explain are measured directly either way.  The map
+  is a per-page cost plus a per-object cost, both inside the kernel.
+- The fence is the other part of the per-ioctl cost, and it is not spare.  `BO_CENSUS_BATCH=nofence`
+  answers the same 64 objects without `MSM_VM_BIND_FENCE_FD_OUT`: 21.4 us at 16 KiB against 25.2 us
+  in the same run with it, 33.9 against 36.2 at 64 KiB - so 3.8 us per map, while at N=64 the
+  difference is 0.3 us, which is what one fence per ioctl looks like when amortised.  The driver
+  cannot use that 3.8 us: `tu_map_vm_bind()` stores the returned fd in `dev->vm_bind_fence_fd`
+  (`tu_knl_drm_msm.cc:461`) and the submit passes it as its in-fence (`:1084`, `:1155`, `:1256`), so
+  a map without a fence would not be waited for by the next submit.
+
+Adding the pieces inside the second process, at 16 KiB: 17 617 ns of per-op kernel work (the N=64
+answer, fence off) + 3 743 ns of ioctl entry (21 360 - 17 617) + 3 860 ns of fence (25 220 - 21 360)
+= 25 220 ns, which is what the fence-on `nr_ops=1` row measures.  So the whole prize of an
+array-form eager bind is those ~7.6 us of ioctl entry plus fence, and only for objects that are bound
+back to back.
+
+### Verdict on the bind
+
+Closed, no patch, for three reasons that are each independent:
+
+1. The eager path cannot batch.  `vkAllocateMemory` must return memory that is already bound, and it
+   allocates one object.  Batching would mean deferring binds or pre-binding a pool, i.e. changing
+   object lifetime, in a mode where the kernel does not try to recover from GPU faults
+   (`MSM_PARAM_EN_VM_BIND` in the uapi) and `tu_map_vm_bind()` already declares the device lost when
+   a map fails.
+2. The ceiling is ~7 us of a 25 us map at 16 KiB, against 13.7 us + ~1 us/page that no userspace
+   arrangement removes.
+3. The volume is not there.  Sec. 2 measures churn 0 objects per unit and `gem_close` 0 on all three
+   workloads; the totals (15-72) are warmup.  A saving that applies only to bind bursts is a
+   load-time saving, and this driver's ledger records per-frame work.
+
+What would still be worth measuring, if the bind ever becomes a complaint from an application: bind
+bursts, not steady state.  Nothing in the shapes we have shows one.
+
+## 6. The ceiling of a wider recycle cache, counted rather than estimated
+
+The same diagnostic answers the other open question of sec. 4 from the inside.  `tu_suballoc_bo_free()`
+keeps one reusable BO (`tu_suballoc.h:29` `cached_bo`), so what a wider cache - Intel's bucketed
+free lists are the model - could ever recover is exactly the sum of the ways that one slot loses an
+object.  The counters print them per suballocator, for the three workloads of sec. 2:
+
+| workload | suballocator | reuse hit | too small | rollover release | last-ref lost with full slot | bytes lost |
+|---|---|---|---|---|---|---|
+| `rp` (64 x 5-pass frames) | `autotune_suballoc` | 0 | 0 | 0 | 0 | 0 KiB |
+| `cmdcost-renderpass` (1800 cb lifecycles) | `autotune_suballoc` | 0 | 0 | 0 | 0 | 0 KiB |
+| `candidates-cmdbuf` (200 x 32 re-recorded) | `autotune_suballoc` | 2 | 0 | 3 | 0 | 0 KiB |
+| all three | - | | | | `ceiling_of_wider_cache` = **0** | 0 KiB |
+
+Zero, because the one case a wider cache would catch never happens: `tu_suballoc_bo_free()` moves a
+BO with refcount 1 into `cached_bo` whenever the slot is empty, and `slot_full_lost` counts exactly
+the frees where the last reference is dropped while `cached_bo` is occupied.  The `live_ref` column
+is the refcount-1-is-false frees, which no cache can keep - someone else still holds the object.
+
+Where the recycler is exercised at all it is already catching what there is to catch:
+`candidates-cmdbuf` rolls over three times (a request does not fit the current suballoc BO, so that
+BO is finished) and two of the three take the cached BO, the exception being the first rollover, with
+nothing cached yet.  `too_small` is 0 everywhere, so a cached object has never been rejected for
+size - the other way a wider cache could have helped.  Same verdict as the churn table, with the
+mechanism named instead of assumed.
 
 ## Files
 
 - `scripts/bo-census.sh` - the churn table.
+- `scripts/bind-batch-bench.sh` - the bind price table of sec. 5.
 - `tests/a740-mem-alloc-cost.c` - the price table; VVL-clean (0 errors, MAC_ITERS=20).
 - `trees/diag-bo` (`out/diag-bo`) - the counting build: p70 plus
   "diagnostic: census GEM new/close ioctls per object kind",
   "diagnostic: census also dumps at process exit and reports the per-interval delta",
-  and the per-step timers.  Never ship it (docs/release.md checklist 1).
+  the per-step timers, and `patches/diag/0036-bo-recycler-counts-and-bind-bench.patch`
+  (the recycler counters and `bind_batch_bench()`).  Never ship it (docs/release.md checklist 1).

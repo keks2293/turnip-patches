@@ -1,0 +1,609 @@
+diagnostic: count how the suballoc recycler loses a BO, and price the VM_BIND array form
+
+Two counters and one bench, both to answer a question the ship line cannot.
+
+tu_suballoc_bo_free() keeps one reusable BO, so the ceiling of any wider recycle
+cache (Intel's bucketed free lists) is the sum of the ways that one slot loses an
+object: the cached BO is too small for the next request, the current BO is
+exhausted and finished, or the last reference is dropped while the slot is taken.
+The table prints those three per suballocator plus the bytes lost, so a wider
+cache can be judged against a number instead of against an impression.
+
+bind_batch_bench() binds 64 objects the driver never uses on the driver's own
+VM_BIND queue in groups of N ops per ioctl, in two iova layouts, and unmaps them
+again.  tu_bo_init() maps every object with its own ioctl, and the step census
+says that call is 85% of an allocation; whether the array form the uapi offers
+(and the sparse path already uses) would recover it depends on how much of the
+time is ioctl entry and how much is per-op work.  Run at the first successful
+object allocation rather than at device init: util_vma_heap_init() happens after
+the KMD's device_init() in tu_device_init(), so dev->vma is not a heap yet there,
+which is measured - calling it from there faults.
+
+
+diagnostic: the bind bench can also answer without a fence fd
+
+The fence tu_map_vm_bind() asks for is not spare: the fd it gets back becomes the
+in-fence of the next submit (tu_knl_drm_msm.cc:1084, :1155, :1256), so the driver
+cannot drop it.  Its price is still the only part of a map's fixed cost that does
+not scale with the mapping, so BO_CENSUS_BATCH=nofence prints it next to the ones
+that keep it.
+
+
+diff --git a/src/freedreno/vulkan/tu_knl_drm_msm.cc b/src/freedreno/vulkan/tu_knl_drm_msm.cc
+index 0404bc8152c..f15b7dac9c9 100644
+--- a/src/freedreno/vulkan/tu_knl_drm_msm.cc
++++ b/src/freedreno/vulkan/tu_knl_drm_msm.cc
+@@ -44,6 +44,14 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ 
++#include "c11/threads.h"
++#include "util/macros.h"
++#include "util/os_time.h"
++
++/* Defined in tu_suballoc.cc (diagnostic build only). */
++void
++tu_suballoc_diag_dump(void);
++
+ namespace {
+ 
+ struct bo_census_row {
+@@ -186,6 +194,88 @@ census_dump_wanted(void)
+    return on;
+ }
+ 
++/* Per-step cost of one allocation.  vkAllocateMemory measured 27.8 us for a 16 KiB
++ * device-local object and 286 us for a 1 MiB one (tests/a740-mem-alloc-cost.c), which is
++ * far more than a GEM_NEW ioctl round trip, and it grows with size - so the cost is
++ * somewhere in the steps below, not in one ioctl.  Summed per size class and averaged at
++ * dump time.
++ */
++enum census_step {
++   CENSUS_STEP_IOVA = 0,
++   CENSUS_STEP_GEM_NEW,
++   CENSUS_STEP_BO_INIT,
++   CENSUS_STEP_SET_NAME,
++   CENSUS_STEP_MAP_SYNC,
++   CENSUS_STEP_COUNT,
++};
++
++struct census_size_class {
++   const char *label;
++   uint64_t max_size;
++   uint64_t n;
++   uint64_t ns[CENSUS_STEP_COUNT];
++};
++
++census_size_class g_classes[] = {
++   { "<=16K", 16 * 1024ull, 0, { 0 } },
++   { "<=64K", 64 * 1024ull, 0, { 0 } },
++   { "<=256K", 256 * 1024ull, 0, { 0 } },
++   { "<=1M", 1024 * 1024ull, 0, { 0 } },
++   { ">1M", ~0ull, 0, { 0 } },
++};
++
++census_size_class *
++census_class(uint64_t size)
++{
++   for (auto &c : g_classes) {
++      if (size <= c.max_size)
++         return &c;
++   }
++   return &g_classes[ARRAY_SIZE(g_classes) - 1];
++}
++
++void
++census_step_begin(int64_t *t)
++{
++   *t = os_time_get_nano();
++}
++
++void
++census_step_end(census_size_class *cls, enum census_step step, int64_t t0)
++{
++   cls->ns[step] += (uint64_t) (os_time_get_nano() - t0);
++}
++
++void
++census_step_add_count(uint64_t size)
++{
++   census_class(size)->n++;
++}
++
++void
++census_steps_dump(void)
++{
++   static const char *names[CENSUS_STEP_COUNT] = {
++      "iova", "gem_new", "bo_init", "set_name", "map+sync",
++   };
++
++   for (const auto &c : g_classes) {
++      if (!c.n)
++         continue;
++      fprintf(stderr, "bo-steps: %-6s n=%-7" PRIu64, c.label, c.n);
++      uint64_t total = 0;
++      for (unsigned s = 0; s < CENSUS_STEP_COUNT; s++)
++         total += c.ns[s];
++      fprintf(stderr, " total_us=%.1f", total / 1000.0 / c.n);
++      for (unsigned s = 0; s < CENSUS_STEP_COUNT; s++) {
++         fprintf(stderr, "  %s=%.1f", names[s],
++                 c.ns[s] / 1000.0 / c.n);
++      }
++      fprintf(stderr, "\n");
++   }
++   fflush(stderr);
++}
++
+ /* Benches that exit() without vkDestroyDevice (a740-rp-bench.c is one) would otherwise
+  * print nothing, so the table is also emitted when the process tears down.
+  */
+@@ -195,6 +285,8 @@ void
+ census_atexit(void)
+ {
+    census_dump("atexit");
++   census_steps_dump();
++   tu_suballoc_diag_dump();
+ }
+ 
+ /* Dump once every N GEM_NEW calls when BO_CENSUS_DUMP is set: a steady per-N count is
+@@ -248,6 +340,10 @@ tu_drm_set_debuginfo(int fd)
+    msm_common_set_debuginfo(fd, MSM_PIPE_3D0);
+ }
+ 
++/* DIAGNOSTIC ONLY - defined below, after the iova helpers it uses. */
++static void
++bind_batch_bench(struct tu_device *dev);
++
+ static VkResult
+ msm_device_init(struct tu_device *dev)
+ {
+@@ -302,6 +398,12 @@ msm_device_init(struct tu_device *dev)
+ static void
+ msm_device_finish(struct tu_device *dev)
+ {
++   fprintf(stderr,
++           "bo-census: path has_vm_bind=%d has_set_iova=%d "
++           "has_cached_coherent=%d\n",
++           (int) dev->physical_device->has_vm_bind,
++           (int) dev->physical_device->has_set_iova,
++           (int) dev->physical_device->has_cached_coherent_memory);
+    census_dump("device_finish");
+    close(dev->fd);
+ }
+@@ -763,6 +865,194 @@ tu_free_iova(struct tu_device *dev,
+    msm_vma_unlock(dev);
+ }
+ 
++/* DIAGNOSTIC ONLY (trees/diag-bo).  The price of one MSM_VM_BIND_OP_MAP as a function of how
++ * many ops one ioctl carries.
++ *
++ * Why this exists: tu_bo_init() maps every object with its own DRM_MSM_VM_BIND ioctl
++ * (tu_map_vm_bind() sends .nr_ops = 1), and the step census says that single call is 24.1 us of
++ * a 28.5 us vkAllocateMemory at 16 KiB and 265.6 us of a 270.2 us one at 1 MiB.  The uapi takes
++ * an array (drm_msm_vm_bind.nr_ops) and the sparse path already uses it.  Whether the array form
++ * would be cheaper for the eager path depends on how much of that time is ioctl entry and
++ * per-op bookkeeping, and how much is page-table work that scales with the mapping - the two
++ * scale differently and only a measurement separates them.
++ *
++ * It binds objects the driver never uses, on the driver's own VM_BIND queue, with the same fence
++ * flag the real map uses, and unmaps them again; nothing in the driver's own binding path
++ * changes.  Two layouts, printed separately, because the kernel pre-allocates page-table memory
++ * from an estimate that is only tight when neighbouring ops are contiguous (that is what the
++ * qsort in tu_submit_cmd_streams is for): "contig" slices one iova range, which is the best a
++ * batch can get, "scatter" takes each object's iova from the allocator, which is what churn does.
++ *
++ *   BO_CENSUS_BATCH=1            contiguous iova ranges
++ *   BO_CENSUS_BATCH=scatter      one allocator call per object
++ */
++static void
++bind_batch_bench(struct tu_device *dev)
++{
++   const char *env = getenv("BO_CENSUS_BATCH");
++   if (!env)
++      return;
++
++   if (!dev->physical_device->has_vm_bind) {
++      fprintf(stderr, "bind-bench: no vm_bind on this path, nothing to measure\n");
++      return;
++   }
++
++   const bool scatter = strstr(env, "scatter") != NULL;
++   /* MSM_VM_BIND_FENCE_FD_OUT is what tu_map_vm_bind() always asks for and the fd it gets back is
++    * the in-fence of the next submit (tu_knl_drm_msm.cc:1084-1256), so the driver cannot drop it -
++    * but the price of one syncobj plus one fd install per map is worth knowing, because it is the
++    * only part of the fixed cost of a map that does not scale with the mapping.
++    */
++   const bool nofence = strstr(env, "nofence") != NULL;
++   const uint32_t sizes[] = { 16384, 65536 };
++   const unsigned batches[] = { 1, 2, 4, 8, 16, 32, 64 };
++   const unsigned n = 64;
++   const unsigned reps = 5;
++
++   for (uint32_t size : sizes) {
++      for (unsigned b : batches) {
++         double best_per_obj = 0.0;
++         int64_t best_total = 0;
++         bool ran = false;
++
++         for (unsigned rep = 0; rep < reps; rep++) {
++            uint32_t handles[64] = {};
++            uint64_t iovas[64] = {};
++            struct drm_msm_vm_bind_op ops[64] = {};
++            uint64_t base = 0;
++            unsigned made = 0;
++            bool ok = true;
++
++            if (!scatter &&
++                tu_allocate_iova(dev, 0, (uint64_t)size * n, 4096, 0,
++                                static_cast<enum tu_bo_alloc_flags>(0), &base))
++               ok = false;
++
++            while (ok && made < n) {
++               if (scatter &&
++                   tu_allocate_iova(dev, 0, size, 4096, 0,
++                      static_cast<enum tu_bo_alloc_flags>(0), &iovas[made])) {
++                  ok = false;
++                  break;
++               }
++               if (!scatter)
++                  iovas[made] = base + (uint64_t)size * made;
++
++               if (msm_common_gem_new(dev->fd, size,
++                                      MSM_BO_WC | MSM_BO_NO_SHARE,
++                                      &handles[made])) {
++                  ok = false;
++                  break;
++               }
++
++               ops[made] = (struct drm_msm_vm_bind_op) {
++                  .op = MSM_VM_BIND_OP_MAP,
++                  .handle = handles[made],
++                  .obj_offset = 0,
++                  .iova = iovas[made],
++                  .range = size,
++               };
++               made++;
++            }
++
++            /* the maps, in groups of b ops per ioctl: this is the timed region, allocation of
++             * both the objects and the address space is outside it
++             */
++            int64_t t0 = os_time_get_nano();
++            for (unsigned done = 0; ok && done < made; done += b) {
++               unsigned cnt = MIN2(b, made - done);
++               struct drm_msm_vm_bind req = {
++                  .flags = nofence ? 0u : MSM_VM_BIND_FENCE_FD_OUT,
++                  .nr_ops = cnt,
++                  .queue_id = dev->vm_bind_queue_id,
++                  .op_stride = sizeof(struct drm_msm_vm_bind_op),
++               };
++               if (cnt == 1)
++                  memcpy(&req.op, &ops[done], sizeof(req.op));
++               else
++                  req.ops = static_cast<uint64_t>(
++                     reinterpret_cast<uintptr_t>(&ops[done]));
++
++               int ret = drmCommandWriteRead(dev->fd, DRM_MSM_VM_BIND, &req,
++                                             sizeof(req));
++               if (req.fence_fd >= 0)
++                  close(req.fence_fd);
++               if (ret) {
++                  fprintf(stderr,
++                          "bind-bench: nr_ops=%u failed: %s\n", cnt,
++                          strerror(errno));
++                  ok = false;
++                  break;
++               }
++            }
++            int64_t t1 = os_time_get_nano();
++
++            /* unmap everything in one ioctl, then give the objects and the address space back
++             * so the run leaves nothing held (the memory ledger stays clean)
++             */
++            if (ok && made > 0) {
++               for (unsigned i = 0; i < made; i++) {
++                  ops[i] = (struct drm_msm_vm_bind_op) {
++                     .op = MSM_VM_BIND_OP_UNMAP,
++                     .handle = 0,
++                     .obj_offset = 0,
++                     .iova = iovas[i],
++                     .range = size,
++                  };
++               }
++               struct drm_msm_vm_bind unmap = {
++                  .flags = MSM_VM_BIND_FENCE_FD_OUT,
++                  .nr_ops = made,
++                  .queue_id = dev->vm_bind_queue_id,
++                  .op_stride = sizeof(struct drm_msm_vm_bind_op),
++                  .ops = static_cast<uint64_t>(
++                     reinterpret_cast<uintptr_t>(ops)),
++               };
++               if (drmCommandWriteRead(dev->fd, DRM_MSM_VM_BIND, &unmap,
++                                       sizeof(unmap)))
++                  fprintf(stderr, "bind-bench: unmap failed: %s\n",
++                          strerror(errno));
++               if (unmap.fence_fd >= 0)
++                  close(unmap.fence_fd);
++            }
++
++            for (unsigned i = 0; i < made; i++) {
++               if (handles[i])
++                  msm_common_gem_close(dev->fd, handles[i]);
++               if (iovas[i])
++                  util_vma_heap_free(&dev->vma, iovas[i], size);
++            }
++            if (base)
++               util_vma_heap_free(&dev->vma, base, (uint64_t)size * n);
++
++            if (!ok)
++               break;
++
++            ran = true;
++            double per_obj = static_cast<double>(t1 - t0) / made;
++            if (best_per_obj == 0.0 || per_obj < best_per_obj) {
++               best_per_obj = per_obj;
++               best_total = t1 - t0;
++            }
++         }
++
++         if (ran) {
++            fprintf(stderr,
++                    "bind-bench: size=%-6u layout=%-14s nr_ops=%2u "
++                    "per_object_ns=%7.0f total_us=%8.1f  (%u objects, best of %u)\n",
++                    size,
++                    scatter ? (nofence ? "scatter-nofence" : "scatter")
++                            : (nofence ? "contig-nofence" : "contig"),
++                    b, best_per_obj,
++                    best_total / 1000.0, n, reps);
++         }
++      }
++   }
++
++   fflush(stderr);
++}
++
+ static VkResult
+ tu_bo_init(struct tu_device *dev,
+            struct vk_object_base *base,
+@@ -841,10 +1131,15 @@ msm_bo_init(struct tu_device *dev,
+    VkResult result = VK_SUCCESS;
+    uint64_t iova;
+ 
++   census_size_class *cls = census_class(size);
++   int64_t t0;
++
++   census_step_begin(&t0);
+    if (lazy_vma)
+       iova = lazy_vma->msm.iova;
+    else
+       result = tu_allocate_iova(dev, 0, size, align, client_iova, flags, &iova);
++   census_step_end(cls, CENSUS_STEP_IOVA, t0);
+ 
+    if (result != VK_SUCCESS)
+       return result;
+@@ -868,7 +1163,9 @@ msm_bo_init(struct tu_device *dev,
+       msm_flags |= MSM_BO_NO_SHARE;
+ 
+    uint32_t gem_handle;
++   census_step_begin(&t0);
+    int ret = msm_common_gem_new(dev->fd, size, msm_flags, &gem_handle);
++   census_step_end(cls, CENSUS_STEP_GEM_NEW, t0);
+    if (ret) {
+       if (!lazy_vma)
+          tu_free_iova(dev, iova, size);
+@@ -876,6 +1173,7 @@ msm_bo_init(struct tu_device *dev,
+    }
+ 
+    census_new(name, gem_handle, size);
++   census_step_add_count(size);
+    census_maybe_dump();
+ 
+    struct tu_bo *bo = tu_device_lookup_bo(dev, gem_handle);
+@@ -883,7 +1181,9 @@ msm_bo_init(struct tu_device *dev,
+ 
+    assert(!(flags & TU_BO_ALLOC_DMABUF));
+ 
++   census_step_begin(&t0);
+    result = tu_bo_init(dev, base, bo, gem_handle, size, iova, flags, name);
++   census_step_end(cls, CENSUS_STEP_BO_INIT, t0);
+ 
+    if (result == VK_SUCCESS) {
+       *out_bo = bo;
+@@ -902,15 +1202,32 @@ msm_bo_init(struct tu_device *dev,
+    }
+ 
+    /* We don't use bo->name here because for the !TU_DEBUG=bo case bo->name is NULL. */
++   census_step_begin(&t0);
+    msm_common_bo_set_name(dev->fd, bo->gem_handle, name, strlen(name));
++   census_step_end(cls, CENSUS_STEP_SET_NAME, t0);
++
++   /* DIAGNOSTIC ONLY: the VM_BIND batch bench, once, from the first successful object
++    * allocation.  It cannot run from device init - util_vma_heap_init() happens later in
++    * tu_device_init() than the KMD's device_init(), so dev->vma is not a heap yet there,
++    * which is measured: calling it from there faults.
++    */
++   if (result == VK_SUCCESS && getenv("BO_CENSUS_BATCH")) {
++      static bool bench_ran = false;
++      if (!bench_ran) {
++         bench_ran = true;
++         bind_batch_bench(dev);
++      }
++   }
+ 
+    if (result == VK_SUCCESS &&
+        (mem_property & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) &&
+        !(mem_property & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
++      census_step_begin(&t0);
+       result = tu_bo_map(dev, bo, NULL);
+       if (result != VK_SUCCESS) {
+          tu_bo_finish(dev, bo);
+          *out_bo = NULL;
++         census_step_end(cls, CENSUS_STEP_MAP_SYNC, t0);
+          return result;
+       }
+ 
+@@ -921,6 +1238,7 @@ msm_bo_init(struct tu_device *dev,
+        * MSM already does this automatically for uncached (MSM_BO_WC) memory.
+        */
+       tu_bo_sync_cache(dev, bo, 0, VK_WHOLE_SIZE, TU_MEM_SYNC_CACHE_TO_GPU);
++      census_step_end(cls, CENSUS_STEP_MAP_SYNC, t0);
+    }
+ 
+    return result;
+diff --git a/src/freedreno/vulkan/tu_suballoc.cc b/src/freedreno/vulkan/tu_suballoc.cc
+index 81eadc8d4c1..e22bf868b5e 100644
+--- a/src/freedreno/vulkan/tu_suballoc.cc
++++ b/src/freedreno/vulkan/tu_suballoc.cc
+@@ -22,6 +22,25 @@
+ 
+ #include "tu_suballoc.h"
+ 
++#include <inttypes.h>
++#include <stdio.h>
++#include <string.h>
++
++/* DIAGNOSTIC ONLY (trees/diag-bo): the counters for the three ways the one-slot recycler
++ * described in the header comment can lose a reusable BO.  Defined below, dumped from
++ * tu_knl_drm_msm.cc's census atexit.
++ */
++void
++tu_suballoc_diag_alloc_hit(const char *name);
++void
++tu_suballoc_diag_alloc_too_small(const char *name);
++void
++tu_suballoc_diag_rollover(const char *name);
++void
++tu_suballoc_diag_free(const char *name, uint64_t size, bool last_ref, bool slot_full);
++void
++tu_suballoc_diag_dump(void);
++
+ /* Initializes a BO sub-allocator using refcounts on BOs.
+  */
+ void
+@@ -64,6 +83,7 @@ tu_suballoc_bo_alloc(struct tu_suballoc_bo *suballoc_bo,
+          suballoc->next_offset = offset + size;
+          return VK_SUCCESS;
+       } else {
++         tu_suballoc_diag_rollover(suballoc->name);
+          tu_bo_finish(suballoc->dev, bo);
+          suballoc->bo = NULL;
+       }
+@@ -73,10 +93,13 @@ tu_suballoc_bo_alloc(struct tu_suballoc_bo *suballoc_bo,
+ 
+    /* Reuse a recycled suballoc BO if we have one and it's big enough, otherwise free it. */
+    if (suballoc->cached_bo) {
+-      if (alloc_size <= suballoc->cached_bo->size)
++      if (alloc_size <= suballoc->cached_bo->size) {
+          suballoc->bo = suballoc->cached_bo;
+-      else
++         tu_suballoc_diag_alloc_hit(suballoc->name);
++      } else {
++         tu_suballoc_diag_alloc_too_small(suballoc->name);
+          tu_bo_finish(suballoc->dev, suballoc->cached_bo);
++      }
+       suballoc->cached_bo = NULL;
+    }
+ 
+@@ -119,9 +142,102 @@ tu_suballoc_bo_free(struct tu_suballocator *suballoc, struct tu_suballoc_bo *bo)
+    }
+ 
+    /* Otherwise, drop the refcount on it normally. */
++   tu_suballoc_diag_free(suballoc->name, bo->bo->size,
++                         p_atomic_read(&bo->bo->refcnt) == 1,
++                         suballoc->cached_bo != NULL);
++
+    tu_bo_finish(suballoc->dev, bo->bo);
+ }
+ 
++/* DIAGNOSTIC ONLY (trees/diag-bo).  The question these answer is what a wider recycle
++ * cache - Intel's bucketed free lists - would buy here.  The one-slot cached_bo loses a
++ * reusable BO in exactly three ways, so the ceiling of any wider cache is the sum of the
++ * three counters, and its price is one retained BO per slot.
++ */
++namespace {
++
++struct suballoc_diag_row {
++   const char *name;
++   uint64_t alloc_hit;          /* reused the cached BO */
++   uint64_t alloc_too_small;    /* cached BO smaller than needed -> closed and replaced */
++   uint64_t rollover_release;   /* current BO exhausted and finished at line 67 */
++   uint64_t free_last_slot_full;/* last ref, but the slot was taken -> closed anyway */
++   uint64_t free_last_bytes;    /* bytes lost that way */
++   uint64_t free_live;          /* more than one ref left -> not reusable by any cache */
++};
++
++suballoc_diag_row g_suballoc_rows[16];
++
++suballoc_diag_row *
++suballoc_row(const char *name)
++{
++   for (auto &row : g_suballoc_rows) {
++      if (row.name && !strcmp(row.name, name ? name : "<null>"))
++         return &row;
++   }
++   for (auto &row : g_suballoc_rows) {
++      if (!row.name) {
++         row.name = name ? name : "<null>";
++         return &row;
++      }
++   }
++   return &g_suballoc_rows[0];
++}
++
++} // namespace
++
++void
++tu_suballoc_diag_alloc_hit(const char *name)
++{
++   suballoc_row(name)->alloc_hit++;
++}
++
++void
++tu_suballoc_diag_alloc_too_small(const char *name)
++{
++   suballoc_row(name)->alloc_too_small++;
++}
++
++void
++tu_suballoc_diag_rollover(const char *name)
++{
++   suballoc_row(name)->rollover_release++;
++}
++
++void
++tu_suballoc_diag_free(const char *name, uint64_t size, bool last_ref, bool slot_full)
++{
++   suballoc_diag_row *row = suballoc_row(name);
++   if (!last_ref) {
++      row->free_live++;
++   } else if (slot_full) {
++      row->free_last_slot_full++;
++      row->free_last_bytes += size;
++   }
++}
++
++void
++tu_suballoc_diag_dump(void)
++{
++   uint64_t lost = 0, lost_bytes = 0;
++   for (const auto &row : g_suballoc_rows) {
++      if (!row.name)
++         continue;
++      fprintf(stderr,
++              "suballoc-diag: %-24s hit=%-6" PRIu64 " too_small=%-5" PRIu64
++              " rollover=%-5" PRIu64 " slot_full_lost=%-5" PRIu64
++              " slot_full_KiB=%-8" PRIu64 " live_ref=%" PRIu64 "\n",
++              row.name, row.alloc_hit, row.alloc_too_small, row.rollover_release,
++              row.free_last_slot_full, row.free_last_bytes / 1024, row.free_live);
++      lost += row.free_last_slot_full;
++      lost_bytes += row.free_last_bytes;
++   }
++   fprintf(stderr, "suballoc-diag: ceiling_of_wider_cache=%" PRIu64
++                   " reclaimable_KiB=%" PRIu64 "\n",
++           lost, lost_bytes / 1024);
++   fflush(stderr);
++}
++
+ void *
+ tu_suballoc_bo_map(struct tu_suballoc_bo *bo)
+ {
