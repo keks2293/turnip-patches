@@ -38,11 +38,39 @@ RUN - counters and frames, one launch per side
   CMPDECMP_STALL_CYCLES_ARB              13.5 M/s      29.6 M/s  2.190
   LRZ_PRIM_KILLED_BY_LRZ                  1.22 M/s      1.32 M/s  1.082
 
-  Frames: p25 over the counter window 26.74 (a) against 26.63 (b), -0.4%; over the clean late
-  window (elapsed 95-160 s, results/re4-lrz.log explains why this window) 27.12 against 27.04,
-  -0.3%. One pair of launches, so this is a direction and not a priced result; the ABBA series with
-  WIN=90:160 (resolution 0.11 fps) is the number that will be quoted, and it is appended below when
-  it has run.
+  Frames, same pair: p25 over the counter window 26.74 (a) against 26.63 (b), -0.4%; over the clean
+  late window (elapsed 95-160 s, results/re4-lrz.log explains why this window) 27.12 against 27.04,
+  -0.3%.
+
+RUN 2 - the paired series, same day
+  scripts/run-game-ab.sh re4-noubwc-ab, ICD_A = ICD_B = out/p71/freedreno_icd.hostout.json,
+  ENV_B="TU_DEBUG=noubwc" (recorded per round in the .info sidecars), ORDER=ABBA ROUNDS=1,
+  SEC=200 HUDSEC=190 SHOT_AT=100 SAMPLER=1, under scripts/with-agent-off.sh.
+  WIN=90:160 scripts/game-menu-ab-report.py results/raw/re4-noubwc-ab:
+
+  round  n     p25    med    gpu_load clock  avail_min  psi  scan  majflt  verdict
+  1a     698  26.36  27.18   100%     680    1 181      0.0%  0     1       clean
+  2b     697  26.22  26.93   100%     680    1 056      0.0%  0     0       clean
+  3b     698  26.39  27.08   100%     680    1 289      0.0%  0     6       clean
+  4a     698  26.81  27.40    99%     680    1 362      0.0%  0     4       clean
+
+  p25:    a(ubwc on)=26.59 (26.36/26.81)  b(noubwc)=26.31 (26.22/26.39)  -0.28 fps (-1.1%),
+          widest same-side spread 0.45 -> not marked
+  median: a=27.29 (27.18/27.40)           b=27.00 (26.93/27.08)          -0.28 fps (-1.0%),
+          widest same-side spread 0.23 -> beyond the spread, so this is a result
+
+  The two statistics disagree about the mark and that is said rather than smoothed: the delta is
+  the same -0.28 fps in both, but p25's own same-side spread is 0.45 (4a sits 0.45 above 1a), so
+  p25 cannot call it, while the median, which averages over the whole 70 s window, separates the
+  sides on both repetitions with no overlap. Three independent readings of the same switch agree in
+  sign: this series (-1.0% median), the counter pair above (-0.4%, -0.3% of frames), and the
+  mechanism (arbitration stall +4.5% with compression off).
+
+  Instrument note, since the clean window was recommended on the strength of one series: the
+  same-side spread is 0.11 fps at p25 in results/raw/re4-lrz-ab and 0.45 fps here. Clean is
+  reproducible (scan 0, PSI 0.00, clock at the top bin in eight of eight rounds); tightness is not.
+  The floor to quote is 0.11-0.45 fps across two series, and a claimed effect has to clear the worst
+  spread of the series it is measured in, not the best one seen.
 
 WHAT THE CONTROLS ESTABLISH
 1. Compression was real and the switch reached every consumer of it: compressed TP read requests
@@ -70,13 +98,22 @@ absorbs it in other blocks' idle - which is the same evidence, from the opposite
 result in results/re4-lrz.log (killing 100% of LRZ's primitive killing changes the frame rate by
 -0.1% and the memory path by nothing).
 
+PRICED
+
+  Switching compression off costs about 1% of RE4 menu frames (-0.28 fps median, beyond the
+  same-side spread; -1.1% at p25 inside its spread), while removing every compressed access raises
+  the L2 arbitration stall by 4.5% of the block's busy cycles. So the traffic axis in this scene is
+  worth about a percent, not the factor the 12 GB/s texture stream suggests: the arbitration stall
+  the profile names as the wall is not on the frame's critical path.
+
 STATUS OF THE BYTE LEVER
 Compression is already on and is worth something, so "enable UBWC" is not available. What remains in
 that direction is to make uncompressed traffic smaller or rarer (format coverage, tiling, resolving
-less), and this run says the prize to chase is a few tenths of a percent of RE4 frames, not the
-factor that a 12 GB/s stream suggests. That is a reason to spend the next effort on measuring the
-round-trip side (the stall is against the memory interface: 42/1 = 104%, the decompressor 0.1%,
-write backpressure 1.2%) rather than on more compression work.
+less), and the price above bounds that whole direction at about a percent of RE4 frames - removing
+every compressed access is the largest single move available on that axis, so a format or tiling
+improvement is a fraction of it. The next effort is better spent measuring the round-trip side (the
+stall is against the memory interface: 42/1 = 104%, the decompressor 0.1%, write backpressure 1.2%)
+than on more compression work.
 
 HOW TO REPEAT
   scripts/with-agent-off.sh --label re4-noubwc-counters --min-avail 4.3 --max-total 1200 --clean-tmp -- \

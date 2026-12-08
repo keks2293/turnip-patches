@@ -152,6 +152,9 @@ not been verified** (the GMEM-*_BEATS are dead; the UBWC counters never fit in
 the budget either). The per-client set, where all groups are within the hw
 budget: `tools/fdperf/fdperf.cfg-vertex` (it has no UBWC either - the UCHE
 budget is exhausted by per-client counters; UBWC needs a separate cfg/run).
+*Superseded 2026-12-08: `tools/fdperf/fdperf.cfg-arbiter` spends three UCHE slots
+on the UBWC selectors and answers it - 3.5% of TP read requests are compressed -
+see "What the arbitration stall is against" below.*
 
 ## Cross-check with the MangoHud CSV
 
@@ -291,6 +294,21 @@ this file: `tu_ancillary_row_alloc()` and the `tu6_*.cc` file names belong to ol
 Mesa trees - in 27.0.0-devel the layout decision is in `fdl6_layout_image()` and the
 Vulkan gate is `ubwc_possible()`, and the 6.x/7.x emit is in `tu_cmd_buffer.cc`,
 `tu_pipeline.cc`, `tu_shader.cc`, `tu_clear_blit.cc`.
+
+**Compression is worth about a percent, which bounds the whole traffic axis.** The
+`TU_DEBUG=noubwc` A/B, same library on both sides: the controls go to exactly 0
+(compressed TP requests 68.33 M/s, UBWC read beats 26.28 M/s, decompressor requests
+4.32 M/s), the arbitration stall rises 4.5% of the block's busy cycles (47.2% to
+49.3%) and write-data backpressure 44%, and the frames fall 0.28 fps median (-1.0%,
+beyond the same-side spread of 0.23; at p25 the same -0.28 fps sits inside a 0.45
+spread, so that statistic does not call it). Four rounds, clean window elapsed
+90-160 s, `results/re4-ubwc.log`. What it buys the plan is a bound: removing every
+compressed access is the largest single move on the traffic axis, so format and
+tiling work is a fraction of a percent here, not the factor the 12 GB/s texture
+stream suggests. And a change that moves the arbitration stall by 4.5% moves the
+frames by a tenth of that, which is the same evidence the LRZ A/B gave from the
+other side: the stall the profile names as the wall is not on the frame's critical
+path.
 
 **LRZ busy is not LRZ work.** A/B of `TU_DEBUG=nolrz` in the menu: primitives killed
 by LRZ go 1.24 M/s (45 654 per frame, 3.1% of the primitives that survive it) to
