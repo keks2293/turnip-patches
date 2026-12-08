@@ -1,0 +1,89 @@
+RE4: what TU_DEBUG=noubwc costs - the compression diagnostic, and the state of the byte lever.
+Date: 2026-12-08. Driver: the published p71 (.so sha256 7827334bf36a2fae...), both sides the same
+library; the only difference is TU_DEBUG=noubwc.
+
+WHY
+The profile says textures are the largest DRAM stream (TP 12 GB/s, 81% of reads,
+docs/fdperf-a7xx.md) and that the wall is L2 arbitration plus DRAM latency, so "fewer texture bytes"
+is the biggest direction left on paper. UBWC is the mechanism that already exists for that, and the
+only way to find out whether bytes matter here at all is to switch compression off and measure what
+moves. `TU_DEBUG=noubwc` is upstream (`src/freedreno/vulkan/tu_image.cc:681`); nothing was built for
+this run.
+
+RUN - counters and frames, one launch per side
+  scripts/fdperf-env-ab.sh re4-noubwc-counters TU_DEBUG=noubwc, cfg tools/fdperf/fdperf.cfg-arbiter,
+  SEC=200 LEAD=95 WINDOW=65, GAME=re4 MODE=release, under scripts/with-agent-off.sh.
+  Windows: side a 1796722672.7-1796722739.1, side b 1796722945.0-1796723011.3.
+  Both windows are clean by their sidecars: pgscan +0, PSI memory <= 0.09 / <= 0.21,
+  MemAvailable >= 1323 / >= 1501 MiB, gpu_load 99% at 680 MHz on both.
+
+  Median of one 1 s window:
+
+  counter                             a (ubwc on)   b (noubwc)   b/a
+  UCHE_READ_REQUESTS_TP_UBWC            68.33 M/s      0.00 M/s  0.000   <- the control
+  UCHE_UBWC_READ_BEATS                  26.28 M/s      0.00 M/s  0.000   <- the control
+  CMPDECMP_VBIF_READ_REQUEST             4.32 M/s      0.03 M/s  0.006   <- the control
+  UCHE_STALL_CYCLES_DECMP                1.31 M/s      0.00 M/s  0.000
+  UCHE_READ_REQUESTS_TP               1 977.1 M/s   1 984.6 M/s  1.004
+  UCHE_READ_REQUESTS_TP_NONUBWC       1 909.1 M/s   1 984.6 M/s  1.040
+  UCHE_BUSY_CYCLES                    1 204.8 M/s   1 206.4 M/s  1.001   (88.6% vs 88.7% with /2)
+  UCHE_STALL_CYCLES_ARBITER             568.7 M/s     594.3 M/s  1.045
+  UCHE_ARBITER_STALL_CYCLES_VBIF        592.2 M/s     616.1 M/s  1.040
+  UCHE_VBIF_STALL_WRITE_DATA             11.0 M/s      15.8 M/s  1.439
+  UCHE_EVICTS                             4.08 M/s      4.58 M/s  1.122
+  UCHE_STARVED_CYCLES_VBIF_DECMP        918.6 M/s     917.1 M/s  0.998
+  TP_BUSY_CYCLES                      6 619.4 M/s   6 681.9 M/s  1.009
+  TP_STALL_CYCLES_UCHE                1 537.7 M/s   1 575.5 M/s  1.025
+  VFD_STALL_CYCLES_UCHE                  18.9 M/s      19.6 M/s  1.038
+  CMPDECMP_STALL_CYCLES_ARB              13.5 M/s      29.6 M/s  2.190
+  LRZ_PRIM_KILLED_BY_LRZ                  1.22 M/s      1.32 M/s  1.082
+
+  Frames: p25 over the counter window 26.74 (a) against 26.63 (b), -0.4%; over the clean late
+  window (elapsed 95-160 s, results/re4-lrz.log explains why this window) 27.12 against 27.04,
+  -0.3%. One pair of launches, so this is a direction and not a priced result; the ABBA series with
+  WIN=90:160 (resolution 0.11 fps) is the number that will be quoted, and it is appended below when
+  it has run.
+
+WHAT THE CONTROLS ESTABLISH
+1. Compression was real and the switch reached every consumer of it: compressed TP read requests
+   68.33 M/s and UBWC read beats 26.28 M/s go to exactly 0, the decompressor's own VBIF requests
+   4.32 M/s go to 0.03 M/s, and its stall counter goes to 0. The uncompressed TP request count rises
+   by the amount the compressed count was down (1 909 -> 1 985 against 1 977 -> 1 985 total), i.e.
+   the same reads, now issued uncompressed.
+2. The share measured in the earlier window (3.5% of TP read requests compressed) is a share of
+   requests, not of bytes. It understates the byte effect, because what UBWC also covers - depth
+   stores, the scanout image - is not in the TP selectors at all. This run therefore does not
+   answer "how many bytes does compression save": tools/fdperf/fdperf.cfg-arbiter deliberately has
+   no VBIF beat selectors (they were measured elsewhere at 15.1 GB/s with compression on), so
+   DRAM read is not readable from these two windows and is not quoted.
+
+WHAT MOVES WHEN COMPRESSION GOES AWAY
+The arbiter stall, and only that: +4.5% on UCHE_STALL_CYCLES_ARBITER (47.2% -> 49.3% of busy),
++4.0% on the VBIF side of it, write-data backpressure +44%, the decompressor-side arbiter stall
+x2.19, the texture pipe's stall on the L2 +2.5%. L2 busy itself does not move (88.6% -> 88.7%), nor
+does the vertex path. Frames: -0.4% and -0.3% in the two windows, same direction, one pair.
+
+The shape is worth stating precisely, because it is the reason this file exists: a change that moves
+the arbitration stall by 4.5% moves the frame rate by a few tenths of a percent. On this unit the
+arbitration stall is not on the frame's critical path in the way "the wall" would suggest - the GPU
+absorbs it in other blocks' idle - which is the same evidence, from the opposite side, as the LRZ
+result in results/re4-lrz.log (killing 100% of LRZ's primitive killing changes the frame rate by
+-0.1% and the memory path by nothing).
+
+STATUS OF THE BYTE LEVER
+Compression is already on and is worth something, so "enable UBWC" is not available. What remains in
+that direction is to make uncompressed traffic smaller or rarer (format coverage, tiling, resolving
+less), and this run says the prize to chase is a few tenths of a percent of RE4 frames, not the
+factor that a 12 GB/s stream suggests. That is a reason to spend the next effort on measuring the
+round-trip side (the stall is against the memory interface: 42/1 = 104%, the decompressor 0.1%,
+write backpressure 1.2%) rather than on more compression work.
+
+HOW TO REPEAT
+  scripts/with-agent-off.sh --label re4-noubwc-counters --min-avail 4.3 --max-total 1200 --clean-tmp -- \
+    env SEC=200 LEAD=95 WINDOW=65 GAME=re4 CFG=tools/fdperf/fdperf.cfg-arbiter \
+        scripts/fdperf-env-ab.sh re4-noubwc-counters TU_DEBUG=noubwc
+  scripts/with-agent-off.sh --label re4-noubwc-ab --min-avail 4.3 --max-total 2100 --clean-tmp -- \
+    env ICD_A=<p71.json> ICD_B=<p71.json> ENV_B="TU_DEBUG=noubwc" GAME=re4 ORDER=ABBA ROUNDS=1 \
+        SEC=200 HUDSEC=190 SHOT_AT=100 SAMPLER=1 MIN_AVAIL_GB=4.3 scripts/run-game-ab.sh re4-noubwc-ab
+  WIN=90:160 scripts/game-menu-ab-report.py results/raw/re4-noubwc-ab
+Raw: results/raw/re4-noubwc-counters/ (a.*, b.*), results/raw/re4-noubwc-ab/ (4 rounds).
