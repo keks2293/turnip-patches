@@ -1,0 +1,148 @@
+diag: one line per graphics pipeline create, the GPL link path and the slots it left
+
+TU_DEBUG=link_io_census prints, for every graphics pipeline create: the GPL state bits, the create
+flags (so the LIBRARY, LINK_TIME_OPTIMIZATION and RETAIN_LINK_TIME_OPTIMIZATION_INFO bits are
+visible), how many libraries the create pulled state from, whether NIR was compiled in that create or
+the binaries were reused from a library, and the I/O counts the vertex and fragment variants ended
+with, including the fragment's fetched varyings - the inputs that actually cross the VPC.
+
+The question it answers is whether a client that builds pipelines from GPL libraries ever gives the
+driver a producer without its consumer. tu_pipeline.cc:1890 clones the library NIR and recompiles only
+with the LTO bit set; without it the link reuses the IR3 binaries each library compiled alone, and
+nir_opt_varyings_bulk (tu_shader.cc:3863, its only caller) never sees both stages, which is audit IR-2.
+A shader capture cannot answer this: it does not record which vertex shader linked with which fragment
+shader, and a client that compiles on worker threads interleaves the dumps
+(results/re4-shader-shape-census.log records 196 of 2 908 vertex records picking up another shader's
+stores).
+
+TU_LINKIO_LOG=<path> appends the same line to a file instead of stderr. deqp-vk runs each test case in a
+subprocess and the driver's stderr never reaches the harness log - a 953-case run with the flag set
+produced zero lines - so a census that has to survive CTS needs the file. stderr stays the default.
+
+Two field choices in the first version were wrong and are worth writing down, because both made the
+output read as the opposite of the truth:
+
+  - builder->state is 0xf for a complete pipeline, not for a library. turnip takes the state from
+    VkGraphicsPipelineLibraryCreateInfoEXT and, when that is absent with no library list and no
+    LIBRARY bit, treats the create as "all subsets" (tu_pipeline.cc:4830-4852). Classifying on state
+    called every RE4 create a library. The LIBRARY bit in flags is the discriminator.
+  - total_in is the sum of input *components*, not a bound on inloc, so inputs[j].inloc < total_in is
+    not a liveness test - it marked a single-varying fragment shader's only input dead. ir3 registers a
+    fragment input only when something still reads it, and marks the ones that come through the VPC
+    with inputs[j].bary (ir3_shader.h:806). That flag is the count the question is about. varying_in
+    does not work either: on this path create_input() leaves it as a component bound
+    (ir3_compiler_nir.c:5131), so it printed 4 for a variant with three inputs and one component.
+
+Verdict in results/gpl-link-census.log. The build is verdict-neutral: CTS selected-a740 with the flag
+off gives 572 Pass / 381 NotSupported, no shared-case change against results/raw/cts-0074-p71/p71.qpa.
+
+Reader: scripts/gpl-link-census.py.
+
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+index bd633a67075..c1cd2b27518 100644
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -14,6 +14,7 @@
+ #include "nir/nir_serialize.h"
+ #include "spirv/nir_spirv.h"
+ #include "util/mesa-blake3.h"
++#include "util/os_misc.h"
+ #include "util/shader_stats.h"
+ #include "util/u_debug.h"
+ #include "vk_nir.h"
+@@ -2186,6 +2187,65 @@ done:
+          pipeline->active_desc_sets |= shaders[stage]->active_desc_sets;
+    }
+ 
++   if (TU_DEBUG(LINK_IO_CENSUS)) {
++      /* What the linked variants ended with.  A fragment input is only in inputs[] if something
++       * still reads it, so varying_in (the non-sysval count the VPC is sized from, the same number
++       * SP_VS_PARAM_REG.TOTALVSOUTVAR gets) is what the fragment stage really consumes across the
++       * VPC, and total_in is those inputs in scalar components.  recompiled=1 is a create where the
++       * driver had both stages in front of nir_opt_varyings_bulk; recompiled=0 is one where it
++       * reused the binaries each library compiled on its own, which is the case audit IR-2 says
++       * cannot remove varyings.  state is 0xf for a complete pipeline create: turnip reads the GPL
++       * state from VkGraphicsPipelineLibraryCreateInfoEXT and treats a create with no GPL info, no
++       * library list and no LIBRARY bit as "all subsets" (tu_pipeline.cc:4830-4852), so the LIBRARY
++       * bit in flags, not state, is what marks a library.
++       */
++      const struct ir3_shader_variant *vsv = shaders[MESA_SHADER_VERTEX]
++                                                ? shaders[MESA_SHADER_VERTEX]->variant
++                                                : nullptr;
++      const struct ir3_shader_variant *fsv = shaders[MESA_SHADER_FRAGMENT]
++                                               ? shaders[MESA_SHADER_FRAGMENT]->variant
++                                               : nullptr;
++      /* inputs[j].bary is ir3's own "this is a fetched varying, it comes in through the VPC"
++       * flag (ir3_shader.h:806), which is the count the question is about.  varying_in is not it on
++       * this path: create_input() leaves it as a component bound (ir3_compiler_nir.c:5131) and the
++       * pass that would turn it into a slot count does not run for a gen7 fragment variant, so it
++       * printed 4 for a shader with three inputs and one component.
++       */
++      unsigned fs_bary = 0;
++      if (fsv) {
++         for (unsigned j = 0; j < fsv->inputs_count; j++) {
++            if (fsv->inputs[j].bary)
++               fs_bary++;
++         }
++      }
++      char line[160];
++      int len = snprintf(line, sizeof(line),
++                         "LINKIO state=0x%x flags=0x%x libs=%u recompiled=%u "
++                         "vs_out=%u fs_in=%u fs_bary=%u fs_comp=%u\n",
++                         (unsigned)builder->state, (unsigned)builder->create_flags,
++                         builder->num_libraries, must_compile ? 1u : 0u,
++                         vsv ? vsv->outputs_count : 0xffffu,
++                         fsv ? fsv->inputs_count : 0xffffu, fs_bary,
++                         fsv ? fsv->total_in : 0xffffu);
++      if (len > 0) {
++         /* deqp-vk runs each case in a subprocess and drops the driver's stderr, so a census that
++          * has to survive CTS needs a file.  stderr stays the default.
++          */
++         const char *path = os_get_option("TU_LINKIO_LOG");
++         if (path) {
++            static FILE *f = NULL;
++            if (!f)
++               f = fopen(path, "a");
++            if (f) {
++               fputs(line, f);
++               fflush(f);
++            }
++         } else {
++            mesa_logw("%s", line);
++         }
++      }
++   }
++
+    pipeline_feedback.duration = os_time_get_nano() - pipeline_start;
+    if (creation_feedback) {
+       *creation_feedback->pPipelineCreationFeedback = pipeline_feedback;
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 07e90e3ddbd..86cd90a3283 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -61,6 +61,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "no_lrz_memo", TU_DEBUG_NO_LRZ_MEMO },
+    { "no_eocb_clean", TU_DEBUG_NO_EOCB_CLEAN },
+    { "no_zero_draw_fast", TU_DEBUG_NO_ZERO_DRAW_FAST },
++   { "link_io_census", TU_DEBUG_LINK_IO_CENSUS },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index 4bb20b89001..5d2e92ea4f2 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -85,6 +85,13 @@ enum tu_debug_flags : uint64_t
+     * from the answer the render pass gives for itself in tu_autotune.cc.
+     */
+    TU_DEBUG_NO_ZERO_DRAW_FAST         = BITFIELD64_BIT(42),
++   /* One line per graphics pipeline create: the GPL state bits, whether the create asked for
++    * link-time optimization (the branch that recompiles the library NIR instead of reusing the
++    * binaries compiled for the library), and the slot counts the vertex and fragment variants
++    * ended with.  The question it answers is whether a client that builds pipelines from GPL
++    * libraries ever gives the driver a chance to link varyings across stages.  Diagnostic only.
++    */
++   TU_DEBUG_LINK_IO_CENSUS           = BITFIELD64_BIT(43),
+ };
+ 
+ struct tu_env {

@@ -1,0 +1,144 @@
+A GPL client, measured: RE4 links nothing, and where it compiles both stages the vertex stage keeps
+exactly what the fragment stage reads
+
+The claim to test
+--------------------------------------------------------------------------------
+Idea A, and audit IR-2 before it: vkd3d-proton builds pipelines from `VK_EXT_graphics_pipeline_library`
+libraries, so a vertex stage is compiled without its fragment stage in front of
+`nir_opt_varyings_bulk` (`tu_shader.cc:3863`, the pass's only caller). `tu_pipeline.cc:1890` clones the
+library NIR and recompiles only when `VK_PIPELINE_CREATE_2_LINK_TIME_OPTIMIZATION_BIT_EXT` is set, so
+without that bit the final link reuses the binaries each library compiled alone and nothing removes the
+vertex outputs no fragment shader reads. They would then be interpolated, written to the VPC, and read
+by nothing.
+
+A shader capture cannot answer this. It does not record which vertex shader linked with which fragment
+shader, and vkd3d-proton compiles on worker threads, so the dumps interleave
+(`results/re4-shader-shape-census.log`). The two facts needed are driver-side, so `patches/diag/0038-`
+prints them:
+
+    TU_DEBUG=link_io_census TU_LINKIO_LOG=$PWD/results/raw/game-gplink3/linkio.log \
+      VK_DRIVER_FILES=/var/home/armada/opencode/out/diag-gpl-link/freedreno_icd.hostout.json ...
+    OUT=results/gpl-link-census.raw.txt \
+      python3 scripts/gpl-link-census.py results/raw/game-gplink3/linkio.log
+
+RE4, DX12 through vkd3d-proton under proton-cachyos-11.0-arm64, the ship line p71 plus the diag
+(`git-ae39fee4e2`, `.so` sha256 48cd1ed4aed3...), shader cache disabled, 90 s with a timer
+(19:46:17Z - 19:47:52Z, rc=124 is the timer). One census run, 831 graphics pipeline creates. This is a
+census, not a performance claim: no clocks pinned, no fps, no medians.
+
+The instrument was wrong twice before it was right, and both errors inverted the answer
+--------------------------------------------------------------------------------
+  - **`builder->state == 0xf` is a complete pipeline, not a library.** turnip reads the state from
+    `VkGraphicsPipelineLibraryCreateInfoEXT` and, when that is absent and there is no library list and
+    no LIBRARY bit, treats the create as "all subsets" (`tu_pipeline.cc:4830-4852`). Sorting on state
+    called all 831 creates library creates and 0 complete pipelines, exactly backwards. The
+    discriminator is `VK_PIPELINE_CREATE_2_LIBRARY_BIT_KHR` (0x800) in `flags`.
+  - **`total_in` is a sum of input components, not a bound on `inloc`.** The first probe tested
+    `inputs[j].inloc < total_in` as "is this input live", which is comparing a slot index to a
+    component count: it called a single-varying fragment shader's only input dead. ir3 registers a
+    fragment input only when something still reads it and marks the ones that come through the VPC with
+    `inputs[j].bary` (`ir3_shader.h:806`); that flag is the count the question is about. `varying_in`
+    does not work either - on this path `create_input()` leaves it as a component bound
+    (`ir3_compiler_nir.c:5131`), so it printed 4 for a variant with three inputs and one component.
+
+The field a claim about liveness must come from is the one the backend itself uses. A plausible
+predicate over the other two fields produced a clean-looking table that said the opposite of the truth.
+
+What RE4 does
+--------------------------------------------------------------------------------
+    creates                     831
+    complete pipelines          807   (no LIBRARY bit: VS and FS in one create)
+    library creates             24   (FRAG_OUTPUT, VERTEX_INPUT+PRE_RAST+FRAG_SHADER)
+    creates linking libraries   0
+       of which asked for LTO   0
+
+    library creates with RETAIN  24 of 24
+    library creates with LTO     0 of 24
+    creates after a cache probe  431 of 831   (VK_PIPELINE_CREATE_2_FAIL_ON_PIPELINE_COMPILE_REQUIRED)
+    recompiled=1 anywhere        829 of 831
+
+So the client does use the extension - 24 library creates, 22 of them holding the vertex and fragment
+stages together and 2 holding only the fragment output interface - and it asks that the libraries
+retain link-time-optimization information. What it does not do, in this window, is link them: **0 of 831
+creates passed a library list**. 97% of the creates are ordinary complete pipelines, where the driver
+has both stages in one compile and the cross-stage pass runs.
+
+The residue is zero, and "zero" is exact
+--------------------------------------------------------------------------------
+    complete pipelines                 807 pairs   gap mean +1.00, max 1
+    library creates                     22 pairs   gap mean +1.00, max 1
+
+    vertex output slots per complete pipeline: 1 x38, 2 x32, 3 x30, 4 x53, 5 x106, 6 x159, 7 x209,
+                                               8 x103, 9 x76, 10 x1
+    fragment fetched varyings          :           0 x38, 1 x32, 2 x30, 3 x53, 4 x106, 5 x159, 6 x209,
+                                               7 x103, 8 x76, 9 x1
+
+`gap = vs_out - fs_bary`, vertex output slots minus the fragment's fetched varyings. It is **exactly 1
+on all 807 complete pipelines and on all 22 library pairs with two stages**, never negative, and the two
+histograms are the same distribution shifted by one. The 1 is `gl_Position`: an output the vertex stage
+must write and the fragment stage does not fetch.
+
+So the vertex stage writes exactly the varyings the fragment stage reads. Nothing waits for a link to
+remove. Supporting counts: `fs_in - fs_bary`, the fragment inputs that are system values rather than
+fetched varyings, is 1 to 4 (2 x433, 1 x361, 3 x9, 4 x4), and `fs_comp`, the components the fetched
+varyings occupy, sits at 4 per varying minus the unused top components (6 varyings - 23 components,
+5 - 19, 4 - 15, 3 - 10), so the VPC is not carrying padded slots either.
+
+**Idea A is closed for this client, in both of the ways it could have been open.** Where turnip compiles
+the pair together - 807 of 831 creates - the pass already runs and leaves nothing. Where the client uses
+libraries, no create links them in this window, so there is no link that reused library binaries with
+the LTO bit clear, which is the only condition under which IR-2's gap could appear.
+
+Price, had it not been closed
+--------------------------------------------------------------------------------
+IR-2 measured the cost of per-vertex work directly: 18 extra instructions per vertex across 786 432
+vertices is about 32 ns of a 436 us pass (`results/ir2-varying-dce-cost.log`). One dead slot is at most
+a store in the vertex stage and a VPC fetch that does not happen, so even a client with two unread slots
+on every pipeline would be a sub-0.1% lever. Any future finding on this path has to be priced with that
+factor before it becomes code, and the two candidate code changes there (fabricating an `empty_fs`
+variant, or post-hoc removal for unlinked producers) are upstream changes to shared code that NVK, RADV
+and ANV do not make either.
+
+Boundaries, stated so the idea is not reopened on the wrong evidence
+--------------------------------------------------------------------------------
+  - One 90 s menu run. The 24 libraries exist and carry RETAIN, so a longer session or real gameplay
+    could create a link. That is one census run to check, and the reader separates the case: rows with
+    `libs > 0` and `recompiled=0` are the residue case and none appeared.
+  - VS and FS only. A library that holds a tessellation or geometry stage is not in this count.
+  - The diag build is verdict-neutral: CTS selected-a740 with the flag off gives 572 Pass / 381
+    NotSupported, `no shared-case status changes` against `results/raw/cts-0074-p71/p71.qpa`
+    (`results/raw/cts-gplink-nodbg/`, build `git-eeca2aadaa`). The two commits after it changed
+    only the fields printed inside the `TU_DEBUG(LINK_IO_CENSUS)` guard, which that run left off.
+  - The first full CTS run of this build had 19 `dEQP-VK.api.copy_and_blit.sparse.*` cases at
+    NotSupported instead of Pass. Four later runs of exactly those 19 cases - p71 with and without the
+    flag, the diag build with and without the flag - all gave 19 Pass, so the flip is environment, not
+    code. Sparse support is decided once at instance init (`has_sparse = has_vm_bind`,
+    `tu_knl_drm_msm.cc:1371`), so a verdict change confined to sparse cases is re-run before it is
+    believed.
+  - deqp-vk runs each case in a subprocess and the driver's stderr never reaches the harness log: a
+    953-case run with `TU_DEBUG=link_io_census` produced zero lines. `TU_LINKIO_LOG=<path>` is why this
+    census exists at all, and any future CTS census needs a file sink for the same reason.
+
+What generalises
+--------------------------------------------------------------------------------
+Before a compiler lever is scheduled against a client, the client's driver-side behaviour is one cheap
+instrument away: a diag print plus a reader, one run. Two of the three fields in the first version of
+this print were chosen from the header comment instead of from where the backend sets them, and both
+errors were invisible in the output - only the exactness of the final result (+1 on every pair, a
+shifted histogram) showed that the third field was the right one. When a measurement comes out too
+clean, check that the clean thing is the mechanism and not the metric.
+
+Regenerate
+--------------------------------------------------------------------------------
+    # the capture (a file sink is required for CTS, optional for the game)
+    ICD=/var/home/armada/opencode/out/diag-gpl-link/freedreno_icd.hostout.json TAG=gplink3 \
+      MESA_SHADER_CACHE_DISABLE=1 TU_DEBUG=link_io_census \
+      TU_LINKIO_LOG=$PWD/results/raw/game-gplink3/linkio.log scripts/run-game.sh icd 90
+    # the census
+    OUT=results/gpl-link-census.raw.txt \
+      python3 scripts/gpl-link-census.py results/raw/game-gplink3/linkio.log
+    # verdict neutrality, and the sparse flake control
+    ICD=$DIAG LABEL=cts-gplink-nodbg CASEFILE=$CTS/caselists/selected-a740.txt \
+      OUTDIR=$PWD/results/raw/cts-gplink-nodbg scripts/run-cts.sh
+    # the price of per-vertex work
+    results/ir2-varying-dce-cost.log

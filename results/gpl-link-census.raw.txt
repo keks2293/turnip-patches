@@ -1,0 +1,38 @@
+GPL link census: whether the driver ever had to link a producer away from its consumer.
+capture: linkio.log
+
+   creates                     831
+   complete pipelines          807   (no LIBRARY bit: VS and FS in one create)
+   library creates             24   (FRAG_OUTPUT, VERTEX_INPUT+PRE_RAST+FRAG_SHADER)
+   creates linking libraries   0
+   of which asked for LTO      0
+
+What the client asked for. RETAIN means the library keeps the info a later LTO link would use;
+LTO is the bit that makes turnip recompile the library NIR at that link.
+   library creates with RETAIN  24 of 24
+   library creates with LTO     0 of 24
+   creates after a cache probe  431 of 831
+   recompiled=1 anywhere        829 of 831
+
+gap = vs_out - fs_bary: output slots of the vertex variant the fragment variant does not fetch
+across the VPC. For a complete pipeline the cross-stage pass already ran, so its gap is what
+the pass leaves in on purpose. For a link that reused library binaries the gap is what a
+cross-stage link could address - and it is an upper bound, because a slot is not an
+instruction (results/ir2-varying-dce-cost.log).
+
+   complete pipelines                 807 pairs   gap mean +1.00, max 1, zero-gap 0%
+     of which recompiled              807 pairs   gap mean +1.00, max 1, zero-gap 0%
+     of which reused binaries           0 creates   (no vertex+fragment pair to compare)
+   library creates                     22 pairs   gap mean +1.00, max 1, zero-gap 0%
+   creates linking libraries            0 creates   (no vertex+fragment pair to compare)
+
+   vertex output slots per complete pipeline: 1 x38, 2 x32, 3 x30, 4 x53, 5 x106, 6 x159, 7 x209, 8 x103, 9 x76, 10 x1
+   fragment fetched varyings alongside them: 0 x38, 1 x32, 2 x30, 3 x53, 4 x106, 5 x159, 6 x209, 7 x103, 8 x76, 9 x1
+
+   widest gaps:
+     state=VERTEX_INPUT+PRE_RAST+FRAG_SHADER+FRAG_OUTPUT libs=0 recompiled=1 LTO=n vs_out=2 fs_bary=1 fs_comp=1
+     state=VERTEX_INPUT+PRE_RAST+FRAG_SHADER+FRAG_OUTPUT libs=0 recompiled=1 LTO=n vs_out=2 fs_bary=1 fs_comp=1
+     state=VERTEX_INPUT+PRE_RAST+FRAG_SHADER+FRAG_OUTPUT libs=0 recompiled=1 LTO=n vs_out=2 fs_bary=1 fs_comp=1
+     state=VERTEX_INPUT+PRE_RAST+FRAG_SHADER+FRAG_OUTPUT libs=0 recompiled=1 LTO=n vs_out=2 fs_bary=1 fs_comp=1
+     state=VERTEX_INPUT+PRE_RAST+FRAG_SHADER+FRAG_OUTPUT libs=0 recompiled=1 LTO=n vs_out=2 fs_bary=1 fs_comp=1
+     state=VERTEX_INPUT+PRE_RAST+FRAG_SHADER+FRAG_OUTPUT libs=0 recompiled=1 LTO=n vs_out=2 fs_bary=1 fs_comp=1
