@@ -1,0 +1,51 @@
+# Android artefact of the p68 line, published 2026-12-08 as 27.0.0-devel-android-p68.
+# Composed by `scripts/build-line.sh android 68` from the RELEASE-STACK.txt of the p68 tag
+# (40 files, byte-identical to the release set of 27.0.0-devel-android-p67 - the only file
+# that changed between those tags is 0061, and only in comments) plus
+# patches/stacks/extras/android.txt: the NDK r29 cross-build fix 0902.
+# Not here: android/0901 and 0903, the imported gralloc/AHB-UBWC work, withdrawn 2026-12-07
+# (no difference seen on the device). Their absence is the one driver-side difference of this
+# artefact against the published android-p67: 2 fewer imported functions, dlopen and dlsym.
+# Built by scripts/build-turnip-android.sh: Bionic, freedreno-kmds=kgsl, platforms=android,
+# android-stub, api 35, container clang. Never executed on a device by the builder.
+0004-turnip-sparse-residency-gate-lift.patch
+0005-turnip-mutable-uniform-swap-tiling.patch
+0006-turnip-b8g8r8a8-int-compat-type.patch
+0007-turnip-force-props-env.patch
+0008-turnip-gen2-generic-clear.patch
+0009-turnip-nv12-mutable-keep-tiling.patch
+0010-turnip-single-channel-swap-tiling.patch
+0011-turnip-ubwc-compat-r16-and-10bit.patch
+0012-turnip-ubwc-compat-sfloat-int.patch
+0013-turnip-b2i-ccu-clean.patch
+0014-turnip-mutable-no-list-tiling.patch
+0015-turnip-init-hw-clear-ccu-invalidates.patch
+0016-turnip-copy-image-dst-mutable-swap.patch
+0017-turnip-copy-image-dst-mutable-ubwc.patch
+0018-turnip-copy-image-ubwc-compat-staging.patch
+0019-turnip-clear-gmem-loop-swap.patch
+0020-turnip-hoist-gmem-store-sync.patch
+0021-turnip-hoist-gmem-clear-ids.patch
+0022-turnip-unaligned-i2b-row-batch.patch
+0023-turnip-narrow-secondary-dirty.patch
+0024-turnip-hoist-store-sync-batch.patch
+0025-turnip-generic-clear-state-hoist.patch
+0026-turnip-generic-clear-setup-hoist.patch
+0050-turnip-format-decision-naming.patch
+0051-turnip-sparse-consistency-combined.patch
+0053-turnip-gmem-tile-replay-cost.patch
+0056-turnip-tile-replay-charge-default.patch
+0057-turnip-gmem-rmw-coalesce-cost.patch
+0058-turnip-gmem-rmw-coalesce-default.patch
+0059-turnip-small-rp-bandwidth-decide.patch
+0060-turnip-small-rp-decide-default.patch
+0061-turnip-tile-end-wfi-default-off.patch
+0048-turnip-msaa-store-setup-hoist.patch
+0062-turnip-gmem-store-ccu-clean-hoist.patch
+0064-turnip-mutable-list-base-format.patch
+0066-turnip-lrz-keep-after-partial-area-clear.patch
+0036-turnip-copy-buffer-region-setup.patch
+0041-turnip-blit-region-setup.patch
+0037-turnip-buffer-image-region-setup.patch
+0068-turnip-copy-image-region-batch.patch
+android/0902-android-ndk-r29-cross-build.patch

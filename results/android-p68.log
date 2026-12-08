@@ -1,0 +1,80 @@
+# Android/Bionic artefact of the p68 line (2026-12-08)
+#
+# Why: the maintainer asked for an Android release of the p68 line - the one closest to what has
+# been run on the device - alongside the p71 one (results/android-p71.log). Both are published;
+# neither is executed here, and both sets of notes say so.
+#
+# Stack: `patches/stacks/android-p68.txt`, 41 entries = the 40 of `patches/RELEASE-STACK.txt` at
+# the tag 27.0.0-devel-p68 + `patches/stacks/extras/android.txt` (android/0902). Composed by
+# `scripts/build-line.sh android 68` run from a worktree of this repository at that tag
+# (trees/tp-p68), so the list and the patch files are the p68 ones. stack sha256
+# 6618996e712d2e73a073a6c14b87aa817620fdce8d6832f3efb94506d2c5135d.
+# Every one of the 41 files is byte-identical to the same path on master today, checked by hashing
+# each entry against both trees: identical=41 differs=0.
+#
+# Tree: worktree trees/android-release-27.0.0-p68-android at 9bf4eb80bf656a0c3cc112c4db3c9b5ac6ee035d
+# (branch android-p68), base adb5358d556. tree-diff sha256
+# d09f237bd209f42cff3c73bff82649985e477a444014558f81574c394c3057be over 24 files.
+#
+# Build: `scripts/build-turnip-android.sh` in the container image
+# mesa-build-fedora44-android-cross - Bionic, `-Dfreedreno-kmds=kgsl`, `-Dplatforms=android`,
+# `-Dandroid-stub=true`, not stripped. Compile target API 35, which with NDK r29 is also
+# -Dplatform-sdk-version (the NDK has no API 36 wrapper and no 36 platform in the sysroot). The
+# compiler is the container's clang, not the NDK's - docs/build.md.
+#
+# Library: out/android-p68/libvulkan_freedreno.so, 9 830 552 bytes, sha256
+# 70030d62d7d08a150d98b21ce18c801378450fce802367fe97f5ace35483d2e0, identity baked as
+# Mesa 27.0.0-devel (git-9bf4eb80bf).
+#
+# What kind of library it is, checked on the host with scripts/elf-undefined-symbols.py because
+# this machine has no nm/readelf/strings:
+#   HMI                        DEF OBJECT   the HAL module symbol an Android loader opens
+#   __system_property_get      UND FUNC     Bionic
+#   __android_log_write        UND FUNC     Bionic
+#   GLIBC_* in .dynsym         0            the cross file was honoured, not the container gcc
+#   drmGetVersion              0            KGSL, not MSM
+# The build itself ran the four checks of docs/build.md inside the container and reported
+# "built: android api 35, kgsl, HMI exported, git-9bf4eb80bf".
+#
+# Against the published 27.0.0-devel-android-p67 (out/android-both-p67-fold):
+#   - the driver patch set is the same 40 files in the same order, and 0008 is byte-identical
+#     between the two tags. The one release file whose content moved between them is 0061, and it
+#     moved in comments only (the code hunk that drops the tile-end CP_WAIT_FOR_IDLE is identical),
+#     which is what docs/release.md records for p68: "the only difference to the staged p67 bytes
+#     is the tile-end-wait comment".
+#   - android/0901 (imported gralloc / AIMapper / AHB-UBWC work) is gone, withdrawn 2026-12-07
+#     because no difference was seen on the device. Its removal is visible in the imports: the
+#     undefined set is 2170 here against 2172 for p67, and the two that disappeared are dlopen and
+#     dlsym, the two the AIMapper backend needed. Everything else in the set is equal.
+#   - android/0902 differs between the tags in its header prose only; the four upstream edits it
+#     carries (buffer_handle_t as void* in the stub header, two casts, dropping
+#     -Werror=gnu-empty-initializer) are the same.
+#
+# Bundle installed before publishing (checklist 7 of docs/release.md): the 41 staged files apply to
+# adb5358d556 with plain git apply, and the sha256 of git diff of the result is
+# d09f237bd209f42cff3c73bff82649985e477a444014558f81574c394c3057be, equal to the tree-diff the
+# build recorded, with --line android-p68 reported identical. Staged with the p68 worktree as the
+# repository, so the bundle carries the p68-era INDEX.md and PATCHES.md rather than master's.
+#
+# Assets: Turnip_27.0.0-devel_android-p68.zip
+# 55a07b9f6298b90d33757ad436e6beeda37990511769dabb2f87f2d3fb14fa0a,
+# turnip-android-p68-source-bundle.tar.gz
+# 4e94af8b3fe13572aa20c862bdec293988d6056278b786db027f3052c962d80f. meta.json of this zip says
+# "A7xx Android ... Bionic, KGSL KMD": the published android-p67 zip carries the Linux sentence
+# instead ("Linux/glibc, MSM KMD ... NOT an Android/Bionic build"), which is a defect of the
+# template that had no second case; scripts/make-release.sh grew --android for it.
+#
+# NOT run, and this is the whole weight of the caveat: no Bionic runtime and no Android device on
+# this host, so no vulkaninfo, no apiVersion read back, no frame, no CTS, no timing. Every
+# performance number of the p68 stack was taken on the Linux/glibc MSM build on an Adreno A740 at
+# the locked 680 MHz, and the release notes quote them as such. If this library faults or renders
+# wrong on a device, that is the first device data.
+#
+# Repro:
+#   git worktree add --detach ../trees/tp-p68 27.0.0-devel-p68
+#   cd ../trees/tp-p68 && scripts/build-line.sh android 68 --fresh
+#   scripts/make-release.sh ../out/android-p68/libvulkan_freedreno.so \
+#     ../trees/android-release-27.0.0-p68-android adb5358d556 android-p68 \
+#     --line android-p68 --stack patches/stacks/android-p68.txt --android --vulkan 1.4
+#   scripts/elf-undefined-symbols.py ../out/android-p68/libvulkan_freedreno.so \
+#     --want HMI --want __system_property_get --want __android_log_write

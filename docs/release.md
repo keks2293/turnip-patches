@@ -162,6 +162,16 @@ still exactly this group.
    Hashing the bench tree instead of the re-applied tree is the other one: the
    bench tree is what the compiler saw, but it is not reproducible by anyone
    else, and it drifts the moment a patch is re-exported.
+8. State the artefact class in `meta.json` and in the notes, and check it on the
+   binary rather than trusting the build options. `scripts/make-release.sh
+   --android` writes the Bionic/KGSL description; without it an Android zip gets
+   the Linux sentence, which is what the published `27.0.0-devel-android-p67`
+   does. The check is `scripts/elf-undefined-symbols.py`: `HMI` defined (the HAL
+   module symbol a loader opens), `__system_property_get` and `__android_log_write`
+   undefined (Bionic), no `GLIBC_*`, no `drmGetVersion` (KGSL, not MSM). Note that
+   the two classes are not two builds of one configuration: `freedreno-kmds` and
+   the platform are compile-time choices, so a Linux gate says something about the
+   source and nothing about the Bionic binary.
 
 ## Provenance of `27.0.0-devel-p14`
 
@@ -855,6 +865,51 @@ workload=cmdbuf` (draw-free passes) is **-3802 ns of 716 093 ns = -0.53%** on a 
 the null arm `a740-rp-bench` with 8 draws per pass is +26 ns on a 2031 ns floor, i.e. inert when
 the branch is not taken. GPU held at 680 MHz.
 
+## The two Android releases of 2026-12-08 (`android-p68`, `android-p71`)
+
+The maintainer asked for an Android release as close as possible to what has been run on the device
+and for one of the current line, so both were built and published, from one recipe each and two
+different checkouts of this repository:
+
+| | `27.0.0-devel-android-p68` | `27.0.0-devel-android-p71` |
+|---|---|---|
+| composed from | `RELEASE-STACK.txt` at the tag `27.0.0-devel-p68` + `extras/android.txt` | `patches/RELEASE-STACK.txt` + `extras/android.txt` |
+| stack file | `patches/stacks/android-p68.txt` (41) | `patches/stacks/android-p71.txt` (44) |
+| stack sha256 | `6618996e712d2e73a073a6c14b87aa817620fdce8d6832f3efb94506d2c5135d` | `fadfb690b2cdc6f24f73e5910be648f218a9bd98af035fee911079e205aebb08` |
+| built tree | `9bf4eb80bf656a0c3cc112c4db3c9b5ac6ee035d` (`android-p68`) | `90ee0958f21b75c9013bd7ed679419d0da45015d` (`android-p71`) |
+| applied diff | `d09f237bd209f42cff3c73bff82649985e477a444014558f81574c394c3057be` (24 files) | `1ca1b0e4684841d1e7f88e3cc3b753ae7ab154749c22bb0490650688ae4139fc` (26 files) |
+| `.so` sha256 | `70030d62d7d08a150d98b21ce18c801378450fce802367fe97f5ace35483d2e0` | `77310c968ee000d4a666df800e75679af7bd89d0be11f9a4a0b5ac573fd0ed34` |
+| record | `results/android-p68.log` | `results/android-p71.log` |
+
+Three things worth writing down, because each one was found rather than assumed.
+
+**`android-p68` is the published `android-p67` driver, minus the gralloc import.** The release sets
+of the two tags are the same 40 files in the same order and `0008` is byte-identical between them;
+the one release file whose content moved is `0061`, and it moved in comments only. So the driver-side
+difference of the new artefacts against the one that was run on a device is the absence of `0901`,
+and the check for it is the import table: 2170 undefined symbols in `android-p68` and `android-p71`
+(identical sets, `diff` empty) against 2172 in `android-p67`, the two missing names being `dlopen`
+and `dlsym`, which only the AIMapper backend of `0901` needed. That is as close as a device-free
+statement gets to "the same driver".
+
+**The p68 line had to be built from a worktree of this repository at the p68 tag** (`trees/tp-p68`,
+`scripts/build-line.sh android 68`), not from master: the stack list, the patch files and the bundle's
+`INDEX.md` must be the p68 ones. Every one of the 41 files is nevertheless byte-identical to the same
+path on master today (hashed entry by entry against both trees: `identical=41 differs=0`), so the
+distinction matters for the bundle's docs, not for the driver.
+
+**`meta.json` lied on the published `android-p67`** ("Linux/glibc, MSM KMD ... NOT an Android/Bionic
+build", on a Bionic/KGSL library, because the template had no second case) and a driver manager reads
+that file. `scripts/make-release.sh` grew `--android`, which writes the Bionic/KGSL description and
+the `A7xx Android` label. The two new zips carry the correct one; the `android-p67` zip was left as
+published, since its library is the one people already installed.
+
+Neither artefact was executed: no Bionic runtime and no Android device here. The class checks are the
+four of `docs/build.md` plus `scripts/elf-undefined-symbols.py` (`HMI` `DEF OBJECT`,
+`__system_property_get` and `__android_log_write` `UND FUNC`, 0 `GLIBC_*`, no `drmGetVersion`), and
+the bundle install of checklist 7. Every performance number in the notes of either release is a Linux
+measurement at the locked 680 MHz, and both sets of notes say so in those words.
+
 ## Publishing
 
 The release is created over the API, so it needs a token; SSH alone can push
@@ -894,3 +949,5 @@ that the release points at a commit that exists on the remote.
 | `27.0.0-devel-p69` | 08.12.2026 | the p68 stack plus `0071` (per-image "LRZ memory is initialised" memo: the whole-LRZ write a forfeited fast clear pays happens once per image, not once per pass): 41 files, same base `adb5358d556`, `.so` `536513d314d3` built twice byte-identical, applied diff `360be5897b10`, probe battery 21/21, tile-resolve gate 12/12 in both forced modes, RP_CHECK hashes identical at render areas 1/225/899, ship suite byte-identical to the p68 body. Priced against `p68` on the one-pixel-render-area vehicle: `gpu_ns` -20 469 ns, -2.9%, the only delta outside its spread; the memo's unprovable-by-pixels risk ships written down with `TU_DEBUG=no_lrz_memo` - `results/lrz-memo-0071.log`, `docs/a740-safety-review-2026-12-07.md`. CTS not run. |
 | `27.0.0-devel-p70` | 08.12.2026 | the p69 stack plus `0072` (end-of-command-buffer CCU clean only when a pipeline bind, a render pass begin or r3d could have dirtied the CCU; secondaries inherit; `TU_DEBUG=no_eocb_clean` restores): 42 files, same base `adb5358d556`, `.so` `3817ca88fa17` built twice byte-identical, applied diff `f3b4d0ecb128` (22 files), probe battery 22/22 (battery grew the lazy-memory probe the same day), tile-resolve gate 12/12 in both forced modes, RP_CHECK hashes identical at render areas 1/225/899, ship suite byte-identical to the p69 body. Priced against `p69` on the many-command-buffer vehicle at 680 MHz: `gpu_ns` -32 865 ns / -3.73% at 128 empty command buffers (17.5x the floor, arms non-overlapping), about -300 ns per quiet command buffer, null arm -0.02% inside the floor; the writer-list-completeness risk ships written down - `results/eocb-clean-0072.log`, `docs/a740-safety-review-2026-12-07.md` addendum. CTS not run. |
 | `27.0.0-devel-p71` | 08.12.2026 | the p70 stack plus `0073` (a draw-free render pass answers from its own per-pixel traffic instead of asking the autotuner: -1286 ns of CPU per `vkCmdBeginRenderPass`+`vkCmdEndRenderPass` pair and -0.53% GPU on a draw-free command-buffer workload, inert where passes draw; the mode it answers is the mode the estimator picks, 21/21 on one library): 43 files on `adb5358d556`, `.so` `7827334bf36a` built twice byte-identical, battery 25/25 including the new `a740-zero-draw-rp-probe`, ship suite 94/94 with the stdout body byte-identical to p70, applied diff `5c6abcac1efd`. `TU_DEBUG=no_zero_draw_fast` restores the decision. |
+| `27.0.0-devel-android-p68` | 08.12.2026 | Android/Bionic build of the p68 line: the 40 release patches of that tag + `android/0902`, `.so` `70030d62d7d0`, KGSL, api 35, built from a worktree of this repository at the p68 tag. Its driver code equals the published `android-p67` (same 40 files in the same order, `0008` byte-identical, `0061` moved in comments only) minus the withdrawn gralloc import `0901` - two fewer imports, `dlopen` and `dlsym`. Not executed on a device; the notes say so and list the four class checks - `results/android-p68.log`. |
+| `27.0.0-devel-android-p71` | 08.12.2026 | Android/Bionic build of the current line: 43 release patches + `android/0902`, `.so` `77310c968ee0`, KGSL, api 35, tree `90ee0958f21`. Against `android-p68`: `0071`, `0072`, `0073`, with their Linux prices quoted as Linux measurements and their three `TU_DEBUG` escapes named. `meta.json` of both new zips says Bionic/KGSL - `scripts/make-release.sh` grew `--android` because the `android-p67` zip says the opposite on a Bionic library. Not executed on a device - `results/android-p71.log`. |

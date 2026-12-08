@@ -7,6 +7,11 @@
 #     --vulkan <ver>   Vulkan version the built library reports (vulkaninfo --summary)
 #     --stack <file>   the patch list to bundle (default patches/RELEASE-STACK.txt;
 #                      the bisect stacks of patches/stacks/ are for debug releases)
+#     --android        the other artefact class: meta.json says Bionic and KGSL
+#
+# --android exists because meta.json is read by driver managers, and the published
+# 27.0.0-devel-android-p67 carries the Linux sentence in it ("Linux/glibc, MSM KMD ... NOT an
+# Android/Bionic build") on a Bionic/KGSL library: the template had no second case.
 #
 # It does what docs/release.md asks and nothing else:
 #
@@ -33,13 +38,14 @@ die() { echo "make-release: $*" >&2; exit 1; }
 [[ $# -ge 4 ]] || die "usage: make-release.sh <so> <mesa-tree> <base-sha> <level> [options]"
 so="$1"; tree="$2"; base="$3"; level="$4"; shift 4
 
-LINE="" WORK="" VULKAN="1.4" STACK=""
+LINE="" WORK="" VULKAN="1.4" STACK="" CLASS="linux"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --line) LINE="$2"; shift 2 ;;
         --work) WORK="$2"; shift 2 ;;
         --vulkan) VULKAN="$2"; shift 2 ;;
         --stack) STACK="$2"; shift 2 ;;
+        --android) CLASS="android"; shift ;;
         *) die "unknown option $1" ;;
     esac
 done
@@ -124,11 +130,20 @@ cleanup; trap - EXIT
 # manual VK_DRIVER_FILES install writes the six-line ICD json itself - the shape is in
 # docs/build.md - and checks the .so against the hash the release notes carry.
 cp "$so" "$work/driver/libvulkan_freedreno.so"
+# The two artefact classes differ in libc and in the kernel driver, and this file is what a driver
+# manager reads to know which one it is installing, so the description is chosen by class.
+if [[ "$CLASS" == android ]]; then
+    class_label="A7xx Android"
+    class_desc="Turnip A7xx Android/Bionic, KGSL KMD. Mesa ${ver} (${base:0:9}) plus the patch stack of $stackname. Built by scripts/build-turnip-android.sh (container clang, NDK r29 sysroot, api 35). Not executed on a device by the builder - the release notes say what was and was not checked."
+else
+    class_label="A7xx Linux"
+    class_desc="Turnip A7xx Linux/glibc, MSM KMD. Mesa ${ver} (${base:0:9}) plus the patch stack of $stackname. NOT an Android/Bionic build."
+fi
 cat > "$work/driver/meta.json" <<META
 {
   "schemaVersion": 1,
-  "name": "Turnip ${ver} + ${pfx} (A7xx Linux)",
-  "description": "Turnip A7xx Linux/glibc, MSM KMD. Mesa ${ver} (${base:0:9}) plus the patch stack of $stackname. NOT an Android/Bionic build.",
+  "name": "Turnip ${ver} + ${pfx} (${class_label})",
+  "description": "${class_desc}",
   "author": "keks2293",
   "packageVersion": "1",
   "vendor": "Mesa",

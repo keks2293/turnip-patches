@@ -1,0 +1,63 @@
+# Android/Bionic artefact of the p71 line (2026-12-08)
+#
+# Why: the Android build of the line that is published for Linux as 27.0.0-devel-p71, published
+# alongside results/android-p68.log at the maintainer's request. Not executed here; the notes say so.
+#
+# Stack: `patches/stacks/android-p71.txt`, 44 entries = the 43 of `patches/RELEASE-STACK.txt` +
+# `patches/stacks/extras/android.txt` (android/0902). Composed and built by
+# `scripts/build-line.sh android 71`. stack sha256
+# fadfb690b2cdc6f24f73e5910be648f218a9bd98af035fee911079e205aebb08.
+#
+# Tree: worktree trees/android-release-27.0.0-p71-android at
+# 90ee0958f21b75c9013bd7ed679419d0da45015d (branch android-p71), base adb5358d556; tree-diff sha256
+# 1ca1b0e4684841d1e7f88e3cc3b753ae7ab154749c22bb0490650688ae4139fc over 26 files.
+#
+# Build: `scripts/build-turnip-android.sh`, container mesa-build-fedora44-android-cross; Bionic,
+# -Dfreedreno-kmds=kgsl, -Dplatforms=android, -Dandroid-stub=true, not stripped, compile target API
+# 35 (= -Dplatform-sdk-version with NDK r29). Container clang, not the NDK's - docs/build.md.
+#
+# Library: out/android-p71/libvulkan_freedreno.so, 9 832 336 bytes, sha256
+# 77310c968ee000d4a666df800e75679af7bd89d0be11f9a4a0b5ac573fd0ed34, identity baked as
+# Mesa 27.0.0-devel (git-90ee0958f2).
+#
+# Class checks, host-side with scripts/elf-undefined-symbols.py (no nm/readelf/strings here) and in
+# the container (docs/build.md's four): HMI DEF OBJECT; __system_property_get and __android_log_write
+# UND FUNC; 0 GLIBC_* in .dynsym; no drmGetVersion, i.e. KGSL and not MSM. The build reported
+# "built: android api 35, kgsl, HMI exported, git-90ee0958f2".
+#
+# Relation to the Linux p71 bytes (out/p71, .so 7827334bf36a..., gated in results/test-p71-ship.log):
+# the driver source is the same 43 patches; this artefact adds 0902's four cross-build edits and is
+# compiled against Bionic with the KGSL backend instead of glibc with MSM. So the Linux gates - probe
+# battery 25 of 25, tile-resolve gate 12 cases clean on both arms and both forced modes, frame
+# hashes identical to p70 at areas 1, 225 and 899, sparse and layout suite 94 EXACT / 0 MISMATCH -
+# speak about the same driver code, not about this binary: they were run on the glibc/MSM library,
+# which is the only one this host can load.
+#
+# Undefined-symbol comparison, the one device-free statement that distinguishes the Android
+# artefacts: android-p68 and android-p71 have identical undefined sets (2170 names, diff empty), and
+# both differ from the published android-p67 (2172) by exactly dlopen and dlsym, the two the
+# withdrawn gralloc/AIMapper import (android/0901) needed.
+#
+# Bundle installed before publishing (checklist 7): the 44 staged files apply to adb5358d556 with
+# plain git apply and give the applied diff
+# 1ca1b0e4684841d1e7f88e3cc3b753ae7ab154749c22bb0490650688ae4139fc, equal to the tree-diff the build
+# recorded; --line android-p71 reported identical.
+#
+# Assets: Turnip_27.0.0-devel_android-p71.zip
+# c251494a6047688088055d0e88aa7a1b956c39916fa50448dfbed6cd79a4dda4,
+# turnip-android-p71-source-bundle.tar.gz
+# cba9d91fc8c89ecde2c5081c1ec07397752f946a61b56939054f2ea24ec4d055. meta.json says A7xx Android,
+# Bionic, KGSL (scripts/make-release.sh --android).
+#
+# NOT run: no Bionic runtime, no Android device. No vulkaninfo, no apiVersion read back, no frame,
+# no CTS, no timing. The prices of 0071/0072/0073 (the three patches this adds over the p68 line)
+# were measured on the Linux/glibc MSM build at the locked 680 MHz; they are quoted in the notes as
+# Linux measurements. On a device the first question is whether it loads and renders at all.
+#
+# Repro:
+#   scripts/build-line.sh android 71
+#   scripts/make-release.sh ../out/android-p71/libvulkan_freedreno.so \
+#     ../trees/android-release-27.0.0-p71-android adb5358d556 android-p71 \
+#     --line android-p71 --stack patches/stacks/android-p71.txt --android --vulkan 1.4
+#   scripts/elf-undefined-symbols.py ../out/android-p71/libvulkan_freedreno.so \
+#     --want HMI --want __system_property_get --want __android_log_write

@@ -203,7 +203,16 @@ also carried `0901` (the imported gralloc and AHB-UBWC work of Adreno-Tools-Driv
 (the import checks written against it); no difference was seen on the device with them, so the
 artefact now contains no forked gralloc code, only upstream's AHB path. The files, the branches
 `android-both*` and the tag `27.0.0-devel-android-p67` are kept as built, and what the import did
-to safety is recorded in `docs/a740-safety-review-2026-12-07.md`.
+to safety is recorded in `docs/a740-safety-review-2026-12-07.md`. Two artefacts of this path are
+published, `27.0.0-devel-android-p68` and `27.0.0-devel-android-p71`
+(`docs/release.md`, `results/android-p68.log`, `results/android-p71.log`). To build an older line,
+run the script from a worktree of this repository at that tag rather than from master, so the stack
+list, the patch files and the bundle's docs are that line's:
+
+```sh
+git worktree add --detach ../trees/tp-p68 27.0.0-devel-p68
+cd ../trees/tp-p68 && scripts/build-line.sh android 68 --fresh
+```
 
 `android/0902` is not part of that import and stays: four edits to upstream files that the Bionic
 cross build needs (`buffer_handle_t` as `void*` in the stub header, two casts, and dropping
