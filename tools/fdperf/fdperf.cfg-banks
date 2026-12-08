@@ -1,0 +1,60 @@
+// fdperf.cfg-banks - is the L2's own storage the limit, or the traffic offered to it?
+//
+// Why this exists: an L2 is banked, and a banked structure delivers the nominal rate
+// only when requests spread over the banks. If one bank takes a disproportionate share,
+// the effective bandwidth is that bank's, not the sum, and the arbiter stalls on
+// contention while DRAM sits at ~30% of peak - which is exactly the shape the RE4
+// profile has (UCHE 90% busy, stall-arbiter 39%, DRAM read 15.1 GB/s of ~51 GB/s,
+// docs/fdperf-a7xx.md).
+//
+// The eight PERF_UCHE_BANK_REQ* selectors are the distribution. With BUSY they are 9 of
+// the 12 UCHE slots; the four tag/bank conflict selectors fill the rest. Nothing else
+// goes in this run on purpose: the numbers to compare against (beats, latency, per
+// client) come from the main cfg and fdperf.cfg-vertex over the same scene window.
+//
+// What the answer is good for, and what it is not:
+//   * A flat distribution (each bank ~1/8, within a few percent) closes the storage-side
+//     question. The arbitration stall is then about volume or the DRAM side, and only
+//     fdperf.cfg-arbiter's PERF_UCHE_ARBITER_STALL_CYCLES_VBIF can say which.
+//   * A skewed distribution points at the address pattern. Of that pattern the driver
+//     owns the virtual side - the IOVA layout of its allocations, their alignment and
+//     how the suballocator packs them - while the physical page placement and the DRAM
+//     interleave belong to the kernel and the SoC. So skew is evidence to look at the
+//     allocator, not a promise that the driver can fix it.
+//   * Neither outcome is a performance claim: this measures where the requests land, not
+//     a frame time.
+//
+// Budgets (docs/fdperf-a7xx-counters.md): UCHE=12. CP counter0 is reserved by fdperf
+// for PERF_CP_ALWAYS_COUNT (GPU frequency).
+//
+// Run (root needed):
+//   sudo scripts/fdperf-sample.sh 140 1000 /tmp/opencode/fdperf-banks.txt \
+//        tools/fdperf/fdperf.cfg-banks
+// with the game launched in another shell (scripts/run-game.sh release 0).
+
+FD740 = {
+  CP = {
+    counter0 = 0;    // reserved (ALWAYS_COUNT, frequency)
+    counter1 = 2;    // PERF_CP_BUSY_CYCLES
+  }
+
+  RBBM = {
+    counter0 = 1;    // PERF_RBBM_ALWAYS_ON (divisor for the duty cycle)
+    counter1 = 12;   // PERF_RBBM_UCHE_BUSY
+  }
+
+  UCHE = {
+    counter0  = 0;   // PERF_UCHE_BUSY_CYCLES
+    counter1  = 19;  // PERF_UCHE_BANK_REQ0
+    counter2  = 20;  // PERF_UCHE_BANK_REQ1
+    counter3  = 21;  // PERF_UCHE_BANK_REQ2
+    counter4  = 22;  // PERF_UCHE_BANK_REQ3
+    counter5  = 23;  // PERF_UCHE_BANK_REQ4
+    counter6  = 24;  // PERF_UCHE_BANK_REQ5
+    counter7  = 25;  // PERF_UCHE_BANK_REQ6
+    counter8  = 26;  // PERF_UCHE_BANK_REQ7
+    counter9  = 48;  // PERF_UCHE_TPH_CONFLICT_CL_CCHE
+    counter10 = 49;  // PERF_UCHE_TPH_CONFLICT_CL_OTHER_KAILUA
+    counter11 = 50;  // PERF_UCHE_DBANK_CONFLICT_CL_CCHE
+  }
+}

@@ -1,0 +1,106 @@
+// fdperf.cfg-arbiter - the counter set that answers "why does the L2 arbiter stall".
+//
+// The earlier runs (docs/fdperf-a7xx.md) established UCHE 90% busy with 39% of it
+// PERF_UCHE_STALL_CYCLES_ARBITER, and concluded "L2 arbitration, not DRAM bandwidth".
+// That counter says the arbiter is stalled. It does not say against whom, and the two
+// answers have opposite consequences:
+//
+//   * stalled against VBIF (the DRAM interface)  -> the arbiter is waiting for memory,
+//     so the lever is fewer round-trips: compression (UBWC), locality, fewer passes
+//     touching DRAM. Request count per client is NOT the lever.
+//   * stalled against other clients              -> the arbiter is contended, so the
+//     lever is request volume, and the per-client request counters say which client to
+//     squeeze.
+//
+// PERF_UCHE_ARBITER_STALL_CYCLES_VBIF (selector 42) is the counter that separates the
+// two. It has never been in any cfg of this repository: the main cfg spent the UCHE
+// budget of 12 on per-client beats and the UBWC set, and the UBWC selectors were
+// silently dropped for being counter13..16 (docs/fdperf-a7xx.md, "hw budgets"). So
+// this run is the first measurement of both questions.
+//
+// Budget discipline (a7xx, docs/fdperf-a7xx-counters.md): UCHE=12, LRZ=4, CMP=4,
+// RBBM=4, TP=12, VFD=8. fdperf reads counter0..N-1 and silently ignores the rest, so
+// every group below is at or under its limit and each dropped counter is listed at the
+// bottom with the reason.
+//
+// CP counter0 is reserved by fdperf for PERF_CP_ALWAYS_COUNT (GPU frequency); its
+// value is ignored, the key stays so it is visible.
+//
+// Run (root is needed for the perf counters):
+//   sudo tools/../build/out/fdperf ...   or via the sampler:
+//   sudo scripts/fdperf-sample.sh 140 1000 /tmp/opencode/fdperf-arb.txt \
+//        tools/fdperf/fdperf.cfg-arbiter
+// with the game launched in another shell (scripts/run-game.sh release 0, the scene
+// window 52-62 s as in the earlier series, docs/fdperf-a7xx.md "Reproducing the run").
+//
+// What is deliberately NOT here:
+//   * UCHE_VBIF_READ_BEATS_CH0/CH1 and VBIF_LATENCY_* - already measured twice in the
+//     main cfg (15.1 GB/s, 149-154 cycles/access); cross-check this run against them
+//     instead of re-measuring, the scene window is the same;
+//   * UCHE_VBIF_READ_BEATS_TP/VFD/HLSQ/LRZ/SP (per-client DRAM) - that is
+//     fdperf.cfg-vertex, and its numbers hold (TP 81% of read, VFD 16%);
+//   * UCHE_BANK_REQ0..7 and the *_CONFLICT_CL_* selectors (48-50) - a bank-skew
+//     question of its own, needs 10 slots: fdperf.cfg-banks;
+//   * UCHE_GMEM_READ/WRITE_BEATS - dead on this chip, they read 0 in the 17.11 run;
+//   * LRZ_TOTAL_PIXEL and LRZ_READ: the LRZ budget is 4, and PRIM_KILLED_BY_LRZ plus
+//     VISIBLE_PRIM_AFTER_LRZ are the pair that says how much work LRZ actually removed;
+//     LRZ_STALL_CYCLES_UCHE goes in because LRZ is itself a client of the L2 (82.6%
+//     busy in the earlier run) and its stall is part of the arbitration picture.
+
+FD740 = {
+  CP = {
+    counter0 = 0;    // reserved (ALWAYS_COUNT, frequency)
+    counter1 = 2;    // PERF_CP_BUSY_CYCLES
+    counter2 = 34;   // PERF_CP_MEMORY_POOL_ABOVE_THRESH
+    counter3 = 3;    // PERF_CP_NUM_PREEMPTIONS
+  }
+
+  RBBM = {
+    counter0 = 1;    // PERF_RBBM_ALWAYS_ON (divisor for the duty cycle)
+    counter1 = 9;    // PERF_RBBM_VBIF_BUSY
+    counter2 = 12;   // PERF_RBBM_UCHE_BUSY
+    counter3 = 13;   // PERF_RBBM_HLSQ_BUSY
+  }
+
+  UCHE = {
+    counter0  = 0;   // PERF_UCHE_BUSY_CYCLES
+    counter1  = 1;   // PERF_UCHE_STALL_CYCLES_ARBITER        (the 39%)
+    counter2  = 42;  // PERF_UCHE_ARBITER_STALL_CYCLES_VBIF   (the question: vs DRAM?)
+    counter3  = 33;  // PERF_UCHE_VBIF_STALL_WRITE_DATA       (write-side backpressure)
+    counter4  = 41;  // PERF_UCHE_STALL_CYCLES_DECMP          (decompressor in the way)
+    counter5  = 40;  // PERF_UCHE_STARVED_CYCLES_VBIF_DECMP
+    counter6  = 18;  // PERF_UCHE_EVICTS                      (never measured: budget)
+    counter7  = 9;   // PERF_UCHE_READ_REQUESTS_TP
+    counter8  = 10;  // PERF_UCHE_READ_REQUESTS_VFD
+    counter9  = 43;  // PERF_UCHE_READ_REQUESTS_TP_UBWC       (never measured)
+    counter10 = 44;  // PERF_UCHE_READ_REQUESTS_TP_NONUBWC    (never measured)
+    counter11 = 57;  // PERF_UCHE_UBWC_READ_BEATS             (never measured)
+  }
+
+  TP = {
+    counter0 = 0;    // PERF_TP_BUSY_CYCLES
+    counter1 = 1;    // PERF_TP_STALL_CYCLES_UCHE
+    counter2 = 55;   // PERF_TP_STARVE_CYCLES_UCHE
+  }
+
+  VFD = {
+    counter0 = 0;    // PERF_VFD_BUSY_CYCLES
+    counter1 = 1;    // PERF_VFD_STALL_CYCLES_UCHE
+    counter2 = 5;    // PERF_VFD_STARVE_CYCLES_UCHE
+    counter3 = 8;    // PERF_VFD_DECODED_ATTRIBUTE_BYTES
+  }
+
+  LRZ = {
+    counter0 = 0;    // PERF_LRZ_BUSY_CYCLES
+    counter1 = 6;    // PERF_LRZ_STALL_CYCLES_UCHE
+    counter2 = 12;   // PERF_LRZ_PRIM_KILLED_BY_LRZ
+    counter3 = 13;   // PERF_LRZ_VISIBLE_PRIM_AFTER_LRZ
+  }
+
+  CMP = {
+    counter0 = 0;    // PERF_CMPDECMP_STALL_CYCLES_ARB   (same question, compressed side)
+    counter1 = 1;    // PERF_CMPDECMP_VBIF_LATENCY_CYCLES
+    counter2 = 2;    // PERF_CMPDECMP_VBIF_LATENCY_SAMPLES
+    counter3 = 5;    // PERF_CMPDECMP_VBIF_READ_REQUEST
+  }
+}
