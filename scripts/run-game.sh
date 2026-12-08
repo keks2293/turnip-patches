@@ -1,13 +1,26 @@
 #!/usr/bin/env bash
-# Launch of RE4 (DX12) via proton-cachyos on stock or patched turnip.
+# Launch of a Heroic sideload game (RE4 by default, DX12) via proton-cachyos on the
+# published, the last-built, or the packaged turnip.
 #
 # The game is not registered in Steam, the prefix was created by Heroic (sideload), so
 # the launch goes directly via proton from /usr/share/steam/compatibilitytools.d.
 #
-#   scripts/run-game.sh patched [sec]   # patched driver from build/out
-#   scripts/run-game.sh stock           # packaged driver from /usr/lib64
-#   ICD=/path/to/freedreno_icd.json scripts/run-game.sh icd [sec]
-#                                       # explicit ICD, for A/B series
+#   scripts/run-game.sh [release|patched|stock|icd] [sec]
+#     release  the newest out/p<level>/freedreno_icd.hostout.json (scripts/build-line.sh)
+#     patched  build/out — whatever scripts/build-turnip.sh built last, which is not the
+#              same library as a release and can be several levels older
+#     stock    the packaged driver in /usr/lib64
+#     icd      ICD=/path/to/freedreno_icd.json, for A/B series
+#
+# With no arguments in a terminal the script asks for the game, the driver (naming the
+# sha256 and date of each .so, so a stale build/out is visible before the run rather than
+# after), the run length and the HUD. A/B series pass the arguments, so nothing is asked
+# and no round can drift into another game or driver.
+#
+# The second argument is the run length; `0`, `none` or `off` runs with no timer at all,
+# for playing rather than measuring. Then the way to stop is the game's own quit or Ctrl-C
+# on this script, and the cleanup at the end is what keeps re4.exe and wineserver from
+# surviving into the next run.
 #
 # TAG=trace sets the log suffix (game-patched-trace.log): without it every
 # run overwrites the previous one, while logs of different runs are needed at once.
@@ -22,12 +35,12 @@
 # sudo requires a password (docs/analysis.md, section 7).
 set -euo pipefail
 
-MODE="${1:-patched}"
-TIMEOUT="${2:-180}"
+MODE="${1:-}"
+RUN_LEN="${2:-}"
 
-# Which game to launch: GAME=re4 (default) or GAME=teardown.
+# Which game to launch: GAME=<name>, or, from a terminal, a menu.
 #
-# Teardown is in the table because RE4 stopped being a usable comparison vehicle: its
+# Teardown is in the table because RE4 stopped being being a usable comparison vehicle: its
 # menu runs at the top devfreq bin (available_frequencies 220..680, so 680 is the
 # maximum rather than a clamp, and the median sits on that ceiling), its intro and load
 # screens contribute frames of 0.3-4 s, and during a run RAM reaches 5.8-6.7 GiB of 7.3
@@ -39,39 +52,140 @@ TIMEOUT="${2:-180}"
 #
 #   GAME=teardown scripts/run-game.sh icd 150   # Teardown on an explicit driver
 #
-GAME="${GAME:-re4}"
-case "$GAME" in
-  re4)
-    # The exFAT label is currently mounted as /run/media/armada/Slim; older logs
-    # used /run/media/armada/Z Slim. Accept both so an A/B series does not silently
-    # run against a stale path after a remount.
-    GAME_DIR="/run/media/armada/Slim/Games/Resident.Evil.4.Gold.Edition-InsaneRamZes"
-    if [ ! -f "$GAME_DIR/re4.exe" ] &&
-       [ -f "/run/media/armada/Z Slim/Games/Resident.Evil.4.Gold.Edition-InsaneRamZes/re4.exe" ]; then
-        GAME_DIR="/run/media/armada/Z Slim/Games/Resident.Evil.4.Gold.Edition-InsaneRamZes"
+# The table is what the menu is built from, so a game is offered only if it can actually be
+# launched: it needs a Heroic prefix, which is where the wine prefix, the C: mapping and the
+# dxgi/vkd3d overrides live. Games installed on the drive without one (GodOfWar, MiSide) are
+# not offered — the script would build a prefix as a side effect and the run would match
+# nothing. The two directories per game are the current exFAT label (/run/media/armada/Slim)
+# and the older one (Z Slim) that earlier logs use; both are accepted so a series does not
+# run against a stale path after a remount. wtno is here as well as in scripts/run-wtno.sh,
+# which stays the reference for its own HUD handling.
+GAMES="re4 teardown avowed starfield wtno"
+
+game_row() {
+    # exe | prefix | steam app id | install dir | install dir on the old mount label
+    case "$1" in
+        re4)       echo "re4.exe|/var/home/armada/Games/Heroic/Prefixes/re4|2050650|/run/media/armada/Slim/Games/Resident.Evil.4.Gold.Edition-InsaneRamZes|/run/media/armada/Z Slim/Games/Resident.Evil.4.Gold.Edition-InsaneRamZes" ;;
+        teardown)  echo "teardown.exe|/var/home/armada/Games/Heroic/Prefixes/teardown1167630|1167630|/run/media/armada/Slim/Games/Teardown (2022)/Teardown|/run/media/armada/Z Slim/Games/Teardown (2022)/Teardown" ;;
+        avowed)    echo "Avowed.exe|/var/home/armada/Games/Heroic/Prefixes/avowed1553700|1553700|/run/media/armada/Slim/Games/Avowed.Premium.Edition-InsaneRamZes|" ;;
+        starfield) echo "Starfield.exe|/var/home/armada/Games/Heroic/Prefixes/starfield1716740|1716740|/run/media/armada/Slim/Games/Starfield.Digital.Premium.Edition-InsaneRamZes|" ;;
+        wtno)      echo "WolfNewOrder_x64.exe|/var/home/armada/Games/Heroic/Prefixes/wtno2014|214870|/run/media/armada/Slim/Games/Wolfenstein The New Order|/run/media/armada/Z Slim/Games/Wolfenstein The New Order" ;;
+        *)         return 1 ;;
+    esac
+}
+
+game_dir() {
+    # The install directory that holds the exe; the first candidate otherwise, so the
+    # error message names a path a reader recognises instead of nothing.
+    local row exe dir first
+    row="$(game_row "$1")" || return 1
+    IFS='|' read -r exe _ _ dir first <<< "$row"
+    local cand
+    for cand in "$dir" "$first"; do
+        [ -n "$cand" ] && [ -f "$cand/$exe" ] && { printf '%s\n' "$cand"; return 0; }
+    done
+    printf '%s\n' "$dir"
+}
+
+ask_game() {
+    local name row exe n=1 answer
+    declare -a by_number=()
+    echo "which game? (Enter = re4)" >&2
+    for name in $GAMES; do
+        row="$(game_row "$name")"
+        IFS='|' read -r exe _ _ _ _ <<< "$row"
+        if [ -f "$(game_dir "$name")/$exe" ]; then
+            printf '  %d) %-10s %s\n' "$n" "$name" "$exe" >&2
+        else
+            printf '  %d) %-10s %s — not found, is the drive mounted?\n' "$n" "$name" "$exe" >&2
+        fi
+        by_number[$n]="$name"
+        n=$((n + 1))
+    done
+    read -r -p "> " answer
+    if [ -z "$answer" ]; then
+        echo re4
+    elif [ -n "${by_number[$answer]:-}" ]; then
+        echo "${by_number[$answer]}"
+    elif game_row "$answer" >/dev/null; then
+        echo "$answer"
+    else
+        echo "no such choice: $answer" >&2
+        exit 1
     fi
-    GAME_EXE="$GAME_DIR/re4.exe"
-    PREFIX="/var/home/armada/Games/Heroic/Prefixes/re4"
-    APP_ID=2050650
-    ;;
-  teardown)
-    GAME_DIR="/run/media/armada/Slim/Games/Teardown (2022)/Teardown"
-    if [ ! -f "$GAME_DIR/teardown.exe" ] &&
-       [ -f "/run/media/armada/Z Slim/Games/Teardown (2022)/Teardown/teardown.exe" ]; then
-        GAME_DIR="/run/media/armada/Z Slim/Games/Teardown (2022)/Teardown"
-    fi
-    GAME_EXE="$GAME_DIR/teardown.exe"
-    PREFIX="/var/home/armada/Games/Heroic/Prefixes/teardown1167630"
-    APP_ID=1167630
-    ;;
-  *) echo "unknown GAME=$GAME (known: re4, teardown)" >&2; exit 1 ;;
-esac
+}
+
+GAME="${GAME:-$(ask_game)}"
+row="$(game_row "$GAME")" || { echo "unknown GAME=$GAME (known: $GAMES)" >&2; exit 1; }
+IFS='|' read -r GAME_EXE_NAME PREFIX APP_ID GAME_DIR ALT_DIR <<< "$row"
+GAME_DIR="$(game_dir "$GAME")"
+GAME_EXE="$GAME_DIR/$GAME_EXE_NAME"
+[ -f "$GAME_EXE" ] || { echo "no game at $GAME_EXE" >&2; exit 1; }
 PROTON="/usr/share/steam/compatibilitytools.d/proton-cachyos-11.0-arm64/proton"
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PATCHED_ICD="$REPO/../build/out/freedreno_icd.json"
+OUT_ROOT="$REPO/../out"
+
+# The newest release artefact built by scripts/build-line.sh: out/p<level>/, the highest
+# number, ignoring the -rebuild and -a/-b staging directories. Named in the menu because
+# `patched` means build/out, and build/out holds whatever scripts/build-turnip.sh produced
+# last - it was the p61 library (a4bf28990f8d) while p71 was published, which is exactly the
+# kind of thing a menu should say out loud rather than let a run find out.
+release_icd() {
+    local best=-1 level path newest=""
+    for path in "$OUT_ROOT"/p[0-9]*/freedreno_icd.hostout.json; do
+        [ -r "$path" ] || continue
+        level="$(basename "$(dirname "$path")")"
+        level="${level#p}"
+        case "$level" in '' | *[!0-9]*) continue ;; esac
+        if [ "$level" -gt "$best" ]; then best="$level"; newest="$path"; fi
+    done
+    printf '%s\n' "$newest"
+}
+
+icd_so_of() {
+    # The library an ICD json names, read with python because this host has no jq.
+    python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ICD"]["library_path"])' "$1" 2>/dev/null
+}
+
+so_tag() {
+    # "7827334bf36a, 08.12 12:31" for a library path: enough to tell one build from another.
+    local so="$1"
+    [ -r "$so" ] || { printf '%s\n' "missing"; return; }
+    printf '%s, %s\n' "$(sha256sum "$so" | cut -c1-12)" "$(date -r "$so" '+%d.%m %H:%M')"
+}
+
+ask_mode() {
+    local rel rel_so
+    rel="$(release_icd)"
+    rel_so=""
+    [ -n "$rel" ] && rel_so="$(so_tag "$(icd_so_of "$rel")")"
+    echo "which driver? (Enter = patched)" >&2
+    if [ -n "$rel" ]; then
+        printf '  1) release   %s\n' "$(basename "$(dirname "$rel")") — .so $rel_so" >&2
+    else
+        printf '  1) release   none under %s\n' "$OUT_ROOT" >&2
+    fi
+    printf '  2) patched   build/out — .so %s\n' "$(so_tag "$(icd_so_of "$PATCHED_ICD")")" >&2
+    printf '  3) stock     the packaged driver in /usr/lib64\n' >&2
+    read -r -p "> " answer
+    case "$answer" in
+        1) [ -n "$rel" ] || { echo "no release artefact to run" >&2; exit 1; }; echo release ;;
+        2 | '') echo patched ;;
+        3) echo stock ;;
+        *) echo "no such choice: $answer" >&2; exit 1 ;;
+    esac
+}
+
+MODE="${MODE:-$(ask_mode)}"
 
 case "$MODE" in
+  release)
+    icd="$(release_icd)"
+    [ -n "$icd" ] && [ -r "$icd" ] || { echo "no out/p<level>/freedreno_icd.hostout.json under $OUT_ROOT" >&2; exit 1; }
+    export VK_DRIVER_FILES="$icd"
+    ;;
   patched)
     [ -r "$PATCHED_ICD" ] || { echo "no $PATCHED_ICD — build it: scripts/build-turnip.sh" >&2; exit 1; }
     export VK_DRIVER_FILES="$PATCHED_ICD"
@@ -84,7 +198,24 @@ case "$MODE" in
     [ -r "$ICD" ] || { echo "no ICD $ICD" >&2; exit 1; }
     export VK_DRIVER_FILES="$ICD"
     ;;
-  *) echo "usage: $0 [stock|patched|icd] [timeout-sec]" >&2; exit 1 ;;
+  *) echo "usage: $0 [release|stock|patched|icd] [timeout-sec]" >&2; exit 1 ;;
+esac
+
+# Run length: the second argument, or a question in a terminal, or 180 s. A measuring series
+# always passes it, so this only changes what happens when a person runs the script by hand.
+if [ -n "$RUN_LEN" ]; then
+    TIMEOUT="$RUN_LEN"
+elif [ -t 0 ]; then
+    read -r -p "run length in seconds [180], 0 = no timer: " TIMEOUT
+    TIMEOUT="${TIMEOUT:-180}"
+else
+    TIMEOUT=180
+fi
+# No timer is a mode, not a very large number: `timeout` with a huge value still puts a
+# wall in the process table, and a run meant for playing has no deadline to enforce.
+case "$TIMEOUT" in
+    0 | none | off | no) NO_TIMER=1 ;;
+    *) NO_TIMER=0 ;;
 esac
 
 # DRIRC_CONFIGDIR is no longer set anywhere: the driver is built with --prefix=/usr and
@@ -157,6 +288,22 @@ export VK_LOADER_DEBUG="${VK_LOADER_DEBUG:-error,warn}"
 # several hundred lines per run — on exFAT that is extra writes.
 HUD_DIR=/tmp/opencode/mangologs
 
+# In a terminal, ask; a measuring series sets HUD or HUDLOG itself and a run with no
+# terminal has nobody to answer, so the default stays off.
+if [ -t 0 ] && [ -z "${HUD:-}" ] && [ -z "${HUDLOG:-}" ]; then
+    read -r -p "MangoHud: Enter = off, y = overlay, N = overlay plus N seconds of CSV: " hud_answer
+    case "$hud_answer" in
+        '' | n | N | no) : ;;
+        y | Y | yes) HUD=1 ;;
+        *)
+            case "$hud_answer" in
+                *[0-9]*) HUDLOG="$hud_answer" ;;
+                *) echo "ignoring '$hud_answer': not y and not a number of seconds" ;;
+            esac
+            ;;
+    esac
+fi
+
 if [ -n "${HUDLOG:-}" ]; then
     rm -rf "$HUD_DIR"
     mkdir -p "$HUD_DIR"
@@ -202,8 +349,14 @@ cd "$GAME_DIR"
 set +e
 # ${EXTRA[@]+...} — array expansion compatible with set -u when empty.
 read -r -a EXTRA <<< "${GAMEARGS:-}"
-timeout --foreground --signal=INT "$TIMEOUT" \
-  "$PROTON" waitforexitandrun "$GAME_EXE" ${EXTRA[@]+"${EXTRA[@]}"} >>"$RAW" 2>&1
+if [ "$NO_TIMER" = 1 ]; then
+    echo "run length: no timer — the game runs until it exits"
+    "$PROTON" waitforexitandrun "$GAME_EXE" ${EXTRA[@]+"${EXTRA[@]}"} >>"$RAW" 2>&1
+else
+    echo "run length: ${TIMEOUT}s, then SIGINT"
+    timeout --foreground --signal=INT "$TIMEOUT" \
+        "$PROTON" waitforexitandrun "$GAME_EXE" ${EXTRA[@]+"${EXTRA[@]}"} >>"$RAW" 2>&1
+fi
 RC=$?
 set -e
 
@@ -231,7 +384,7 @@ kill_matching() {
 
 LEFTOVER="$(pgrep -f 're4\.exe' 2>/dev/null || true)"
 if [ -n "$LEFTOVER" ]; then
-    echo "the game survived the timeout (pid $LEFTOVER) — killing it, otherwise the next run"
+    echo "re4.exe is still running (pid $LEFTOVER) — killing it, otherwise the next run"
     echo "will start on top of it and the logs will mix"
     kill_matching 're4\.exe' TERM
     sleep 2
