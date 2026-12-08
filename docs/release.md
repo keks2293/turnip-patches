@@ -791,6 +791,70 @@ non-overlapping (candidate pre-knob build measured -36 041 ns / -4.08% at N=128 
 points is -303 ns per empty command buffer. Null arm `MCB_EMPTY=0` -104 ns, inside the floor,
 inert by construction. GPU held at 680 MHz.
 
+## Provenance of `27.0.0-devel-p71` (published 2026-12-08)
+
+The p70 line plus exactly one patch: `0073`, the render-mode decision for a pass with no draws.
+`bandwidth_algo::get_optimal_mode` is asked at end of every render pass, and for
+`drawcall_count == 0` every term of the model that is not a property of the render pass is zero
+where it is guarded or multiplied by that count - `total_draw_call_bandwidth` (also the only
+reader of the autotuner history), `coalesced_rmw_bandwidth`, `tile_replay_bandwidth`. What is
+left is two multiplications of per-pixel constants the render pass computed at creation, so 0073
+answers them and skips the key, the history entry, the attach and the sampling counter. The
+answer is the estimator's own: the same order, the same 11/10 GMEM weight (reached identically
+from both of the model's branches at `tu_autotune.cc:1273` and `:1280` once the draw traffic is
+zero), the same `<=` tie-break at `:1328`. It is not a hard-coded SYSMEM - `clear-only`,
+`resolve` and `depth-clear` go to GMEM, which is what the estimator picks for them. Escape:
+`TU_DEBUG=no_zero_draw_fast`, which is also what makes the equivalence check run inside one
+library.
+
+| staged asset | sha256 |
+|---|---|
+| `Turnip_27.0.0-devel_p71.zip` | `a4b30c910ae7151d70c53cd3721ea33a66fa4198aef90c462b6e0ab84f94daa7` |
+| `turnip-p71-source-bundle.tar.gz` | `5fad46020f4d686752b6c1118e9e1d386ae1191842f099f408f66fb716011ae0` |
+
+Library: `sha256 7827334bf36a4385cb3fceefafbabe9e1598ee6e2fae86c0dd12e666df96bbd8`, 11 228 248
+bytes, Mesa `27.0.0-devel (git-30fde7650e)` @ `adb5358d556`, aarch64 + MSM KMD, Vulkan 1.4 header
+request. Built twice from the same tree (`out/p71`, `out/p71-rebuild`) with identical `.so` hashes
+(checklist 2). `tests/vkver.c` on these bytes reports `deviceName = Turnip Adreno (TM) 740`,
+`apiVersion = 1.4.368`, `driverVersion = 26.99.99`. Ship line: branch `release-27.0.0-p71` @
+`30fde7650ee973ef1e9128c628715fb883eada00`, tree `cb3685457315ffc4854fb0a9f30bda5c96228332` -
+identical to the tree of the gated candidate `6a7644fefdb`, so the shipped library is the
+measured one; stack sha256 `51648fdda2710f4fd40017895776599a67d1e950a61ce09d76655c42ad96c5e4`
+(43 files).
+
+Bundle installed before publishing (checklist 7): the 43 files apply to `adb5358d556` with plain
+`git apply` and the applied diff is
+`5c6abcac1efdcec88096e6ccebe32854f298065178517f58e42fefc47a06928b` over 22 files, equal to the
+`tree-diff-sha256` `scripts/build-line.sh` recorded and to what `--line` compared against the
+branch, so the bundle reconstructs the ship line from the patches alone. 0073 sorts last on
+purpose: its `tu_util.h`/`tu_util.cc` hunks take the bit-41 line 0072 adds as context and its
+`tu_autotune.cc` hunk sits inside the function 0059/0060 introduced.
+
+Gates re-run on `out/p71` bytes (`results/test-p71-ship.log`): probe battery 25 of 25 - the
+battery grew to 25 with `a740-zero-draw-rp-probe`, the seven draw-free shapes 0073 answers;
+`scripts/tile-resolve-gate.sh` against `out/p70` 12 cases / 0 FAIL in both forced modes;
+`a740-rp-bench RP_CHECK=1` frame hashes identical to `out/p70` at render areas 1, 225 and 899,
+0 diffs of 6 at each; ship suite 94 EXACT / 0 MISMATCH with the stdout body byte-identical to the
+`out/p70` run of the same session. `make-release.sh` refuses measurement code, and did not
+(checklist 1).
+
+The equivalence claim, checked twice rather than asserted once. Structurally: the fast arithmetic
+equals `get_optimal_mode` at zero draw traffic line by line (`:1194`-`:1195` per-pixel terms,
+`:1211` the only sysmem addition, `:1273`/`:1280` the two GMEM weightings, `:1325` the tile
+replay charge, `:1328` the comparison). Empirically: `scripts/zero-draw-rp-mode-check.sh` runs
+one library (`out/diag-0073`, cand-0073 with the two autotune log flags flipped) with and
+without the escape and the decision is the same for all 21 submissions of 7 shapes - 12 SYSMEM,
+9 GMEM.
+
+Price of the one patch (`results/zero-draw-rp-autotune.log`): on the CPU record-cost census
+(`tests/a740-cmd-cost-bench.c`, 5 ABBA rounds, pinned to cpu 3) a draw-free
+`vkCmdBeginRenderPass`+`vkCmdEndRenderPass` pair costs 1919.3 ns on p70 and 635.4 ns on p71,
+median of the per-round differences **-1286.4 ns**, against a same-driver spread of 179.7 ns, with
+every other command kind inside its own floor; on the GPU, `a740-candidates-bench
+workload=cmdbuf` (draw-free passes) is **-3802 ns of 716 093 ns = -0.53%** on a 156 ns floor;
+the null arm `a740-rp-bench` with 8 draws per pass is +26 ns on a 2031 ns floor, i.e. inert when
+the branch is not taken. GPU held at 680 MHz.
+
 ## Publishing
 
 The release is created over the API, so it needs a token; SSH alone can push
@@ -829,3 +893,4 @@ that the release points at a commit that exists on the remote.
 | `27.0.0-devel-p68` | 07.12.2026 | first Linux release since the reset: the 40 files of `patches/RELEASE-STACK.txt` on `adb5358d556` - the 35 of `p65` plus `0066` and the four multi-region hoists `0036`/`0041`/`0037`/`0068`, with `0008` re-exported to carry its per-pass gate - and nothing else: `scripts/build-line.sh ours` adds no file, so no ArmadOS patch, no Android cross-build patch, no gralloc import. `.so` `eb889f042d9a`, built twice byte-identical; applied diff `2cf2b7523ccd`, the same hash as the tracked line diff, so the bundle rebuilds the shipped tree from the patches alone. Ship suite 94/94 byte-identical to the staged p67 log; probe battery 21/21 after the readback-dependency fix of 2026-12-07 (the battery reported 19/21 at ship time and the unpatched baseline fails the two the line fixes, `results/probe-battery-p68.log`); the only difference to the staged p67 bytes is the tile-end-wait comment. Timings taken with the GPU locked at 680 MHz. |
 | `27.0.0-devel-p69` | 08.12.2026 | the p68 stack plus `0071` (per-image "LRZ memory is initialised" memo: the whole-LRZ write a forfeited fast clear pays happens once per image, not once per pass): 41 files, same base `adb5358d556`, `.so` `536513d314d3` built twice byte-identical, applied diff `360be5897b10`, probe battery 21/21, tile-resolve gate 12/12 in both forced modes, RP_CHECK hashes identical at render areas 1/225/899, ship suite byte-identical to the p68 body. Priced against `p68` on the one-pixel-render-area vehicle: `gpu_ns` -20 469 ns, -2.9%, the only delta outside its spread; the memo's unprovable-by-pixels risk ships written down with `TU_DEBUG=no_lrz_memo` - `results/lrz-memo-0071.log`, `docs/a740-safety-review-2026-12-07.md`. CTS not run. |
 | `27.0.0-devel-p70` | 08.12.2026 | the p69 stack plus `0072` (end-of-command-buffer CCU clean only when a pipeline bind, a render pass begin or r3d could have dirtied the CCU; secondaries inherit; `TU_DEBUG=no_eocb_clean` restores): 42 files, same base `adb5358d556`, `.so` `3817ca88fa17` built twice byte-identical, applied diff `f3b4d0ecb128` (22 files), probe battery 22/22 (battery grew the lazy-memory probe the same day), tile-resolve gate 12/12 in both forced modes, RP_CHECK hashes identical at render areas 1/225/899, ship suite byte-identical to the p69 body. Priced against `p69` on the many-command-buffer vehicle at 680 MHz: `gpu_ns` -32 865 ns / -3.73% at 128 empty command buffers (17.5x the floor, arms non-overlapping), about -300 ns per quiet command buffer, null arm -0.02% inside the floor; the writer-list-completeness risk ships written down - `results/eocb-clean-0072.log`, `docs/a740-safety-review-2026-12-07.md` addendum. CTS not run. |
+| `27.0.0-devel-p71` | 08.12.2026 | the p70 stack plus `0073` (a draw-free render pass answers from its own per-pixel traffic instead of asking the autotuner: -1286 ns of CPU per `vkCmdBeginRenderPass`+`vkCmdEndRenderPass` pair and -0.53% GPU on a draw-free command-buffer workload, inert where passes draw; the mode it answers is the mode the estimator picks, 21/21 on one library): 43 files on `adb5358d556`, `.so` `7827334bf36a` built twice byte-identical, battery 25/25 including the new `a740-zero-draw-rp-probe`, ship suite 94/94 with the stdout body byte-identical to p70, applied diff `5c6abcac1efd`. `TU_DEBUG=no_zero_draw_fast` restores the decision. |

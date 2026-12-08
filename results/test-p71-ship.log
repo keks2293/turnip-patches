@@ -1,0 +1,61 @@
+# Linux release 27.0.0-devel-p71 - ship suite (Turnip, gen7 / Adreno A740)
+# library:  7827334bf36a4385cb3fceefafbabe9e1598ee6e2fae86c0dd12e666df96bbd8  libvulkan_freedreno.so
+#           (a second clean build from the same tree, out/p71-rebuild, produced the same sha256;
+#            checklist 2 of docs/release.md)
+# identity: Mesa 27.0.0-devel (git-30fde7650e) read back from the .so
+# base:     adb5358d556 (upstream mesa-stable)
+# line:     release-27.0.0-p71 @ 30fde7650ee973ef1e9128c628715fb883eada00, tree
+#           cb3685457315ffc4854fb0a9f30bda5c96228332 - identical to the tree of the gated
+#           candidate 6a7644fefdb (out/cand-0073), so the library below and the library every
+#           number of results/zero-draw-rp-autotune.log came from are the same source.
+# stack:    patches/RELEASE-STACK.txt = 43 files, stack sha256
+#           51648fdda2710f4fd40017895776599a67d1e950a61ce09d76655c42ad96c5e4,
+#           applied-diff sha256 5c6abcac1efdcec88096e6ccebe32854f298065178517f58e42fefc47a06928b
+#           = the tree-diff-sha256 scripts/build-line.sh recorded, so the bundle rebuilds the
+#           shipped tree from the patches alone.
+# content:  p70 plus exactly one patch, 0073 (a draw-free render pass is answered from the
+#           pass's own per-pixel constants instead of the autotuner; TU_DEBUG=no_zero_draw_fast
+#           restores the decision). Grounds, price and the equivalence proof:
+#           results/zero-draw-rp-autotune.log.
+# clock:    gates are correctness gates; the priced runs of 0073 were taken with the GPU locked
+#           at 680 MHz, devfreq min=max, performance governor - results/clock-stability.md
+# host:     Fedora Atomic desktop, host Vulkan 1.4 ICD (freedreno_icd.hostout.json); each battery
+#           probe and each gate case runs in a fresh process with a fresh device
+#
+# Probe battery (scripts/probe-battery.sh out/p71): PASS=25 of 25, including
+#   a740-lrz-clear-probe   depth_bits=0x3e800000 bad_words=0 RESULT: PASS
+#   a740-lrz-tile-probe    PROBE-PASS, 0 expectation mismatches, all 13 cases
+#   a740-zero-draw-rp-probe RESULT: OK (the new probe, the 7 draw-free shapes of 0073)
+#
+# scripts/tile-resolve-gate.sh BASE=out/p70 CAND=out/p71: 12 cases, both arms clean in both
+# forced modes; 2 880 000 000 pixels per gmem pass case, 655 360 000 per small case, 0 mismatches.
+#
+# a740-rp-bench RP_CHECK=1 at RP_AREA=1, 225, 899: frame hashes identical between out/p70 and
+# out/p71 in the same session, 0 of 6 differ at each area (6 attachments hashed: gbuf0..3,
+# light, tonemap).
+#
+# rp6-vkd3d-sparse-test (scripts/run-test.sh): 94 EXACT / 0 MISMATCH, and the whole stdout body
+# byte-identical to the out/p70 run of the same session (diff of both logs after the driver
+# header line: 0 lines).
+#
+# Price of the one patch (results/zero-draw-rp-autotune.log):
+#   CPU, tests/a740-cmd-cost-bench.c, 5 ABBA rounds pinned to cpu 3: a vkCmdBeginRenderPass +
+#     vkCmdEndRenderPass pair of a draw-free pass 1919.3 -> 635.4 ns, median of the per-round
+#     differences -1286.4 ns, against a same-driver spread of 179.7 ns; every other command kind
+#     unmoved (draw +2.5, dispatch -2.6, barriers -2.6 to -0.1, all inside their floors).
+#   GPU, a740-candidates-bench workload=cmdbuf (32 command buffers, draw-free passes), 5 paired
+#     rounds: gpu_ns median 716 093 -> 712 343, paired delta -3802 ns = -0.53% on a 156 ns floor.
+#   Null arm, a740-rp-bench with 8 draws per pass: +26 ns on a 2031 ns floor - the new branch is
+#     not taken when a pass draws, which is what the inertness test is for.
+#
+# Repro (each from the repository root, with the arms above):
+#   scripts/probe-battery.sh ../out/p71 /tmp/opencode/battery-p71.txt
+#   BASE_ICD=../out/p70/freedreno_icd.hostout.json CAND_ICD=../out/p71/freedreno_icd.hostout.json \
+#     scripts/tile-resolve-gate.sh
+#   RP_CHECK=1 RP_AREA=1 VK_DRIVER_FILES=../out/p71/freedreno_icd.hostout.json ../build/a740-rp-bench
+#   scripts/run-test.sh ../out/p71/freedreno_icd.hostout.json /tmp/opencode/p71-ship.log
+#   scripts/run-cmd-cost-ab.sh                       (the CPU census, both arms)
+#   scripts/zero-draw-rp-mode-check.sh               (mode equivalence on one library)
+#
+# Raw gate output for this run: /tmp/opencode/p71-gates/ (p70-ship.log, p71-ship.log,
+# tile-gate.txt, hash-{p70,p71}-{1,225,899}.txt).
