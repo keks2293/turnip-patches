@@ -76,6 +76,12 @@ A rule that stopped sampling once a decision settled cannot be priced from these
 needs a trace long enough to contain a change that is not the first one.
 
 STATUS
+- Removing the counter in a DX title: there is nothing to remove. Under vkd3d the estimator does not
+  run at all - the installed upstream drirc sets the autotune algorithm to prefer_sysmem for DXVK
+  and VKD3D-Proton engines (/usr/share/drirc.d/00-turnip-defaults.conf:40) - so RE4 emits no
+  per-pass samples counter, and enabling the estimator by environment costs it 0.3-0.4% of frames
+  (results/re4-autotune-algo.log). The metric and the decisions it feeds are a Vulkan-native
+  client's cost.
 - Removing the counter where it cannot change the answer: closed on these vehicles, 0 of
   880, with the structural reason above. Reopen only against decisions from a workload that
   carries transient (cleared-and-discarded) attachments, because that is the only shape
