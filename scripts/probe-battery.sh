@@ -37,7 +37,8 @@ for p in a740-b2i-ccu-clean-probe a740-blit-regions-probe a740-buffer-image-regi
          a740-mem-retention-probe \
          a740-msaa-store-layers-probe a740-nv12-plane1-copy-probe \
          a740-query-reset-probe a740-secondary-dirty-probe \
-         a740-sparse-layout-gate-probe a740-unaligned-i2b-probe; do
+         a740-sparse-layout-gate-probe a740-unaligned-i2b-probe \
+         a740-zero-draw-rp-probe; do
    if [[ ! -x "$PROBE_DIR/$p" ]]; then
       printf "%-34s %s\n" "$p" "NOT BUILT ($PROBE_DIR/$p)" >> "$out"
       continue

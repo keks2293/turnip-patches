@@ -44,6 +44,10 @@ outdir="${OUTDIR:-/tmp/opencode/ab-bench}"
 top="${TOP_MHZ:-680}"
 base_env="${BASE_ENV:-}"
 cand_env="${CAND_ENV:-}"
+# Some benches take the workload as an argument rather than in the environment
+# (tests/a740-candidates-bench.c takes [clear|i2b|secondary|cmdbuf]).  It is a
+# word list, applied to both arms.
+bench_args="${BENCH_ARGS:-}"
 
 [[ -x "$bin" ]] || { echo "bench binary not found: $bin (scripts/build-test.sh)" >&2; exit 1; }
 [[ -f "$cand" && -f "$base" ]] || { echo "candidate or baseline ICD missing" >&2; exit 1; }
@@ -71,7 +75,7 @@ for ((r = 1; r <= rounds; r++)); do
         # shellcheck disable=SC2086
         env -u VK_DRIVER_FILES -u VK_ICD_FILENAMES \
             VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" $extra \
-            "${wrap[@]}" "$bin" > "$log"
+            "${wrap[@]}" "$bin" $bench_args > "$log"
         printf 'arm_env %s\n' "${extra:-<inherited>}" >> "$log"
         grep -E "^(device=| *gpu_ns|gpu_clock)" "$log" | sed 's/^/    /'
     done
