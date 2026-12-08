@@ -244,7 +244,73 @@ optimizations:
   (they read 0), and the UBWC counters in both cfg did not fit in the UCHE hw
   budget (12) - see section "hw budgets"; it can only be checked indirectly
   (A/B of `TU_UBWC_*` options by fps) or with a separate cfg (evicting
-  per-client);
+  per-client); *(this bullet is superseded for the measurement half: the cfg
+  that fits the budget exists, and the answer is in "What the arbitration stall
+  is against" below)*
+
+## What the arbitration stall is against: arbiter, banks, LRZ, UBWC share (2026-12-08)
+
+Root is available on this unit now, which is what unblocked these runs
+(`DRM_IOCTL_MSM_PERFCNTR_CONFIG` is EPERM without it). Three cfgs were written for
+three questions: `tools/fdperf/fdperf.cfg-arbiter` (against whom the arbiter stalls,
+plus the UBWC selectors), `tools/fdperf/fdperf.cfg-banks` (where requests land inside
+the L2), `tools/fdperf/fdperf.cfg-lrz` (what LRZ removes, on both sides of the
+switch). All are inside the hardware budgets of "hw counter budgets" above. The
+windows are the RE4 menu, launched at the same distance from the game start as the
+runs above; the LRZ pair also has its own record with its tables,
+`results/re4-lrz.log`.
+
+**The stall is the DRAM side, not the clients.** `PERF_UCHE_ARBITER_STALL_CYCLES_VBIF`
+(selector 42) reads 623.3 M/s against `PERF_UCHE_STALL_CYCLES_ARBITER` (selector 1) at
+596.4 M/s, 104.5% with a per-sample spread of 104.3-104.7%. The two are not a subset
+relation, so the ratio is read as "42 is as large as 1 and not smaller", and the
+direction is confirmed rather than inferred: the decompressor is not in the way
+(`STALL_CYCLES_DECMP` 0.1% of busy), the write side is not backing up
+(`VBIF_STALL_WRITE_DATA` 1.2%), so what holds the arbiter is waiting on the memory
+interface. Consequence for the optimization work: request *count* per client is not
+the lever, round-trips and bytes per round-trip are.
+
+**Bank distribution is flat, so the L2 storage is not the wall.**
+`PERF_UCHE_BANK_REQ0..7` each take 12.4-12.6% of the requests, max/min 1.01x, in a
+window where UCHE is 89% busy and DRAM read is 15.1 GB/s. A skewed bank would have
+produced exactly the profile shape we have (busy, stalled arbiters, DRAM below its
+peak) and would have pointed at the address pattern; it does not, so the IOVA layout
+and suballocator-packing line is closed without a patch. Also recorded from the same
+window, without interpretation: tag-pipeline conflicts 138.2 M/s (CCHE) and 12.4 M/s
+(other), data-bank conflicts 337.4 M/s, `UCHE_EVICTS` 3.98 M/s.
+
+**UBWC on a740 is real, and its share is now measured.** With three UCHE slots spent
+on the UBWC selectors instead of on per-client beats: 3.5% of TP read requests are
+compressed (`READ_REQUESTS_TP_UBWC` 43 against `READ_REQUESTS_TP` 9, per-sample
+3.4-3.6%), uncompressed TP reads 1.877 G/s of 1.945 G/s total, UBWC read beats
+25.9 M/s. The code says the same thing: UBWC is the default path for gen2 whenever
+`ubwc_possible()` (src/freedreno/vulkan/tu_image.cc:318) does not refuse a format,
+and there is a supported way to switch it off from the environment,
+`TU_DEBUG=noubwc` (src/freedreno/vulkan/tu_image.cc:681). Note for future readers of
+this file: `tu_ancillary_row_alloc()` and the `tu6_*.cc` file names belong to older
+Mesa trees - in 27.0.0-devel the layout decision is in `fdl6_layout_image()` and the
+Vulkan gate is `ubwc_possible()`, and the 6.x/7.x emit is in `tu_cmd_buffer.cc`,
+`tu_pipeline.cc`, `tu_shader.cc`, `tu_clear_blit.cc`.
+
+**LRZ busy is not LRZ work.** A/B of `TU_DEBUG=nolrz` in the menu: primitives killed
+by LRZ go 1.24 M/s (45 654 per frame, 3.1% of the primitives that survive it) to
+exactly 0, which proves the switch reaches the driver - but `LRZ_BUSY_CYCLES` stays
+507.3 to 507.8 M/s (74.6% of 680 MHz) and `RAS_STALL_CYCLES_LRZ` stays 191.1 to
+193.3 M/s. The "LRZ 82.6% busy" figure from the steady-state run above therefore does
+not describe work removed, and the memory path is unchanged by the switch (L2 busy
+89.0% both, arbiter stall share 47.3% against 46.9%, DRAM read 15.12 against
+15.08 GB/s). LRZ is not the traffic behind the arbitration stall; details, tables and
+the frame number in `results/re4-lrz.log`.
+
+**What the driver can and cannot touch here.** Across the whole 27.0.0-devel tree the
+driver writes no arbitration, QoS or client-priority state: no `RBBM_VBIF_CLIENT_QOS_CNTL`,
+no `RBBM_GBIF_CLIENT_QOS_CNTL`, no `UCHE_MODE_CNTL`/`UCHE_ADDR_MODE_CNTL` (they are
+defined in `registers/adreno/a6xx.xml:1215-1221` and never written), and the only
+`UCHE_*` writes are the static init values in `a740_raw_magic_regs`
+(`common/freedreno_devices.py:951-990`, emitted by `tu6_init_static_regs()`,
+`vulkan/tu_cmd_buffer.cc:2315-2350`). Clocking the arbiters faster is not available to
+a driver, and the clock is already at the top bin. The driver's contribution to this
+wall is the volume and shape of the traffic it asks for.
 
 ## Reproducing the run
 

@@ -1,0 +1,151 @@
+RE4: is LRZ worth what it costs? Closed - and the menu window moved to a clean place.
+Date: 2026-12-08. Driver: the published p71, .so sha256 7827334bf36a2fae..., both sides the same
+library, so the only difference is TU_DEBUG.
+
+WHY THIS WAS ASKED
+LRZ reads 82.6% busy in RE4 (docs/fdperf-a7xx.md, "Result: RE4 ... steady state") and it is a
+client of the L2 whose arbiter stalls 39% of its busy time. If LRZ's traffic fed the arbitration
+stall, making it cheaper would be a driver lever on the wall; if it removes pixel work for free,
+there is nothing to do. Only an A/B of the switch answers which.
+
+RUN 1 - frames, the standard window: VOID, and the reason is the instrument
+  scripts/run-game-ab.sh re4-lrz-ab, ICD_A = ICD_B = out/p71/freedreno_icd.hostout.json,
+  ENV_B="TU_DEBUG=nolrz" (scripts/run-game-ab.sh gained ENV_A/ENV_B for this), ORDER=ABBA,
+  SEC=170 HUDSEC=160 SHOT_AT=100 SAMPLER=1, under scripts/with-agent-off.sh (agent stopped,
+  5.1 GiB MemAvailable at launch, tmpfs cleaned).
+  scripts/game-menu-ab-report.py results/raw/re4-lrz-ab, window elapsed 40-50 s:
+
+  round  p25    gpu_load clock  avail_min  psi_mem  pgscan  majflt  verdict
+  1a     26.79  100%     680    541 MiB    3.7%     75 605  995     DIRTY: reclaim
+  2b     26.87  100%     680    576 MiB    4.0%     42 842  301     DIRTY: reclaim
+  3b     26.28  100%     680    456 MiB    3.8%     39 857  81      DIRTY: avail, reclaim
+  4a     26.41   99%     680    578 MiB    6.1%     47 687  846     DIRTY: psi_mem, reclaim
+  "no comparable pair: both sides need at least one clean round in the window"
+
+  RE4's working set is 5.8-6.7 GiB of the 7.3 GiB this board has, so the first minute of a session
+  is the page-in storm and the 40-50 s window sits inside it. This also applies backwards: the
+  three rounds of results/raw/re4menu-line that the report marks clean are marked
+  "clean (memory unproven: no-memory-data)" - they have no per-round sampler, so the comparison in
+  results/game-re4-menu-line-vs-stock.log was never proven clean either.
+
+THE WINDOW: where the same rounds are clean
+  Per-round samplers (stall-cause-sampler.py columns, deltas summed) as a function of the time
+  since the game process appeared, same four rounds:
+
+  round  window    direct_scan  kswapd_scan  allocstall  psi_med  avail_min  swap_in  majflt
+  1a     40-50 s        75 605      625 235         572      3.60     541      1 383     995
+  1a     52-62 s           214      133 528           3      4.15     625        152     134
+  1a     90-160 s            0            0           0      0.00    1 305      9 806       2
+  2b     40-50 s        42 842      251 953         416      5.06     576        383     301
+  2b     90-160 s            0            0           1      0.00    1 365        315       6
+  3b     40-50 s        39 857      172 126         458      4.06     456         27      81
+  3b     90-160 s            0            0          14      0.02    1 201     15 131      10
+  4a     40-50 s        47 687      221 548         591      6.09     578        812     846
+  4a     90-160 s            0            0           0      0.04    1 465        605       7
+
+  From 90 s on, no round scans a page in direct reclaim, no round has kswapd running, PSI memory is
+  0.00-0.04, and MemAvailable stays above 1.2 GiB. The menu scene is still there (gpu_load 99-100%,
+  clock 680 MHz with below_top 0.0%, p25 26.5 fps). So the RE4 menu is measurable; it just is not
+  measurable at 40-50 s.
+
+RUN 1 RE-READ - the same four rounds at WIN=90:160
+  WIN=90:160 scripts/game-menu-ab-report.py results/raw/re4-lrz-ab:
+
+  round  n     p25    med    p95ft   gpu_load clock  avail_min  psi   scan  majflt  verdict
+  1a     437  26.53  27.22   40.1ms  100%     680    1 305     0.0%   0     2       clean
+  2b     477  26.50  27.22   39.9ms  100%     680    1 365     0.0%   0     6       clean
+  3b     493  26.43  27.18   40.0ms  100%     680    1 201     0.0%   0    10       clean
+  4a     492  26.43  27.25   40.0ms  100%     680    1 465     0.1%   0     7       clean
+
+  p25:    a(lrz on)=26.48 (26.53/26.43)  b(nolrz)=26.46 (26.50/26.43)   -0.02 fps (-0.1%),
+          widest same-side spread 0.11 -> not a result
+  median: a=27.24 (27.2/27.3)             b=27.20 (27.2/27.2)            -0.04 fps (-0.1%),
+          widest same-side spread 0.05 -> not a result
+
+  The spread of one build, measured in the clean window, is 0.11 fps at p25 and 0.05 fps at the
+  median, against 0.60 fps in the 40-50 s window. Five and a half times tighter, and clean by its
+  own counters rather than by absence of data. Any driver effect on RE4 menu frames smaller than
+  ~0.4% is still outside what this settles, but "no frame change" can now be said with a number
+  under it.
+
+RUN 2 - counters, both sides, one launch each
+  scripts/fdperf-env-ab.sh re4-lrz-counters TU_DEBUG=nolrz, cfg tools/fdperf/fdperf.cfg-lrz,
+  SEC=170 LEAD=90 WINDOW=70, GAME=re4 MODE=release, under scripts/with-agent-off.sh.
+  Two game processes, because TU_DEBUG is read at instance create.
+  Side a: 31 usable samples, fps 27.05 in the counter window, gpu_load 99%, clock 680 MHz,
+          MemAvailable >= 1 305 MiB, PSI <= 0.09, pgscan +0.
+  Side b: 27 usable samples, fps 26.90, gpu_load 99%, clock 680 MHz, MemAvailable >= 797 MiB,
+          PSI <= 0.38, pgscan +31.
+
+  Median of one 1 s window, per side:
+
+  counter                             a (lrz on)   b (nolrz)   b/a
+  LRZ_BUSY_CYCLES                      507.3 M/s    507.8 M/s  1.001
+  LRZ_PRIM_KILLED_BY_LRZ                 1.24 M/s      0.00 M/s  0.000   <- the control
+  LRZ_VISIBLE_PRIM_AFTER_LRZ            38.09 M/s    39.33 M/s  1.033
+  LRZ_VISIBLE_PIXEL_AFTER_LRZ          473.7 M/s    534.9 M/s  1.129
+  RAS_BUSY_CYCLES                      429.2 M/s    431.6 M/s  1.006
+  RAS_STALL_CYCLES_LRZ                 191.1 M/s    193.3 M/s  1.011
+  RAS_LRZ_INTF_WORKING_CYCLES           49.7 M/s     49.7 M/s  1.000
+  TP_OUTPUT_PIXELS                    8 160 M/s   7 203 M/s   0.883
+  TP_STALL_CYCLES_UCHE                1 515 M/s   1 495 M/s   0.986
+  SP_BUSY_CYCLES                      7 708 M/s   7 706 M/s   1.000
+  SP_PIXELS_KILLED                      79.4 M/s     80.7 M/s  1.016
+  UCHE_BUSY_CYCLES                    1 211 M/s   1 210 M/s   0.999
+  UCHE_STALL_CYCLES_ARBITER            572.4 M/s    568.0 M/s  0.992
+  UCHE_VBIF_READ_BEATS_CH0             472.9 M/s    471.8 M/s  0.998
+  UCHE_VBIF_READ_BEATS_CH1             471.9 M/s    470.7 M/s  0.998
+  UCHE_RAM_READ_REQ                  1 300 M/s   1 295 M/s   0.996
+  UCHE_RAM_WRITE_REQ                 1 032 M/s   1 029 M/s   0.998
+
+  DRAM read (both channels, 16 B/beat)      15.12 GB/s  15.08 GB/s  (-0.3%)
+  UCHE busy, with the /2 divisor           89.0%        89.0%
+  UCHE stall-arbiter / busy                47.3%        46.9%
+  per frame (divided by that side's own fps):
+  LRZ_VISIBLE_PIXEL_AFTER_LRZ           17.51 M        19.89 M   (+13.6%)
+  LRZ_PRIM_KILLED_BY_LRZ                45 654             0     (-100%)
+  TP_OUTPUT_PIXELS                     301.6 M       267.8 M     (-12.4%)
+  SP_PIXELS_KILLED                       2.94 M        3.00 M    (+2.2%)
+
+WHAT THE RUN SUPPORTS
+1. The switch reached the driver: primitives killed by LRZ go 1.24 M/s (45 654 per frame, 3.1% of
+   the 1.46 M primitives that survive it) to exactly 0.
+2. The memory path does not care. Every memory-side counter agrees between the sides to 0.4%:
+   L2 busy 89.0% both, the arbiter's stall share 47.3% against 46.9%, DRAM read 15.12 against
+   15.08 GB/s, L2 read requests -0.4%, write requests +0.4%. LRZ's primitive killing is not the
+   traffic behind the arbitration stall, so making LRZ cheaper cannot widen the wall.
+3. Two counter groups that earlier runs read as "LRZ work" do not track what the flag switches:
+   LRZ_BUSY stays 507.3 -> 507.8 M/s (74.6% of the 680 MHz clock) and RAS_STALL_CYCLES_LRZ stays
+   191.1 -> 193.3 M/s with LRZ primitive-killing off. The earlier statement "LRZ 82.6% busy"
+   therefore does not mean "LRZ does 82.6% of something"; it means the block is clocked and fed.
+   Anyone reading a busy% as work should re-check it against a switch first.
+4. What LRZ removes in pixels cannot be settled from this pair: the two pixel counters move in
+   opposite directions by similar magnitudes (LRZ_VISIBLE_PIXEL_AFTER_LRZ +13.6% per frame,
+   TP_OUTPUT_PIXELS -12.4%), while the frame time moves by 0.1%. Two launches of a looping menu
+   cinematic are not frame-locked, so one of the two windows saw different content, and the two
+   counters cannot both be read as "pixels drawn". The primitive-level pair (killed, visible after
+   LRZ) is not affected by that, and it says LRZ removes 3.1% of primitives.
+5. Frames: -0.02 fps p25 (-0.1%), -0.04 fps median (-0.1%), both inside the widest same-side
+   spread. With the clean window's 0.11 fps floor, LRZ is worth between roughly -0.4% and +0.4%
+   of RE4 menu frames.
+
+VERDICT
+No lever on LRZ: it buys nothing measurable and costs nothing measurable on this unit. The
+arbitration stall is not LRZ's traffic. LRZ stays as upstream ships it, and the 82.6% figure is
+retired from the reasoning (see docs/fdperf-a7xx.md).
+
+NOT ACHIEVEMENTS, STATED SO THEY ARE NOT CLAIMED
+No fps claim: LRZ is a no-op within the resolution. No pixel-count claim: the pixel counters
+disagree between themselves. Both runs are one pair of windows each (the fps A/B is ABBA, so the
+frame statement is paired); nothing here is a shipping patch.
+
+HOW TO REPEAT
+  scripts/with-agent-off.sh --label re4-lrz-ab --min-avail 4.3 --max-total 2100 --clean-tmp -- \
+    env ICD_A=... ICD_B=... ENV_B="TU_DEBUG=nolrz" GAME=re4 ORDER=ABBA ROUNDS=1 SEC=170 \
+        HUDSEC=160 SHOT_AT=100 SAMPLER=1 MIN_AVAIL_GB=4.3 scripts/run-game-ab.sh re4-lrz-ab
+  WIN=90:160 scripts/game-menu-ab-report.py results/raw/re4-lrz-ab
+  scripts/with-agent-off.sh --label re4-lrz-counters --min-avail 4.3 --max-total 900 --clean-tmp -- \
+    env SEC=170 LEAD=90 WINDOW=70 GAME=re4 scripts/fdperf-env-ab.sh re4-lrz-counters TU_DEBUG=nolrz
+Raw: results/raw/re4-lrz-ab/ (4 rounds: csv, info, system.csv, png),
+     results/raw/re4-lrz-counters/ (a.*, b.*: fdperf, csv, env, system.txt).
+Commits: 1535b4c (ENV_A/ENV_B), 3ee406b (fdperf-env-ab.sh + fdperf.cfg-lrz), this file's commit.

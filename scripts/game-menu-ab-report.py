@@ -8,6 +8,16 @@ fixed intro, the next 10 s are the 3D main menu, so every round reproduces the s
 scripted gameplay.  The metric is p25 of `fps`; the mean is dragged by the 0.3-4 s intro and load
 frames that leak into the window edges.
 
+**For RE4 on this unit, prefer `WIN=90:160`.** Measured on 2026-12-08 over four rounds of
+results/raw/re4-lrz-ab (results/re4-lrz.log has the table): the 40-50 s window sits inside the
+game's page-in storm - 40-76 k pages scanned in direct reclaim per round, allocstall 416-591, PSI
+memory 3.6-6.1%, MemAvailable down to 456 MiB - while from 90 s to 160 s the same rounds scan
+nothing, have PSI memory 0.00-0.04, keep MemAvailable above 1.2 GiB, and are in the same scene
+(gpu_load 99-100%, clock 680 MHz with below_top 0.0%, p25 26.5 fps). The window is also five and a
+half times tighter there: the widest same-side spread of one build is 0.11 fps at p25 and 0.05 fps
+at the median, against 0.60 fps in the 40-50 s window.  A round is only as good as its cleanest
+window, and the default is not it.
+
 A round is reported with the three conditions that decide whether it means anything - the same way
 a GPU microbenchmark round carries its clock state:
 
