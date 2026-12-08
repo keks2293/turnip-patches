@@ -1,0 +1,80 @@
+// fdperf.cfg-lrz - what LRZ actually removes in RE4, measured on both sides of the switch.
+//
+// Why this cfg and not the fps A/B: the RE4 menu window cannot be measured clean on this unit.
+// The four rounds of results/raw/re4-lrz-ab (2026-12-08) all carried direct reclaim inside the
+// 40-50 s window (pgscan 40-76 k, PSI memory 3.7-6.1 %, min MemAvailable 456-578 MiB) with the
+// agent stopped and 5.1 GiB free at launch, because RE4's working set is 5.8-6.7 GiB of the
+// 7.3 GiB the board has. The three rounds that the earlier series called clean were called clean
+// because their per-round memory sampler was missing ("memory unproven: no-memory-data"), so the
+// fps instrument here has never been proven clean for an effect of a few percent.
+//
+// Counter ratios survive that. Bytes moved and pixels shaded per frame do not depend on how long
+// the frame took, and the question LRZ poses is exactly a work-volume question:
+//
+//   * does LRZ remove work in a real scene, and how much?
+//       LRZ_VISIBLE_PIXEL_AFTER_LRZ (18) against the pixels that reach the pipeline, and
+//       SP_PIXELS_KILLED (50), the pixels that were still shaded and died in the shader core;
+//   * is the switch reaching the driver at all? (the control)
+//       with TU_DEBUG=nolrz the LRZ selectors must collapse to ~0. If they do not, the env did
+//       not reach the driver and every other number in the run is meaningless;
+//   * what does LRZ cost the memory path?
+//       LRZ is a client of the L2 (82.6 % busy in the earlier run), so UCHE_BUSY, its stall on
+//       the arbiter and the VBIF read beats are compared between the two sides. If killing LRZ
+//       moves no bytes, the 39 % arbitration stall is not LRZ's doing.
+//
+// Budgets (docs/fdperf-a7xx-counters.md): LRZ=4, RAS=4, TP=12, SP=24, UCHE=12. fdperf reads
+// counter0..N-1 and ignores the rest silently, so every group is at or under its limit.
+// CP counter0 is reserved by fdperf for PERF_CP_ALWAYS_COUNT (the GPU frequency).
+//
+// Run (root is needed for the perf counters), once per side with the game rendering the menu:
+//   sudo scripts/fdperf-sample.sh 70 1000 /tmp/opencode/fdperf-lrz-on.txt \
+//        tools/fdperf/fdperf.cfg-lrz
+// The two sides are two game processes, because TU_DEBUG is read at instance create:
+//   scripts/run-game.sh release ...                    (LRZ on, the shipped behaviour)
+//   TU_DEBUG=nolrz scripts/run-game.sh release ...     (LRZ off)
+// Normalise per frame with that side's own MangoHud fps: a window that ran in reclaim has fewer
+// frames per second, and per-second counters would compare two different scene rates.
+
+FD740 = {
+  CP = {
+    counter0 = 0;    // reserved (ALWAYS_COUNT, frequency)
+    counter1 = 2;    // PERF_CP_BUSY_CYCLES
+  }
+
+  UCHE = {
+    counter0 = 0;    // PERF_UCHE_BUSY_CYCLES
+    counter1 = 1;    // PERF_UCHE_STALL_CYCLES_ARBITER
+    counter2 = 27;   // PERF_UCHE_VBIF_READ_BEATS_CH0
+    counter3 = 28;   // PERF_UCHE_VBIF_READ_BEATS_CH1
+    counter4 = 38;   // PERF_UCHE_RAM_READ_REQ
+    counter5 = 39;   // PERF_UCHE_RAM_WRITE_REQ
+  }
+
+  LRZ = {
+    counter0 = 0;    // PERF_LRZ_BUSY_CYCLES
+    counter1 = 12;   // PERF_LRZ_PRIM_KILLED_BY_LRZ
+    counter2 = 13;   // PERF_LRZ_VISIBLE_PRIM_AFTER_LRZ
+    counter3 = 18;   // PERF_LRZ_VISIBLE_PIXEL_AFTER_LRZ
+  }
+
+  RAS = {
+    counter0 = 0;    // PERF_RAS_BUSY_CYCLES
+    counter1 = 2;    // PERF_RAS_STALL_CYCLES_LRZ
+    counter2 = 9;    // PERF_RAS_PRIM_KILLED_INVISILBE
+    counter3 = 11;   // PERF_RAS_LRZ_INTF_WORKING_CYCLES
+  }
+
+  TP = {
+    counter0 = 0;    // PERF_TP_BUSY_CYCLES
+    counter1 = 1;    // PERF_TP_STALL_CYCLES_UCHE
+    counter2 = 10;   // PERF_TP_OUTPUT_PIXELS
+    counter3 = 55;   // PERF_TP_STARVE_CYCLES_UCHE
+  }
+
+  SP = {
+    counter0 = 0;    // PERF_SP_BUSY_CYCLES
+    counter1 = 50;   // PERF_SP_PIXELS_KILLED
+    counter2 = 4;    // PERF_SP_STALL_CYCLES_TP
+    counter3 = 5;    // PERF_SP_STALL_CYCLES_UCHE
+  }
+}
