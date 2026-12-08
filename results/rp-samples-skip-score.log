@@ -1,0 +1,76 @@
+RE4-free measurement: can the per-pass samples counter be dropped?
+Date: 2026-12-08. No game, no build: this scores decision logs already on disk.
+Scripts: scripts/rp-samples-usefulness.py. Inputs: results/raw/rp-bench/{map-decisions,
+tile-counts,feature-decisions}, captured with the autotune-log diagnostic ICD.
+
+WHY
+The per-pass samples counter is the cost side of the render-mode estimator. With the
+BANDWIDTH algorithm it is enabled for every render pass of every frame
+(`config_t::update_metric_flags()`, tu_autotune.cc:136), and deciding a pass is what makes
+the driver emit the pair of `CP_EVENT_WRITE7` that feeds it: 24 -> 26 packets per pass,
++0.5% to +0.8% gpu_ns on a command buffer of 32 tiny passes, at most +312 ns of a 33.4 us
+single pass (results/rp-mode-small-rp.log sec. 6, results/rp-cs-census-smallrp.log). Some
+of that is upstream's and some was added here by SMALL_RP_DECIDE, so the question is
+whether any of it can go without changing a decision.
+
+THE RULE
+With D the draw traffic, C the coalesced read-modify-write credit, S and G the per-pixel
+terms times pixels, TR the tile-replay charge, in the arm that ships (`GMEM_RMW_COALESCE`
+on):
+
+    sysmem = S + D        gmem = 1.1 G + D - C + TR
+    SYSMEM  <=>  S <= 1.1 G + TR - C,   with 0 <= C <= D
+
+D cancels and the credit only ever lowers the GMEM side, so a pass already in GMEM before
+the counter is read stays in GMEM for every value the counter can return. The counter is
+therefore useless exactly where
+
+    S > 1.1 G + TR
+
+The pre-0057 `/10` arm gives the same rule (S <= 1.1 G + TR - 0.9 D: a larger counter value
+again only pushes towards GMEM), so the test is arm-independent.
+
+RUN
+  python3 scripts/rp-samples-usefulness.py
+  # 880 deciding render passes over 182 captured cells
+
+RESULT: not one of the 880.
+
+  S / (1.1 G + TR)   min 0.000   median 0.098   max 0.909     (skip needs > 1)
+  decisions with the tile-replay charge on: 342 of 880
+  attachment mixes seen (sysmem_pp:gmem_pp): 8:8 x420, 0:8 x410, 4:4 x32, 20:20 x18
+  counter cannot change the answer: 0 of 880 = 0.0%
+  blind decisions (mean_samples = 0, the counter not arrived yet): 384 of 880 = 43.6%
+
+The maximum, 0.909, is exactly 1/1.1, which is what an equal per-pixel pair gives: the
+mixes the vehicles build are symmetric, so S <= G and the skip condition cannot be reached
+at all. The reason is structural in `tu_render_pass_bandwidth_config()` (tu_pass.cc):
+
+    gmem_pp    += cpp if att->load, += cpp if att->store
+    sysmem_pp  += cpp if att->clear_mask, += cpp + cpp/samples if att->will_be_resolved
+
+so the GMEM side pays for load and store while the sysmem side pays only for clears and
+MSAA resolves. To get S > 1.1 G the pass needs a cleared attachment contributing more bytes
+than every load and store in it - in practice the pattern "colour loaded and stored, depth
+cleared and discarded" (depth: clear_mask, load DONT_CARE, store DONT_CARE), where the
+depth clear is charged to SYSMEM and to nothing in GMEM. That pattern is common in real
+games and absent from every shape in tests/a740-rp-bench.c, which is why the answer here is
+0 and not "impossible".
+
+WHAT ELSE THE SAME DATA SAYS
+The last frame in which an identity changes its mode is 4 in all three directories
+(median and max), but the captures are 7 decisions long and 3 of those are the blind
+frames, so this measures "one transition, at the counter", not stability over a long run.
+A rule that stopped sampling once a decision settled cannot be priced from these logs; it
+needs a trace long enough to contain a change that is not the first one.
+
+STATUS
+- Removing the counter where it cannot change the answer: closed on these vehicles, 0 of
+  880, with the structural reason above. Reopen only against decisions from a workload that
+  carries transient (cleared-and-discarded) attachments, because that is the only shape
+  where the rule is satisfiable.
+- The price of keeping it is known (+0.5..0.8% on a pass-count-heavy command buffer), so
+  the question left is how many of a real game's decided passes are in the skip region.
+  That needs the autotune-log diagnostic ICD rebuilt on the p71 line (the macro is
+  compile-time, tu_autotune.cc:28-31, and out/autotune-log is no longer on disk) and one
+  game window captured with it.
