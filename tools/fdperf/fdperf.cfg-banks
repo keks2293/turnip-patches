@@ -30,7 +30,7 @@
 // Run (root needed):
 //   sudo scripts/fdperf-sample.sh 140 1000 /tmp/opencode/fdperf-banks.txt \
 //        tools/fdperf/fdperf.cfg-banks
-// with the game launched in another shell (scripts/run-game.sh release 0).
+// with the game launched in another shell (scripts/run-game.sh release 240).
 
 FD740 = {
   CP = {

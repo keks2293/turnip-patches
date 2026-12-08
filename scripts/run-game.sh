@@ -203,11 +203,16 @@ esac
 
 # Run length: the second argument, or a question in a terminal, or 180 s. A measuring series
 # always passes it, so this only changes what happens when a person runs the script by hand.
+#
+# NO_TIMER_ASKED records who chose the run length, which is the only thing that can tell
+# "playing" from "a script forgot its timer" later.
+NO_TIMER_ASKED=0
 if [ -n "$RUN_LEN" ]; then
     TIMEOUT="$RUN_LEN"
 elif [ -t 0 ]; then
     read -r -p "run length in seconds [180], 0 = no timer: " TIMEOUT
     TIMEOUT="${TIMEOUT:-180}"
+    NO_TIMER_ASKED=1
 else
     TIMEOUT=180
 fi
@@ -217,6 +222,19 @@ case "$TIMEOUT" in
     0 | none | off | no) NO_TIMER=1 ;;
     *) NO_TIMER=0 ;;
 esac
+
+# A run with no timer is for a person sitting at the screen, and only for that. Left running, it
+# holds the GPU (one workload at a time is a measurement rule here, not a preference), about
+# 6 GiB of the 7.3 GiB this board has, and it blocks every later round until someone notices:
+# RE4 was left like this on 2026-12-08 and half an hour of the session went on it. So a run length
+# that arrived as an argument or from a non-terminal caller has to be a number; the way to ask for
+# no timer from a script is to say so out loud with NO_TIMER_OK=1.
+if [ "$NO_TIMER" = 1 ] && [ "$NO_TIMER_ASKED" = 0 ] && [ "${NO_TIMER_OK:-0}" != 1 ]; then
+    echo "refusing to run '$GAME' with no timer: a run nobody is watching holds the GPU and ~6 GiB." >&2
+    echo "Pass a number of seconds, or type the 0 at a terminal, or set NO_TIMER_OK=1 if a script" >&2
+    echo "really means to launch the game until it exits." >&2
+    exit 2
+fi
 
 # DRIRC_CONFIGDIR is no longer set anywhere: the driver is built with --prefix=/usr and
 # reads /usr/share/drirc.d itself (docs/analysis.md 10.4). unset, rather than "do

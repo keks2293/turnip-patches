@@ -30,7 +30,7 @@
 //   sudo tools/../build/out/fdperf ...   or via the sampler:
 //   sudo scripts/fdperf-sample.sh 140 1000 /tmp/opencode/fdperf-arb.txt \
 //        tools/fdperf/fdperf.cfg-arbiter
-// with the game launched in another shell (scripts/run-game.sh release 0, the scene
+// with the game launched in another shell (scripts/run-game.sh release 240, the scene
 // window 52-62 s as in the earlier series, docs/fdperf-a7xx.md "Reproducing the run").
 //
 // What is deliberately NOT here:
