@@ -19,6 +19,30 @@ Do not ship a stripped `.so` as the primary asset: the point of publishing a
 devel build is that a bug report can be turned into a stack trace. Stripping
 saves 1.5 MB of 11 MB and costs the symbols.
 
+## What qualifies a change
+
+Accepted, in the order they are believed: a **GPU** win, a **CPU** win, **less memory**, a **smaller
+command stream**, and a **bug fix**. "Accepted" means the metric moved outside its own run-to-run
+spread, or the packet/dword count went down while the time arms stayed flat.
+
+One condition: **no compromise**. A change that buys one of the four by spending another is a candidate,
+not a ship - faster on the CPU and slower in wall time, or smaller in packets and slower on the GPU,
+stays in `patches/candidate/` with both numbers in its header.
+
+The rule changed three verdicts on 2026-12-09:
+
+* 0075 (sparse unbind NULL deref) qualifies as a bug fix: no measured cost at all.
+* A command-stream reduction with flat time now qualifies, where before it did not. That is 0069 (-194
+  dwords on a 16-layer store, -38 at 4 layers), 0052 (-59 dwords per pass), 0047 (`RB_CLEAR_TARGET`
+  9->2), 0040 (five setup registers 16->1), 0042 (4->1), 0039 (3->2), 0033 (20->17 packets), 0038
+  (32->16 reset packets). Each was measured null on time, none costs anything measurable.
+* 0076's first form does **not** qualify: sleeping from the first read bought 87.9 ms of CPU on a long
+  wait but cost 175 -> 179 us of wall and 0 -> 18 us of CPU on a nearly-finished one. Its second form
+  spun only 200 us and still lost 52 us of wall on a wait of about a millisecond. The candidate form
+  spins a millisecond first, and then waits under 1 ms are the old loop bit for bit: 4 MiB and 24 MiB
+  copies measured flat, and an 87 ms wait went 87.9 -> 4.8 ms of CPU for +93 us of wall. It still
+  stays a candidate - a core freed is not a frame time.
+
 ## Bisect releases
 
 A behaviour change nobody can attribute - a stutter, a wrong tiling, a regression in a

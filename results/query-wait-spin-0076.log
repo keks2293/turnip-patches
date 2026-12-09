@@ -1,10 +1,11 @@
-# 0076: a query WAIT no longer spins a core
+# 0076: a query WAIT stops burning a core once it is really behind
 
 Date: 2026-12-09
 Candidate: `patches/candidate/0076-turnip-query-wait-sleep.patch`
-Tree: `trees/cand-0076` @ `126d5b75ca6` (on the ship line through 0074, `08f2049767a`)
-Artifact: `out/cand-0076/libvulkan_freedreno.so`, baked identity `git-126d5b75ca`
+Tree: `trees/cand-0076` @ `978e88ab606` (on the ship line through 0074, `08f2049767a`)
+Artifact: `out/cand-0076/libvulkan_freedreno.so`, baked identity `git-978e88ab60`
 Baseline: `out/p71` (ship line, the same `.so` the client runs)
+Verdict: **candidate, not promoted** - it frees a core, it does not move frame time.
 
 ## What the driver did
 
@@ -14,12 +15,23 @@ for every query of the range. The availability bit is written by the GPU, so `vk
 with `VK_QUERY_RESULT_WAIT_BIT` held one core at 100% for as long as the queue was behind - which is the
 normal case, because a client that reads a query has just submitted the work that produces it.
 
+RADV (`radv_query.c:1991,2072,2144,2194,2231,2308`) and ANV (`genX_query.c:582-608`) both do the same
+spin with no sleep at all; v3dv (`v3dv_query.c:467-478`) sleeps 250 us from the first read. Intel sleeps
+in this call only for OA write-out latency, and says why (`genX_query.c:776`): what it waits out there is
+not scheduling. Ours is scheduling, so the sleep has to start late, not early.
+
 ## The patch
 
-Sleep between reads: 1 us, doubling to a 64 us cap, never past the remaining time to the deadline. The
-timeout, the return values and the recorded packets are unchanged; the wait happens entirely on the CPU
-after the submit. The `MSM_IOVA_WAIT` TODO stays in the function: this is a portable sleep, not an event
-wait, and this kernel's `drm/msm_drm.h` has no such ioctl.
+Spin through the first millisecond, then sleep between reads: 1 us, doubling to a 32 us cap, never past
+the remaining time to the deadline. The timeout, the return values and the recorded packets are
+unchanged; the wait happens entirely on the CPU after the submit. The `MSM_IOVA_WAIT` TODO stays in the
+function: this is a portable sleep, not an event wait, and this kernel's `drm/msm_drm.h` has no such
+ioctl.
+
+The millisecond is what makes this free where it matters. A wakeup on this kernel costs about 50-60 us of
+scheduler slack, so a smaller window spent CPU on waits that were nearly over anyway: with a 200 us
+window, a 24 MiB copy (about 0.95 ms of GPU behind the wait) went 981 -> 1033 us of wall and 0 -> 264 us
+of CPU. With 1 ms the same arm is inside its spread, because it never reaches the sleep.
 
 ## Probe
 
@@ -37,82 +49,63 @@ VK_ICD_FILENAMES=$PWD/out/<arm>/freedreno_icd.hostout.json \
 ```
 
 The GPU clock is not pinned here (220-680 MHz, factor 3.09), so GPU and wall times are only comparable
-within one run-to-run spread; the claim below is the **CPU time**, which does not depend on the clock.
+within one run-to-run spread; that is why the long arm below is interleaved and reported as
+`wall - gpu`, and why the claim is the **CPU time**, which does not depend on the clock. `user` has a
+one-jiffy floor of about 4 ms on this host's accounting, so it is only readable on the long arm.
 
-## Long wait: 64 MiB x 32 copies, about 86 ms of GPU work behind one WAIT
+## Long wait: 64 MiB x 32 copies, about 87 ms of GPU work behind one WAIT
 
-```
-p71, 7 rounds
-round=0 wall_us=98669 user_us=95509 sys_us=0 gpu_us=92677
-round=1 wall_us=87893 user_us=87855 sys_us=0 gpu_us=87869
-round=2 wall_us=87843 user_us=87909 sys_us=0 gpu_us=87799
-round=3 wall_us=88287 user_us=87869 sys_us=0 gpu_us=88262
-round=4 wall_us=88285 user_us=91891 sys_us=0 gpu_us=88248
-round=5 wall_us=88327 user_us=87889 sys_us=0 gpu_us=88300
-round=6 wall_us=89052 user_us=87874 sys_us=0 gpu_us=88788
-wall_us median=88287 user_us median=87889 sys_us median=0 gpu_us median=88262
-
-cand-0076, 7 rounds
-round=0 wall_us=94323 user_us=0 sys_us=3953 gpu_us=86949
-round=1 wall_us=86594 user_us=0 sys_us=3657 gpu_us=86409
-round=2 wall_us=86277 user_us=0 sys_us=3535 gpu_us=86244
-round=3 wall_us=86547 user_us=0 sys_us=2660 gpu_us=86413
-round=4 wall_us=86653 user_us=0 sys_us=3445 gpu_us=86456
-round=5 wall_us=86785 user_us=0 sys_us=3103 gpu_us=86696
-round=6 wall_us=86683 user_us=1502 sys_us=1342 gpu_us=86575
-wall_us median=86653 user_us median=0 sys_us median=3445 gpu_us median=86456
-```
-
-A core spent 87.9 ms of 88.3 ms inside the call before, 0 after; the 3.4 ms that appears in `sys` is
-about 1 400 `clock_nanosleep` calls. Wall did not grow (the difference is inside the clock's noise).
-
-## Short wait: 4 MiB copy, about 0.15 ms of GPU work, 21 rounds
+12 rounds per arm, ABBA interleaved (raw: `results/raw/query-wait-spin-0076/long-interleaved.txt`):
 
 ```
-p71       wall_us median=175 user_us median=0 sys_us median=0 gpu_us median=154
-cand-0076 wall_us median=179 user_us median=9 sys_us median=9 gpu_us median=152
+p71        wall 86 957  gpu 86 825  wall-gpu   30  user 87 717  sys   187
+cand-0076  wall 87 680  gpu 87 251  wall-gpu  123  user    288  sys 4 479
 ```
 
-The cap bounds the polling overshoot: the median cost of the fix on a wait that is nearly over is 4 us
-of wall and 18 us of CPU. On this workload the sleep syscall is dearer than the spin it replaces, which
-is the expected shape of a latency-versus-CPU trade and the reason the delay starts at 1 us.
+CPU spent inside the call: 87 904 us before, 4 767 us after, 18x less. The 4.5 ms that appears in `sys`
+is about 900 `clock_nanosleep` calls. Wall moved +723 us median (+0.8%), of which +93 us is overhead
+above the GPU time and the rest is the clock; the same-side `wall-gpu` spread on p71 is 24..6577 us, so
+the wall claim is "unchanged within the spread", not "equal".
+
+## Short and medium waits: no sleep is reached
+
+31 rounds per arm, two interleaved passes each:
+
+```
+4 MiB x 1  (0.15 ms GPU)  p71 wall 200 / 348   cand wall 180 / 338   user 0, sys 0 both arms
+24 MiB x 1 (0.95 ms GPU)  p71 wall 1209 / 956  cand wall 1019 / 968  user 0, sys 0 both arms
+```
+
+Both sizes are under the 1 ms window, so both arms run the same spin loop; the differences are the GPU
+clock's.
 
 ## Timeout arm: nothing submitted, so the wait must reach five seconds
 
 ```
-p71       timeout_result=2 wall_us=5000191 user_us=4990143
-cand-0076 timeout_result=2 wall_us=5000285 user_us=24315
+p71       timeout_result=2 wall_us=5000190 user_us=4991505
+cand-0076 timeout_result=2 wall_us=5000225 user_us=42977
 ```
 
-`2` is `VK_TIMEOUT`. The deadline is honoured to within 100 us of wall, and the pathological case drops
-from 4.99 s of CPU to 24 ms.
+`2` is `VK_TIMEOUT`. The deadline is honoured to within 35 us of wall, and the pathological case drops
+from 4.99 s of CPU to 43 ms.
 
 ## Correctness gate
 
 ```
 CASES='dEQP-VK.query_pool.*' ICD=out/cand-0076/freedreno_icd.hostout.json \
-  LABEL=cand-0076-query OUTDIR=results/raw/cts-cand-0076-query bash scripts/run-cts.sh
-CASES='dEQP-VK.query_pool.*' ICD=out/p71/freedreno_icd.hostout.json \
-  LABEL=p71-query OUTDIR=results/raw/cts-p71-query bash scripts/run-cts.sh
+  LABEL=cand-0076b-query OUTDIR=results/raw/cts-cand-0076b-query bash scripts/run-cts.sh
 ```
 
-Both arms: 19528 Pass / 0 Fail / 24 NotSupported of 19552, and `summarize-cts.py` against the p71 log
-reports no shared-case status changes. Raw: `results/raw/cts-cand-0076-query/cand-0076-query.qpa`,
-`results/raw/cts-p71-query/p71-query.qpa`.
+Against the p71 arm already in `results/raw/cts-p71-query/p71-query.qpa`: both 19528 Pass / 0 Fail / 24
+NotSupported of 19552, and `scripts/summarize-cts.py` reports no shared-case status changes. Raw:
+`results/raw/cts-cand-0076b-query/cand-0076b-query.qpa`.
 
 ## Price and risk
 
-* Price: up to 64 us of extra latency per wait (measured 4 us on a nearly-finished wait), 3.4 ms of
-  `nanosleep` syscalls on an 86 ms wait, no GPU time and no packet change.
+* Price: up to about 60 us of added latency per wait that outlives the 1 ms spin (scheduler slack of the
+  wakeup); measured +93 us of overhead on an 87 ms wait. Roughly 4.5 ms of `nanosleep` syscalls on the
+  same wait. No GPU time, no packet change.
 * Risk: low. The loop is after the submit, so no recorded command stream changes; the timeout path is
   measured, and the return value at the deadline is unchanged.
-* Not shipped: this is a candidate. It removes a burned core, not a millisecond of frame time; whether a
-  client waits on a query often enough to feel the heat is a question this probe cannot answer.
-
-## Why not the ioctl
-
-`MSM_IOVA_WAIT` would block the thread in the kernel and wake it exactly on the GPU's write: no polling,
-no 64 us cap, no timer syscalls. It is not in this kernel's UAPI (`drm/msm_drm.h` here defines
-`MSM_INFO_SET_IOVA`/`GET_IOVA` and the VM_BIND ops, not this), and it is DRM/msm only - KGSL, which is
-the Android path, would never have it. So the sleep is what ships for both backends today, and the ioctl
-is the successor for msm when the kernel grows it.
+* Why it stays a candidate: it removes a burned core, not a millisecond of frame time. Whether a client
+  waits on a query longer than the 1 ms spin is unmeasured - that is the one number that would decide it.

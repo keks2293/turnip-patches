@@ -1,28 +1,39 @@
 wait_for_available() polled the availability bit with no delay and no sleep until a five second
-timeout.  The bit is written by the GPU, so a client that reads a query right after submitting it holds
-one core at 100% for as long as the queue is behind, once per query of the range.  Sleep between reads
-instead, 1 us doubling to a 64 us cap, never past the remaining time to the deadline.
+timeout, once per query of the range.  The bit is written by the GPU, so a client that reads a query
+right after submitting the work holds one core at 100% for as long as the queue is behind.  RADV and
+ANV both do the same spin; v3dv sleeps 250 us from the first read.
 
-Measured with tests/a740-query-wait-spin-probe.c, 64 MiB x 32 copies (about 86 ms of GPU work behind one
-WAIT), 7 rounds, medians: p71 wall 88 287 us / user 87 889 us / sys 0; this candidate wall 86 653 / user 0
-/ sys 3 445.  A nearly-finished wait (4 MiB copy, 21 rounds) goes 175 -> 179 us wall and user 0 -> 9 us, so
-the polling granularity costs about 4 us.  The deadline still fires with VK_TIMEOUT: 5 000 191 us wall /
-4 990 143 us user before, 5 000 285 / 24 315 after.  CTS dEQP-VK.query_pool.* 19528 Pass / 0 Fail / 24
-NotSupported on both arms, no shared-case status changes.  The recorded packets do not change: the wait is
-entirely after the submit.
+Spin through the first millisecond, then sleep between reads: 1 us doubling to a 32 us cap, never past
+the remaining time.  A wakeup on this kernel costs about 50-60 us of scheduler slack, so a smaller
+window spends CPU on waits that were nearly over anyway: with 200 us a 24 MiB copy (0.95 ms of GPU
+behind the wait) went 981 -> 1033 us of wall and 0 -> 264 us of CPU, while with 1 ms it stays inside
+its spread because it never reaches the sleep.
 
-Price: up to 64 us of extra latency per wait (4 us measured on a wait that is nearly over), 3.4 ms of
-nanosleep syscalls on an 86 ms wait, no GPU work.  The MSM_IOVA_WAIT TODO stays: this is a portable sleep,
-not an event wait, and this kernel's drm/msm_drm.h has no such ioctl; KGSL would never have it.
+Measured with tests/a740-query-wait-spin-probe.c, 64 MiB x 32 copies (about 87 ms of GPU work behind
+one WAIT), 12 rounds per arm, ABBA interleaved, medians: p71 wall 86 957 us / user 87 717 / sys 187 /
+wall-gpu 30; this patch wall 87 680 / user 288 / sys 4 479 / wall-gpu 123.  CPU spent inside the call
+87 904 -> 4 767 us, 18x less; the 4.5 ms in sys is about 900 clock_nanosleep calls.  Waits under 1 ms
+(4 MiB and 24 MiB copies, 31 rounds x 2 interleaved) are unchanged: both arms run the same spin, and
+user/sys stay 0 on both.  The deadline still fires with VK_TIMEOUT: 5 000 190 us wall / 4 991 505 us
+user before, 5 000 225 / 42 977 after.  CTS dEQP-VK.query_pool.* 19528 Pass / 0 Fail / 24
+NotSupported, no shared-case status changes against the p71 arm.  The recorded packets cannot change:
+the whole wait is after the submit.
+
+Price: up to about 60 us of added latency per wait that outlives the 1 ms spin (measured +93 us of
+overhead on an 87 ms wait), about 4.5 ms of nanosleep syscalls on the same wait, no GPU work, no
+packet change.  Kept a candidate, not promoted: it frees a core, it does not move frame time.
+
+The MSM_IOVA_WAIT TODO stays and is still right - this is a portable sleep, not an event wait, and this
+kernel's drm/msm_drm.h does not define that ioctl (KGSL would never have it).
 
 Evidence: results/query-wait-spin-0076.log
-Source base: 08f2049767a (ship line through 0074).  Built as git-126d5b75ca.
+Source base: 08f2049767a (ship line through 0074).  Built as git-978e88ab60.
 
 diff --git a/src/freedreno/vulkan/tu_query_pool.cc b/src/freedreno/vulkan/tu_query_pool.cc
-index 751d81a7405..3f0b420d7d6 100644
+index 751d81a7405..0eb0cd999bc 100644
 --- a/src/freedreno/vulkan/tu_query_pool.cc
 +++ b/src/freedreno/vulkan/tu_query_pool.cc
-@@ -617,14 +617,28 @@ wait_for_available(struct tu_device *device, struct tu_query_pool *pool,
+@@ -617,14 +617,38 @@ wait_for_available(struct tu_device *device, struct tu_query_pool *pool,
                     uint32_t query)
  {
     /* TODO: Use the MSM_IOVA_WAIT ioctl to wait on the available bit in a
@@ -36,23 +47,30 @@ index 751d81a7405..3f0b420d7d6 100644
 +   uint64_t now = os_time_get_nano();
 +   uint64_t delay_us = 1;
 +
-+   /* The availability bit is written by the GPU, so a client that reads a query
-+    * right after submitting it waits for the queue to catch up. Polling in a
-+    * tight loop holds one core at 100% for that whole time, which on a phone is
-+    * heat and battery and can starve the thread that would otherwise make
-+    * progress. Sleep between reads instead, starting at a cost below one result
-+    * read and doubling to a cap that is small against a frame.
++   /* Spin through the first millisecond, then sleep.  The microseconds before the
++    * bit flips are the latency a client sees, and a wakeup costs about 50 us of
++    * scheduler slack here, so sleeping earlier trades latency for CPU on waits
++    * that were nearly over anyway.  A millisecond of spin is under a twentieth of
++    * a frame and it is what keeps every wait shorter than that identical to the
++    * old loop.
 +    */
-+   while (now < abs_timeout) {
++   uint64_t spin_until = now + 1000 * 1000;
++   while (now < MIN2(spin_until, abs_timeout)) {
        if (query_is_available(slot))
           return VK_SUCCESS;
++      now = os_time_get_nano();
++   }
++
++   /* Past the spin: sleep between reads, doubling to a cap that is small against
++    * a frame.
++    */
++   while (now < abs_timeout) {
++      if (query_is_available(slot))
++         return VK_SUCCESS;
 +
 +      os_time_sleep(MIN2(delay_us, (abs_timeout - now) / 1000));
-+      delay_us = MIN2(delay_us * 2, 64);
++      delay_us = MIN2(delay_us * 2, 32);
 +      now = os_time_get_nano();
     }
     return vk_error(device, VK_TIMEOUT);
  }
--- 
-2.56.0
-
