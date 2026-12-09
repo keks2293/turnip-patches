@@ -1,0 +1,118 @@
+MSAA resolve: no shader path on this chip, the gating already works, and an out-of-renderpass
+resolve costs 1.5-1.6x the same resolve inside one (2026-12-09)
+
+What the row claimed
+--------------------------------------------------------------------------------
+Backlog P2 "MSAA resolve/copy path audit" said: `vkCmdResolveImage` and the r3d resolve paths read
+samples from sysmem; vkd3d resolves outside render passes in common patterns; reduce bandwidth if
+resolves happen outside a render pass. Two things in that sentence are testable without any client:
+which path a740 actually takes, and what each shape costs. Both are answered here, and the first one
+refutes the hypothesis for this chip.
+
+`/var/home/armada/opencode/build/a740-msaa-resolve-bench` (new: `tests/a740-msaa-resolve-bench.c`)
+holds the shapes, `scripts/msaa-resolve-price.sh` prices them. No shaders: every shape is clears plus
+the store/resolve traffic, so a delta between shapes is traffic, not fragment work.
+
+1. On a740 an out-of-renderpass resolve is the A2D blitter, not a shader
+--------------------------------------------------------------------------------
+`r2d_can_resolve()` (`tu_clear_blit.cc:4914-4924`) returns true unless the GPU is a702 and the format
+is integer or depth. So for RGBA8 on A740 `tu_CmdResolveImage2` always takes `r2d_ops`, and the
+decoded stream says the same thing: the resolve is `RB_A2D_BLT_CNTL` / `GRAS_A2D_BLT_CNTL` /
+`TPL1_A2D_SRC_TEXTURE_INFO` - a 2D-engine blit that samples the multisampled source as a texture. The
+r3d path, which is the one the row's "reads samples from sysmem through a shader" describes, is
+unreachable on this chip for the formats that matter.
+
+Two related facts from the same read:
+
+  * `subpass->custom_resolve` is read in five places (`tu_clear_blit.cc:5471, 5772, 6000, 7228`,
+    `tu_cmd_buffer.cc:8704`) and assigned nowhere in the tree. It is always false, so those branches
+    are dead in Mesa 27 turnip. Worth an upstream note, not a perf lever.
+  * `sample_counts` is `1 | 2 | 4` (`tu_device.cc:1025-1026`), so this driver advertises 4x MSAA and
+    the shapes below are legal, not forced.
+
+2. The store/resolve gating already deletes work that is not asked for
+--------------------------------------------------------------------------------
+Mode 1 is the case the row was implicitly hoping for: a 4x attachment whose store op is `DONT_CARE`
+with a resolve attachment still declared. `tu_pass.cc:683-700` deletes the resolve when the attachment
+is not stored and this is its last use, and the measurement agrees: at 1280x720 the pass takes
+60 624 ns with the deletion against 161 093 ns with a stored-and-resolved attachment. Nothing
+multisampled leaves the tile when the client did not ask for it.
+
+3. Price of each shape, at the top GPU pstate
+--------------------------------------------------------------------------------
+`scripts/msaa-resolve-price.sh`, 6 rounds round-robin over every cell under
+`scripts/gpu-clock-wrap.py`, rounds whose dominant clock is below the top pstate dropped (220-680 MHz
+here, a factor 3.09 - see docs/a740-code-audit-2026-12-01.md 12.6). An unfiltered first run was
+bimodal (the same cell at 95 468 ns and at 286 145 ns) which is exactly what that rule exists to
+catch. gpu_ns medians of the kept rounds, 40 iterations each, 4x MSAA, RGBA8:
+
+    area        floor   1x-store  samples-store  resolve-in-RP  resolve-out-RP  out-RP-alone  spread
+    640x512    22 760     10 416        11 302         19 010             n/a        38 229      313
+    1280x720   60 624     23 906        31 928         68 541        104 375       103 749      260
+    1920x1080 121 093     51 249        87 031        142 110        231 328       229 583      729
+
+    floor           the MSAA pass with nothing stored (mode 1)
+    1x-store        one 1x attachment stored (mode 5)
+    samples-store   mode 2 - mode 1: writing samples x bytes to memory
+    resolve-in-RP   mode 0 - mode 2: the resolve next to the store, from the tile
+    resolve-out-RP  mode 3 - mode 0: the same data resolved again by vkCmdResolveImage
+    out-RP-alone    mode 4: vkCmdResolveImage with no render pass at all
+
+The widest same-cell spread is 729 ns, so every number in the table is outside its own floor. 640x512
+mode 3 lost all six rounds to the clock filter, which is why that cell reads n/a.
+
+The finding is the ratio: **the out-of-renderpass resolve costs 1.52x the in-renderpass one at
+1280x720 and 1.63x at 1920x1080** (104 375 against 68 541, and 231 328 against 142 110). The absolute
+gap at 1080p is 89 218 ns per resolve, which against a 16.7 ms budget is 0.53% of a frame for one
+resolve of one target, and against a 33 ms frame 0.27%.
+
+That matches the mechanism the decodes show. In-RP, the samples never leave the tile and the CCU
+writes 3.6 MiB (1280x720 RGBA8) once. Out of RP, the samples have been stored first (14.4 MiB written
+by mode 2's `RM6_DIRECT_RENDER`) and the resolve then reads them back and writes 3.6 MiB: 18 MiB of
+traffic in 103 749 ns, which is 182 GB/s, i.e. the A2D blitter is not doing anything stupid - it is
+doing 5x the pixel work because the data is in memory by then.
+
+4. What that leaves, and what it does not
+--------------------------------------------------------------------------------
+Nothing here is removable by the driver without changing what the client asked for:
+
+  * the shader resolve the row hypothesised does not run on this chip (section 1);
+  * a `DONT_CARE` multisampled attachment already stores nothing and already has its resolve deleted
+    (section 2);
+  * a client that stores the samples *and* resolves them is asking for both the 4x write and the
+    resolved image, and the API makes both observable.
+
+The one lever the ratio exposes is a routing one: `vkCmdResolveImage` on a tiled MSAA source could in
+principle use the resolve engine with the render-pass-style setup (the thing `tu_resolve_sysmem`,
+`tu_clear_blit.cc:4992-5087`, does for stores) instead of sampling the source through the A2D
+blitter, which is what would recover the 1.5x. That is not a small change: the resolve engine is
+programmed from render-pass state, so a hidden pass would have to be entered inside a command that
+must not perturb the client's render pass or its layout tracking, and its correctness would need
+sample-averaging coverage this bench deliberately does not have (there are no draws, so every sample
+of a pixel holds the same value).
+
+Open, and it is a correctness question rather than a perf one: **does the A2D resolve average the
+samples at all, or does it read one sample per pixel?** `ops->setup()` is called with
+`VK_SAMPLE_COUNT_1_BIT` for the r2d path (`tu_clear_blit.cc:4950-4953`), so nothing in the 2D state
+says "four". This bench cannot tell - with clears, all samples of a pixel are equal, so averaging and
+picking sample 0 look identical. The discriminator is partial coverage: a triangle edge on a 4x target
+cleared to black, resolved, read back - a correct resolve leaves pixels at 1/4, 2/4, 3/4 of the colour
+along the edge, a single-sample read gives a binary edge. Needs a shader and a readback, so a new
+probe; it is the next thing to do in this row, and if it comes out the wrong way it is a bug report,
+not an optimization.
+
+Regenerate
+--------------------------------------------------------------------------------
+    scripts/msaa-resolve-price.sh                       # the table above
+    ROUNDS=12 AREAS="1280x720" SAMPLES=2 scripts/msaa-resolve-price.sh
+    # shapes are in tests/a740-msaa-resolve-bench.c, built by scripts/build-test.sh
+    # structure, per shape:
+    mkdir -p /tmp/opencode/msaa-rd/m0        # the path must already exist
+    FD_RD_DUMP=full FD_RD_DUMP_PATH=/tmp/opencode/msaa-rd/m0 MS_MODE=0 MS_ITERS=4 \
+      /var/home/armada/opencode/build/a740-msaa-resolve-bench
+    RNN_PATH=/var/home/armada/opencode/mesa27-src/src/freedreno/registers \
+      /var/home/armada/opencode/build/cffdump <the largest .rd>
+    # the two gates: r2d_can_resolve, and the resolve deletion for an unstored attachment
+    # tu_clear_blit.cc:4914-4924, tu_pass.cc:683-700
+
+Raw rounds: /tmp/opencode/msaa-resolve-price/rounds.tsv.

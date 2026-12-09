@@ -21,6 +21,10 @@ gcc -O2 -Wall -o /out/a740-blit-regions-probe a740-blit-regions-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-gmem-store-layers-probe a740-gmem-store-layers-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-msaa-store-layers-probe a740-msaa-store-layers-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-msaa-store-bench a740-msaa-store-bench.c -lvulkan
+# What a multisample resolve costs, in a render pass and outside it (backlog P2).
+# No shaders: every mode is clears plus the store/resolve traffic, so the delta
+# between modes is traffic and not shader time.
+gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-msaa-resolve-bench a740-msaa-resolve-bench.c -lvulkan
 gcc -O2 -Wall -o /out/a740-cp-store-bench a740-cp-store-bench.c -lvulkan
 gcc -O2 -Wall -o /out/a740-image-clear-ranges-probe a740-image-clear-ranges-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-depth-clear-mips-probe a740-depth-clear-mips-probe.c -lvulkan
