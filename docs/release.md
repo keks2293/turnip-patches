@@ -1027,6 +1027,16 @@ has `results/zero-draw-rp-autotune.log`, 0074 has the record above. No Android a
 p74: the patch is in code the Bionic build compiles, so an `android-p74` would carry it with only a
 build behind it.
 
+Both assets were re-downloaded after publishing and checked: the zip hashes to the `c50fe2015529...`
+above and the source bundle to `384ca76301dd...`, `sha256sum -c SHA256SUMS-patches` inside the bundle
+passes on all 49 staged entries with no failure, the sorted loop in `HOW-TO-APPLY.txt` takes all 46
+patches with plain `git apply --check` (no `--3way`, no fuzz) and gives the `5e35686e6b2a...` diff with
+`git diff release-27.0.0-p74` empty, the `libvulkan_freedreno.so` extracted from the zip hashes to the
+`b5ad7e55fc5a...` of the built library, and that extracted library reports `deviceName = Turnip Adreno
+(TM) 740`, `apiVersion = 1.4.368`, `driverVersion = 26.99.99` and passes `a740-sparse-unbind-probe`
+(`result=0`) and `a740-zero-draw-rp-probe` (`RESULT: OK`). `meta.json` says Linux/glibc and MSM KMD,
+which is what this artefact is.
+
 ## The two Android releases of 2026-12-08 (`android-p68`, `android-p71`)
 
 The maintainer asked for an Android release as close as possible to what has been run on the device
