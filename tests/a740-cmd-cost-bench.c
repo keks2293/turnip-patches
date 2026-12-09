@@ -15,7 +15,9 @@
  *   - Does the patch line cost more CPU than upstream to record the same thing?  Read the
  *     out/stock27 run first: 42 patches have shipped on the strength of GPU and memory
  *     prices, and this is the pass that finds a patch buying GPU time with CPU time.  It
- *     found one (see results/cmd-cost-census.log).
+ *     did not find one: the first census (results/cmd-cost-census.log, pinned core, ABBA against
+ *     upstream) costs 30 ns more on a clear and 10 ns less on a dispatch, inside 2% of a frame's
+ *     record budget either way.
  *
  * How the number is produced, because the first version of this instrument got it wrong in
  * two ways.  Recording thousands of commands into one command buffer measures the growth of

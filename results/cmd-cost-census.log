@@ -1,0 +1,155 @@
+What it costs the CPU to record a command, and what the patch line costs against upstream (2026-12-09)
+
+The two questions
+--------------------------------------------------------------------------------
+`tests/a740-cmd-cost-bench.c` records commands and never submits, so the GPU is idle and the time
+belongs to the driver alone. On a host with no profiler (`perf` absent, `perf_event_paranoid=2`) this
+is the only part of the driver that can be measured directly. The bench was written for two questions
+and had never been run:
+
+  1. What does one recorded command cost on the ship line? A per-draw cost is how a driver's state
+     machinery shows through the API, and a translation layer records in the frame loop.
+  2. Does 42 shipped patches cost more CPU than upstream to record the same thing? This is the pass
+     that catches a patch buying GPU time with CPU time.
+
+Answers: about 109 ns for a draw and 638 ns for a Begin/End render-pass pair, and the line's CPU cost
+is at most a few tens of nanoseconds per call on three paths - which, with the arithmetic at the end,
+is nothing. The census found no patch that buys GPU time with CPU time.
+
+The core is part of the number, and the first measurement got it wrong
+--------------------------------------------------------------------------------
+The machine is 8 cores in three clusters: cpu0-2 cap at 2016 MHz, cpu3-6 at 2054 MHz
+(`scaling_max_freq`; `cpuinfo_max_freq` also lists 2803 MHz levels that `scaling_max_freq` does not
+use), cpu7 at 2957 MHz. Two single-arm runs, unpinned:
+
+    p71     draw 127.6 ns   renderpass 744.8   clear_color_image 411.4
+    stock27 draw 335.9 ns   renderpass 1437.5  clear_color_image 799.5
+
+That reads as "upstream records twice as slow", which is false. The threads landed on different
+clusters. The same pinned ABBA harness later put both arms on one core and found the arms within 2%.
+A cross-run comparison of absolute record-cost numbers is meaningless: the number belongs to the core
+the thread ran on, and to its clock. Same code, pinned, draw = 110 ns on cpu3 and 44 ns on cpu7
+(1.44x clock, the rest core microarchitecture).
+
+`scripts/run-cmd-cost-ab.sh` interleaves ABBA per round, pins with `taskset` (`CORE`, default 3), and
+reports the median of the per-round differences with the base arm's own min-to-max. It also supports
+a clock pin: `scaling_min_freq` on this host is writable without root, so pinning the measuring core
+is one `echo`. At `min=max=2054400` the draw arm's base spread went from 13.1 ns to 5.2 ns. The pin
+was restored to 499200 after the run; leaving it set is a host-wide side effect.
+
+Everything below is `CORE=3`, pinned to 2054.4 MHz, `iters=2000 per_cb=20 repeats=9`, and the delta
+rows are confirmed by a second run with the arms swapped, so a delta follows the driver and not the
+arm slot.
+
+Baseline: the ship line, per recorded command
+--------------------------------------------------------------------------------
+`per_cmd_ns` is per iteration; `calls_per_iter` is how many API calls that iteration contains. The
+bench subtracts the zero-command number per repeat, so the command-buffer lifecycle is not included
+(it is the `nothing` kind, 52 ns for reset-and-begin).
+
+    kind                 unit                                   ns      ns per API call
+    draw                 vkCmdDraw                              109.4   109
+    draw_bind_pipeline   vkCmdBindPipeline + vkCmdDraw          554.6   277
+    set_viewport         vkCmdSetViewport + vkCmdDraw           200.6   100
+    push_constants       vkCmdPushConstants + vkCmdDraw         197.9    99
+    bind_desc_set        vkCmdBindDescriptorSets + vkCmdDraw    184.9    92
+    barrier_memory       vkCmdPipelineBarrier (memory)           70.3    70
+    barrier_buffer       vkCmdPipelineBarrier (buffer)           70.3    70
+    barrier_image        vkCmdPipelineBarrier (image, no
+                         transition, the between-passes case)   72.9    73
+    copy_buffer          vkCmdCopyBuffer (64 B)                 156.2   156
+    clear_color_image    vkCmdClearColorImage (1 layer)         351.6   352
+    renderpass           vkCmdBeginRenderPass + vkCmdEndRenderPass
+                                                                638.0   319
+    execute_commands     vkCmdExecuteCommands (1 secondary)      65.0    65
+    dispatch             bind + bind_desc_set + vkCmdDispatch   127.7    43
+
+The shape of this table is the interesting part. A barrier costs 70 ns and a draw 109 ns: both are a
+few packets, and the driver's per-call overhead is comparable to its per-packet work. A render-pass
+pair costs 5.8x a draw and a clear 3.2x a draw. `bind_pipeline + draw` is 5x a bare draw: 445 ns of
+that is the bind, which walks five shader stages, ANDs the static-state mask, calls
+`vk_cmd_set_dynamic_graphics_state`, updates the render-pass state, and emits a
+`CP_SET_DRAW_STATE` of 3 x (10 + popcount(set_state_mask)) words (`tu_cmd_buffer.cc:5810-5905`).
+
+Cross-check against a shipped measurement: candidate 0073 removed the draw-state pair at the render-
+pass boundary and was priced at about 103 ns (`results/`, commit a832cf9). The boundary still costs
+638 ns per pair, so 84% of it is elsewhere: the render-pass setup, the autotune decision, the clears
+and the cache flushes, not the two `CP_SET_DRAW_STATE` packets. That is what makes the boundary worth
+a look and also bounds what removing state there can win.
+
+Against upstream: what the line costs
+--------------------------------------------------------------------------------
+`med_delta` is the median of the per-round differences (cand - base), the number to read. `base_minmax`
+is the base arm's own min-to-max across rounds; a delta inside it is not a result.
+
+    kind                 stock27    p71   med_delta  swap-run med_delta  verdict
+    clear_color_image     341.1   369.8     +30.0           -30.0        real, +8.5% CPU per clear
+    renderpass            628.9   668.0     +40.4           -23.5        positive in both runs, size 24-40
+    draw_bind_pipeline    523.5   532.5      +9.1           -11.7        positive in both, small
+    draw                  109.3   112.0      +2.6            -1.3        inside spread
+    barrier_image          78.2    75.5      -2.7            -2.7        real, p71 faster
+    copy_buffer           156.2   153.7      -2.6            +2.6        inside spread
+    dispatch              141.9   130.2     -10.5           -11.7        real, p71 8% faster
+    set_viewport          194.1   192.7      -0.1            -2.7        inside spread
+    push_constants        187.5   191.5      +4.0             0.0        inside spread
+    bind_desc_set         190.1   191.4      -0.1            +0.1        inside spread
+    barrier_memory         70.3    70.3       0.0            0.0        identical
+    barrier_buffer         72.9    72.9       0.0            -0.1        identical
+    execute_commands       76.8    78.2      +0.1            +2.5        inside spread
+    nothing (per cb)       0.0     0.0        0.0            0.0        identical
+
+So: two or three paths cost the line about 10-40 ns of CPU per call, one path gains 10 ns, and 9 of 14
+kinds are indistinguishable. The clearest row is `clear_color_image`, where the pinned run gave +30 ns
+with the arms swapped giving -30 ns, and the swap run's own base spread was 23.4 ns, so it is outside
+the noise floor. `renderpass` is positive in both directions but its size sits at the noise floor.
+
+Nothing here is a patch paying for GPU time with CPU time in a way a client can feel, which is the
+question the bench was written to ask. Attributing the +30 ns on `vkCmdClearColorImage` to a specific
+candidate is possible with the bisect trees already in `out/` (`bisect-clear`, `bisect-g2-copy-clear-
+resolve`), but with the ceiling below at 60 clears per frame the attribution would be a footnote.
+
+The ceiling: why the CPU path is regression defence, not a win
+--------------------------------------------------------------------------------
+Take a DX12 frame under vkd3d-proton that is heavy for this class of game - 2 000 draws, 40 render-
+pass pairs, 60 clears, 2 000 viewport sets, 1 000 pushes, 1 000 descriptor-set binds:
+
+    2000 x 109.4   = 219 us   (draws)
+      40 x 638.0   =  26 us   (render-pass pairs)
+      60 x 351.6   =  21 us   (clears)
+    2000 x 100     = 200 us   (viewport sets, common-code bookkeeping)
+    1000 x  99     =  99 us   (pushes)
+    1000 x  92     =  92 us   (descriptor binds)
+                   ------
+                     ~659 us of driver record CPU per frame
+
+That is the whole recording path, generously. RE4 runs at 30-40 fps, a frame of 25-33 ms, and the
+driver's recording is about 2% of it - measured on the biggest cluster, more like 1% on the prime core
+where a game thread actually lives. Halving the driver's per-call cost would win under 1% and RE4's
+fps cannot resolve below about 0.4% (`docs/measurements.md`). Removing the line's 30 ns clear cost
+would win 1.8 us on a 60-clear frame: 0.006%.
+
+So the record-cost census is the guard, not the lever. It earns its keep by catching a future patch
+that costs 300 ns per draw, where 2 000 draws is 600 us and the 2% budget does become visible. Run it
+on every line that touches `tu_cmd_buffer.cc`, `tu_cs.cc` or `tu_descriptor_set.cc`.
+
+That also settles the direction: with 2% of the frame here and the render-mode estimator not running
+under vkd3d at all (`prefer_sysmem`, `results/re4-shader-shape-census.log`), the remaining GPU levers
+are per-draw and per-pass GPU work on native Vulkan and Zink, not driver CPU.
+
+Regenerate
+--------------------------------------------------------------------------------
+    # the ship line's table, pinned (CPU clock pin is host-wide: restore min afterwards)
+    echo 2054400 > /sys/devices/system/cpu/cpu3/cpufreq/scaling_min_freq
+    taskset -c 3 VK_DRIVER_FILES=$ICD /var/home/armada/opencode/build/a740-cmd-cost-bench
+    echo 499200  > /sys/devices/system/cpu/cpu3/cpufreq/scaling_min_freq
+
+    # against upstream, both arm orders, one pinned core
+    BASE_ICD=out/stock27/freedreno_icd.hostout.json CAND_ICD=out/p71/freedreno_icd.hostout.json \
+      ROUNDS=8 CORE=3 OUTDIR=results/raw/cmd-cost-p71-vs-stock27-pinned scripts/run-cmd-cost-ab.sh
+    BASE_ICD=out/p71/freedreno_icd.hostout.json  CAND_ICD=out/stock27/... \
+      ROUNDS=8 CORE=3 OUTDIR=results/raw/cmd-cost-stock-vs-p71-pinned  scripts/run-cmd-cost-ab.sh
+
+Raw: `results/raw/cmd-cost-p71-vs-stock27-pinned/`, `results/raw/cmd-cost-stock-vs-p71-pinned/`
+(per-round per-arm medians). The two unpinned single-arm logs and the unpinned ABBA are in
+`/tmp/opencode/cmd-cost-p71.log`, `cmd-cost-stock27.log`, `cmd-cost-ab-p71-stock.log` and exist only
+as the record of the core-placement error.
