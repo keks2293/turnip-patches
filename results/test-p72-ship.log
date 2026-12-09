@@ -1,0 +1,64 @@
+# Linux release 27.0.0-devel-p72 - staged build, gates (Turnip, gen7 / Adreno A740)
+# library:  46570fe451313f85a38f97c8b11b52f604b837c5916dcce46979d4153cce6a04  libvulkan_freedreno.so
+#           (11 228 248 bytes; the second clean build is not made here - see the note below)
+# identity: Mesa 27.0.0-devel (git-63328e86bc) read back from the .so
+# base:     adb5358d556 (upstream mesa-stable)
+# line:     release-27.0.0-p72 @ 63328e86bc3240afd38aafe7dc698291aa45dc2e, tree
+#           c9b919c43fd337caf0795303f4e9cc0076fad709
+# stack:    patches/RELEASE-STACK.txt = 44 files, stack sha256
+#           12420a72902b16902b6b960f3496b8d7367564003fc642313cf2ee1b28744515,
+#           applied-diff sha256 94caca71238b982b3ad7257c375a898270cce467fa10ba5b31c7438381eea614
+#           = the tree-diff-sha256 scripts/build-line.sh recorded, so the bundle rebuilds the
+#           built tree from the patches alone.
+# content:  p71 plus exactly one patch, 0075 (a legal vkBindBufferMemory2 to VK_NULL_HANDLE
+#           reported buffer->bo->iova after the branch that sets buffer->bo = NULL). Grounds:
+#           results/sparse-unbind-crash-0075.log.
+# clock:    these are correctness gates, no timing is claimed here
+# host:     Fedora Atomic desktop, host Vulkan 1.4 ICD (freedreno_icd.hostout.json)
+#
+# Probe battery (scripts/probe-battery.sh /var/home/armada/opencode/out/p72): PASS=25 of 25
+#
+a740-b2i-ccu-clean-probe           exit=0   RESULT: PASS (0 failing verdict case-runs of 48)
+a740-blit-regions-probe            exit=0   regions=16 bad_bytes=0 RESULT: PASS
+a740-buffer-image-regions-probe    exit=0   RESULT: PASS
+a740-clear-attach-route-probe      exit=0   RESULT: PASS (0 failing case-runs of 64)
+a740-clear-attachments-probe       exit=0   RESULT: PASS
+a740-copy-buffer-regions-probe     exit=0   RESULT: PASS
+a740-copy-mutable-probe            exit=0   SUMMARY: 0 FAIL, 0 SKIP
+a740-d32s8-attach-clear-probe      exit=0   RESULT: PASS
+a740-depth-clear-mips-probe        exit=0   mips=8 depth_clear=0.25 bad_bytes=0 RESULT: PASS
+a740-depth-sample-probe            exit=0   RESULT: PASS (3 of 3 cases sampled what the pass wrote)
+a740-format-list-base-probe        exit=0   
+a740-gmem-store-layers-probe       exit=0   layers=4 render_area=13x11 bad_bytes=0 RESULT: PASS
+a740-image-clear-ranges-probe      exit=0   layers=8 clear=64 bad_bytes=0 RESULT: PASS
+a740-image-copy-regions-probe      exit=0   regions=16 bad_bytes=0 RESULT: PASS
+a740-lazy-transient-probe          exit=0   RESULT: PASS
+a740-lrz-clear-probe               exit=0   depth_bits=0x3e800000 bad_words=0 RESULT: PASS
+a740-lrz-tile-probe                exit=0   PROBE-PASS: 0 expectation mismatch(es)
+a740-mem-retention-probe           exit=0   RESULT: PASS
+a740-msaa-store-layers-probe       exit=0   layers=4 samples=4 render_area=13x11 bad_bytes=0 hash=7eccacea860c9703 RESULT: PASS
+a740-nv12-plane1-copy-probe        exit=0   RESULT: PASS
+a740-query-reset-probe             exit=0   RESULT: PASS
+a740-secondary-dirty-probe         exit=0   RESULT: PASS
+a740-sparse-layout-gate-probe      exit=0   PROBE-PASS: 0 expectation mismatch(es)
+a740-unaligned-i2b-probe           exit=0   RESULT: PASS
+a740-zero-draw-rp-probe            exit=0   RESULT: OK
+PASS=25 of 25
+#
+# The 0075 gate, re-run on the built bytes (the fix this release carries):
+#
+env -u VK_ICD_FILENAMES VK_DRIVER_FILES=out/p71/freedreno_icd.hostout.json \
+  build/sparse-unbind-probe ext                      # rc=139, Segmentation fault
+env -u VK_ICD_FILENAMES VK_DRIVER_FILES=out/p71/freedreno_icd.hostout.json \
+  build/sparse-unbind-probe noext                    # rc=139, Segmentation fault
+env -u VK_ICD_FILENAMES VK_DRIVER_FILES=out/p72/freedreno_icd.hostout.json \
+  build/sparse-unbind-probe ext                      # rc=0, mark=after-bind-null
+env -u VK_ICD_FILENAMES VK_DRIVER_FILES=out/p72/freedreno_icd.hostout.json \
+  build/sparse-unbind-probe noext                    # rc=0, mark=after-bind-null
+#
+# Not re-run on these bytes, by decision of 2026-12-09: tile-resolve-gate, the rp-bench frame
+# hash comparison and the 94-case ship suite. The stack is p71 plus one patch whose path is a
+# sparse bind with no recorded packets, and that patch ran its own gates before this build:
+# CTS dEQP-VK.sparse_resources 6332 Pass / 0 Fail / 13070 NotSupported
+# (results/sparse-unbind-crash-0075.log). So this log does not say those gates passed on the
+# p72 library; it says the battery and the 0075 probe did, and the rest were skipped on purpose.

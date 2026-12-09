@@ -6,9 +6,9 @@ itself says about its dependencies. The reasoning and the measured numbers are
 in each patch header, and the record of a measurement is the log in the last
 column: this table is a map, not a summary.
 
-- `patches/*.patch` (43) - the release set, applied in the order of
+- `patches/*.patch` (44) - the release set, applied in the order of
   `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries.
-- `patches/candidate/` (17) - measured, not shipped, in no release.
+- `patches/candidate/` (16) - measured, not shipped, in no release.
 - `patches/diag/` (33) - instrumented builds that prove a hypothesis or
   price a mechanism. Index and verdicts: `patches/diag/README.md`.
 - `patches/armada/` (4) - device-image patches, substituted into the
@@ -100,6 +100,7 @@ the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 | patch | what it does | applies onto the base | numbers its own header names | evidence |
 |---|---|---|---|---|
 | **0066-turnip-lrz-keep-after-partial-area-clear** | Keep LRZ for the next renderpass after a depth clear over a partial render area | n/a | — | `results/depth-readback.log` `results/rp-lrz-area.log` `scripts/tile-resolve-gate.sh` `tests/a740-depth-sample-probe.c` |
+| **0075-turnip-sparse-unbind-report-guard** | A legal vkBindBufferMemory2(memory = VK_NULL_HANDLE) dereferences a NULL bo and kills the client. | n/a | — | `results/sparse-unbind-crash-0075.log` |
 
 ### Candidates (in no release)
 
@@ -120,7 +121,6 @@ the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 | **0069-turnip-gmem-store-layer-setup** | Hoist the invariant CP_BLIT store setup out of the GMEM store layer loop. | n/a | the current line; — | `results/region-hoists-p67.log` |
 | **0070-turnip-generic-clear-pass-gate** | SUPERSEDED 2026-12-06: folded into 0008 at review, shipped inside | n/a | the current line; gates 0008 (its device flag governs only out-of-pass clears from here); 0025 and 0026 remain valid inside the gated shape; evidence and the full investigation… | `results/lrz-stale-clear-probe.log` `scripts/tile-resolve-gate.sh` `tests/a740-lrz-tile-probe.c` |
 | **0074-turnip-drop-the-samples-metric-when-no-draw-reads-destination** | turnip: drop the samples metric from a pass that cannot earn the credit | n/a | the current line; — | — |
-| **0075-turnip-sparse-unbind-report-guard** | A legal vkBindBufferMemory2(memory = VK_NULL_HANDLE) dereferences a NULL bo and kills the client. | n/a | the current line; — | `results/sparse-unbind-crash-0075.log` |
 | **0076-turnip-query-wait-sleep** | wait_for_available() polled the availability bit with no delay and no sleep until a five second | n/a | `08f2049767a`; — | `results/query-wait-spin-0076.log` `tests/a740-query-wait-spin-probe.c` |
 
 A candidate that names another line is a file kept as it was measured: that commit is the tree it was written against, so the `applies onto the base` column is the answer to "what has to happen before this can be measured again" - most of them need nothing beyond a prefix of the release set, and the one marked `not on this base` needs its hunks redone.

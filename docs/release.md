@@ -889,6 +889,34 @@ workload=cmdbuf` (draw-free passes) is **-3802 ns of 716 093 ns = -0.53%** on a 
 the null arm `a740-rp-bench` with 8 draws per pass is +26 ns on a 2031 ns floor, i.e. inert when
 the branch is not taken. GPU held at 680 MHz.
 
+## Provenance of `27.0.0-devel-p72` (staged 2026-12-09, not published)
+
+The p71 line plus exactly one patch: `0075`, the sparse unbind that killed the client.
+`tu_BindBufferMemory2` handles a bind to `VK_NULL_HANDLE` in a branch that sets `buffer->bo = NULL`
+and then reports `buffer->bo->iova` unconditionally; the API allows that bind (VUID only requires
+`VK_BUFFER_CREATE_SPARSE_BINDING_BIT`, and the driver advertises `sparseBinding`). A four-line probe
+dies with SIGSEGV on p71 and on stock Mesa 27, with and without `VK_EXT_device_address_binding_report`
+- C evaluates the report's arguments before its no-callback early return. On p72 bytes the same probe
+exits 0 and marks `after-bind-null`, both modes. Price: none. A sparse bind records no packets, so
+there is no GPU work and no command stream to move.
+
+| field | value |
+|---|---|
+| library | `46570fe451313f85a38f97c8b11b52f604b837c5916dcce46979d4153cce6a04`, 11 228 248 bytes |
+| identity | Mesa `27.0.0-devel (git-63328e86bc)`, base `adb5358d556`, aarch64 + MSM KMD |
+| line | `release-27.0.0-p72` @ `63328e86bc3240afd38aafe7dc698291aa45dc2e`, tree `c9b919c43fd337caf0795303f4e9cc0076fad709` |
+| stack | 44 files, sha256 `12420a72902b16902b6b960f3496b8d7367564003fc642313cf2ee1b28744515` |
+| applied diff | `94caca71238b982b3ad7257c375a898270cce467fa10ba5b31c7438381eea614`, 23 files = the `tree-diff-sha256` `scripts/build-line.sh` recorded |
+
+What was run on these bytes (`results/test-p72-ship.log`): the probe battery, 25 of 25, and the
+0075 probe in four arms (p71 139/139, p72 0/0). What was **not** re-run on these bytes, by decision
+of 2026-12-09: `scripts/tile-resolve-gate.sh`, the `a740-rp-bench RP_CHECK=1` frame hashes and the
+94-case ship suite. The stack differs from the gated p71 one by a single patch that touches a path
+that records no packets, and that patch ran its own gates before this build - CTS
+`dEQP-VK.sparse_resources` 6332 Pass / 0 Fail / 13070 NotSupported (`results/sparse-unbind-crash-0075.log`).
+The second clean build of checklist 2 was not made either, so the library's reproducibility is
+asserted for this stack only by the applied-diff equality above, not by a repeated build.
+
 ## The two Android releases of 2026-12-08 (`android-p68`, `android-p71`)
 
 The maintainer asked for an Android release as close as possible to what has been run on the device
@@ -973,5 +1001,6 @@ that the release points at a commit that exists on the remote.
 | `27.0.0-devel-p69` | 08.12.2026 | the p68 stack plus `0071` (per-image "LRZ memory is initialised" memo: the whole-LRZ write a forfeited fast clear pays happens once per image, not once per pass): 41 files, same base `adb5358d556`, `.so` `536513d314d3` built twice byte-identical, applied diff `360be5897b10`, probe battery 21/21, tile-resolve gate 12/12 in both forced modes, RP_CHECK hashes identical at render areas 1/225/899, ship suite byte-identical to the p68 body. Priced against `p68` on the one-pixel-render-area vehicle: `gpu_ns` -20 469 ns, -2.9%, the only delta outside its spread; the memo's unprovable-by-pixels risk ships written down with `TU_DEBUG=no_lrz_memo` - `results/lrz-memo-0071.log`, `docs/a740-safety-review-2026-12-07.md`. CTS not run. |
 | `27.0.0-devel-p70` | 08.12.2026 | the p69 stack plus `0072` (end-of-command-buffer CCU clean only when a pipeline bind, a render pass begin or r3d could have dirtied the CCU; secondaries inherit; `TU_DEBUG=no_eocb_clean` restores): 42 files, same base `adb5358d556`, `.so` `3817ca88fa17` built twice byte-identical, applied diff `f3b4d0ecb128` (22 files), probe battery 22/22 (battery grew the lazy-memory probe the same day), tile-resolve gate 12/12 in both forced modes, RP_CHECK hashes identical at render areas 1/225/899, ship suite byte-identical to the p69 body. Priced against `p69` on the many-command-buffer vehicle at 680 MHz: `gpu_ns` -32 865 ns / -3.73% at 128 empty command buffers (17.5x the floor, arms non-overlapping), about -300 ns per quiet command buffer, null arm -0.02% inside the floor; the writer-list-completeness risk ships written down - `results/eocb-clean-0072.log`, `docs/a740-safety-review-2026-12-07.md` addendum. CTS not run. |
 | `27.0.0-devel-p71` | 08.12.2026 | the p70 stack plus `0073` (a draw-free render pass answers from its own per-pixel traffic instead of asking the autotuner: -1286 ns of CPU per `vkCmdBeginRenderPass`+`vkCmdEndRenderPass` pair and -0.53% GPU on a draw-free command-buffer workload, inert where passes draw; the mode it answers is the mode the estimator picks, 21/21 on one library): 43 files on `adb5358d556`, `.so` `7827334bf36a` built twice byte-identical, battery 25/25 including the new `a740-zero-draw-rp-probe`, ship suite 94/94 with the stdout body byte-identical to p70, applied diff `5c6abcac1efd`. `TU_DEBUG=no_zero_draw_fast` restores the decision. |
+| `27.0.0-devel-p72` | 09.12.2026 | staged, not published: the p71 stack plus `0075` (a legal `vkBindBufferMemory2` to `VK_NULL_HANDLE` reported a NULL `bo` and killed the client; probe 139 -> 0, no packets, no GPU work) |
 | `27.0.0-devel-android-p68` | 08.12.2026 | Android/Bionic build of the p68 line: the 40 release patches of that tag + `android/0902`, `.so` `70030d62d7d0`, KGSL, api 35, built from a worktree of this repository at the p68 tag. Its driver code equals the published `android-p67` (same 40 files in the same order, `0008` byte-identical, `0061` moved in comments only) minus the withdrawn gralloc import `0901` - two fewer imports, `dlopen` and `dlsym`. Not executed on a device; the notes say so and list the four class checks - `results/android-p68.log`. |
 | `27.0.0-devel-android-p71` | 08.12.2026 | Android/Bionic build of the current line: 43 release patches + `android/0902`, `.so` `77310c968ee0`, KGSL, api 35, tree `90ee0958f21`. Against `android-p68`: `0071`, `0072`, `0073`, with their Linux prices quoted as Linux measurements and their three `TU_DEBUG` escapes named. `meta.json` of both new zips says Bionic/KGSL - `scripts/make-release.sh` grew `--android` because the `android-p67` zip says the opposite on a Bionic library. Not executed on a device - `results/android-p71.log`. |
