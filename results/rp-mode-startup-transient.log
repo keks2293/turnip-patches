@@ -1,0 +1,140 @@
+The render-mode decision's startup transient: three frames, priced, and the two remaining PS-11 cells closed without a code change (2026-12-09)
+
+What was still open
+--------------------------------------------------------------------------------
+PS-11 shipped four steps (0053/0056 tile-replay charge, 0057/0058 the read-modify-write credit,
+0059/0060 deciding passes below five draws). Its row left three items, two of them decision-quality
+holes in code that is on by default:
+
+  1. a cell that survives eight samples per pixel *without* reading the destination and measures
+     SYSMEM faster - the row said 7%, the feature log says 10.6-21.0%;
+  2. the first-frames transient of the samples counter, "3 frames here, longer at a real frame time";
+  3. the fitted coefficient's absolute value (needs a second a740 or a counter census).
+
+All three were worth one cheap instrumented run, because the driver already prints every decision with
+every model term (`out/autotune-log-p71`, one `autotune-bw <hash>: N selecting MODE` line per pass) and
+the price of a wrong decision is measured by forcing both modes on the same `.so`.
+
+Nothing here reaches RE4: vkd3d runs with `prefer_sysmem` (`/usr/share/drirc.d/00-turnip-defaults.conf`),
+so this is native Vulkan and Zink decision quality.
+
+Vehicle
+--------------------------------------------------------------------------------
+`/var/home/armada/opencode/build/a740-rp-bench`, `RP_SHAPE=2` (one forward pass, RGBA8 + D24S8, one
+full-frame quad per draw) with `RP_PIPE` selecting the pipeline, which is the separation the feature
+log built (`results/rp-mode-feature.log`):
+
+    RP_PIPE=1  depth test and write off, no blend          - one draw per pixel, nothing accumulates
+    RP_PIPE=4  depth test on, depth write off, blend on     - samples survive AND each one reads the
+                                                              destination
+    RP_PIPE=5  depth test on, depth write off, no blend     - the same surviving overdraw as 4 with
+                                                              no read at all
+
+Measured optima from that log, GMEM against SYSMEM: `p4` GMEM faster by 23.0/24.8/27.6% at
+640x512/1280x720/1920x1080; `p5` SYSMEM faster by 10.6/19.3/21.0%; `p1` SYSMEM faster by 7.1/17.5%.
+Prices in this record are re-measured on the current line, not borrowed.
+
+1. The no-read cell is already answered correctly, and the reason is the counter gate
+--------------------------------------------------------------------------------
+Nine cells (three areas x 4/8/16 draws), current line, default algorithm, `RP_PIPE=5`:
+
+    s2-640x512-d4/d8/d16      selecting SYSMEM   (optimum SYSMEM)
+    s2-1280x720-d4/d8/d16     selecting SYSMEM   (optimum SYSMEM)
+    s2-1920x1080-d4/d8/d16    selecting SYSMEM   (optimum SYSMEM)
+
+9 of 9. The mechanism is visible in the same lines: for `p5` the printed credit is
+`coalesced_rmw_bandwidth=0` and `mean_samples=0`, while `p4` prints
+`coalesced_rmw_bandwidth=51609600, mean_samples=7372800`. `tu_calc_bandwidth` counts a destination
+read only for an attachment that is blended or read back by a logic op
+(`tu_pipeline.cc:3175`, `color_rmw_bandwidth_per_sample`), so a pass that only overwrites earns
+nothing, and the gate added with 0057/0058 (`tu_autotune.cc:2360-2370`) stops programming the samples
+counter for an identity whose recorded draws never read the destination.
+
+So the credit term `C = MIN2(2 * (mean_samples - pixels) * rmw_per_sample, D)` is zero for `p5` for
+every value the counter could return, the GMEM side loses its only advantage, and the estimator answers
+SYSMEM, which is the measured optimum. **Item 1 closes with no change.** It was listed as open because
+the feature log measured the cell and the estimator was never asked about it afterwards.
+
+2. The transient is exactly three frames, and it is the same three frames everywhere
+--------------------------------------------------------------------------------
+Decision sequence per cycle, 40 cycles, `RP_PIPE=4`, `d=8`:
+
+    640x512    S S S G G G G G ... (3 SYSMEM of 41, stable)
+    1280x720   S S S G G G G G ... (3 SYSMEM of 41, stable)
+    1920x1080  S S S G G G G G ... (3 SYSMEM of 41, stable)
+    shape 3, blended attachment loaded, 1280x720:  S S S G G G G G ... (3 of 41, stable)
+
+And against frame length at 1280x720 (`RP_DRAWS`), 30 cycles each:
+
+    d=4    S S S G G G G G ...      d=16   S S S G G G G G ...
+    d=32   S S S G G G G G ...      d=128  S S S G G G G G ...
+
+Three frames, independent of area and of how long a frame is - the backlog's "longer at a real frame
+time" does not happen. It is not frame count waiting for the GPU to catch up: the first nonzero
+`mean_samples` appears on the fourth decision in every run, including the 128-draw one where a frame is
+6 ms of GPU. The counter is read back through a queue of pending entries and its first usable value
+lands on frame 4, and since the credit needs the counter, frames 1-3 decide without it. No oscillation
+afterwards, so there is no steady-state cost at all: 3 wrong frames once per renderpass identity.
+
+What those three frames cost, priced on this build rather than quoted: same `.so`, `d=8`, 1280x720,
+`prefer_sysmem` against `prefer_gmem`, ABBA, 3 rounds of 24 cycles -
+
+    gpu_ns   410 468 (spread 9 427)  vs  280 729 (spread 105)   -129 739  -31.6%
+
+which agrees with the feature log's -24.8%. Three frames at that gap is **about 390 us once per
+identity** at 1280x720, 3 x 32.5 us = 98 us at 640x512, 3 x 263.9 us = 792 us at 1920x1080. Against a
+16.7 ms frame budget that is 2.3% of one frame, for three frames, once per identity, and 0.05% of a
+five-minute session.
+
+The fix that looks obvious is worse, and the numbers say why. Biasing GMEM before the counter arrives
+(a credit primed from the draw count, which is an upper bound on overdraw) would win these three frames
+and lose the passes the counter exists to separate: `RP_PIPE=2` is blending *with* a depth test that
+rejects the later samples, and it measures SYSMEM 19.0-65.4% faster. Same packets, same blend state,
+opposite answer, and only the measured samples-per-pixel tells them apart. Trading a 25% error for a
+19-65% error to save three frames is not a trade. **Item 2 closes as priced and immaterial.**
+
+3. The region where the estimator never credits anything is free
+--------------------------------------------------------------------------------
+`d=2` at 1280x720 decides SYSMEM permanently, which looks like the same class of bug. Forced modes,
+same `.so`, ABBA, 3 rounds of 24 cycles:
+
+    d=1   prefer_sysmem  69 635 ns   prefer_gmem  69 791 ns    +156   +0.2%
+    d=2   prefer_sysmem 116 718 ns   prefer_gmem 116 979 ns    +261   +0.2%
+    d=3   prefer_sysmem 162 968 ns   prefer_gmem 162 447 ns    -521   -0.3%
+    d=4   prefer_sysmem 208 854 ns   prefer_gmem 208 749 ns    -105   -0.1%
+
+The two modes are equal inside 0.3% up to four draws - the pass is too short for either path to pay its
+overhead - so a decision in that region has no price, and the sticky SYSMEM at `d<=3` is not a defect.
+It also says something useful about the map: the crossover the estimator has to find only exists above
+about four draws, which is the region 0060 opened up, and where it was scored 12 of 12.
+
+What is left in the row
+--------------------------------------------------------------------------------
+One item: the coefficient's absolute value. It needs a second a740 or a counter census of the passes
+themselves, and the counter work needs the user: `perf` is absent, `perf_event_paranoid` is 2, and the
+`fdperf` counters used for the UBWC share (`docs/fdperf-a7xx.md`) need a password this agent does not have.
+
+Everything else in PS-11 is shipped and scored: the tile-replay charge, the read-modify-write credit,
+the small-pass decision, the 1-tile family, the profiled procedure (measured better, rejected as a
+committer), and now the two residual cells.
+
+Regenerate
+--------------------------------------------------------------------------------
+    DIAG=/var/home/armada/opencode/out/autotune-log-p71/freedreno_icd.hostout.json
+
+    # what the estimator decides, and the terms it decided with
+    DIAG_ICD=$DIAG AREAS="640x512 1280x720 1920x1080" DRAWS="4 8 16" RP_SHAPE=2 \
+      EXTRA_ENV='RP_PIPE=5' RP_CYCLES=4 scripts/rp-mode-map-decisions.sh
+    # the transient: decision order per cycle
+    VK_DRIVER_FILES=$DIAG VK_ICD_FILENAMES=$DIAG RP_SHAPE=2 RP_PIPE=4 RP_W=1280 RP_H=720 \
+      RP_DRAWS=8 RP_CYCLES=40 /var/home/armada/opencode/build/a740-rp-bench 2>&1 |
+      grep -oE 'selecting (GMEM|SYSMEM)'
+    # the price of a wrong frame, and the tie at low draw counts
+    BASE_ICD=out/p71/freedreno_icd.hostout.json CAND_ICD=$BASE_ICD ROUNDS=3 RP_CYCLES=24 \
+      RP_SHAPE=2 RP_PIPE=4 RP_W=1280 RP_H=720 RP_DRAWS=8 \
+      BASE_ENV='TU_AUTOTUNE_ALGO=prefer_sysmem' CAND_ENV='TU_AUTOTUNE_ALGO=prefer_gmem' \
+      scripts/run-rp-bench-ab.sh
+    # the measured optima per pipeline feature
+    results/rp-mode-feature.log
+
+Raw runs: /tmp/opencode/dec-p{1,4,5}/, tr-p4-*.{,d*}.txt, forced-p4-d{1,2,3,4,8}/.
