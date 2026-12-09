@@ -21,6 +21,9 @@
 # function 0059/0060 introduced. It is the answer for a draw-free render pass,
 # priced on the CPU record-cost census and gated by proving the mode it answers
 # is the mode the estimator picks (results/zero-draw-rp-autotune.log).
+# 0074 sits between 0073 and 0075 in both orders: it edits the same
+# tu_autotune.cc function 0059/0060/0073 touch and the same tu_util.cc/.h
+# bit-41 family 0072/0073 touch, and its own hunks are independent of 0075/0077.
 # Everything else is in a subdirectory: patches/candidate/ (measured, in no
 # release), patches/diag/ (instrumented builds) and patches/armada/ (the image
 # patches). The map of all of it, with the apply constraint measured on the base,
@@ -68,5 +71,6 @@
 0071-turnip-lrz-memory-initialised-memo.patch
 0072-turnip-ccu-clean-only-when-dirtied.patch
 0073-turnip-answer-a-draw-free-render-pass-without-the-autotuner.patch
+0074-turnip-drop-the-samples-metric-when-no-draw-reads-destination.patch
 0075-turnip-sparse-unbind-report-guard.patch
 0077-turnip-sparse-image-unbind-guard.patch

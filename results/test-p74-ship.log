@@ -1,0 +1,128 @@
+# Linux release 27.0.0-devel-p74 - staged build, gates (Turnip, gen7 / Adreno A740)
+# library:  b5ad7e55fc5afcbe664c3f8af5f156e7e110893b14e297dcadd50831e7dc04e0  libvulkan_freedreno.so
+#           (11 228 248 bytes; second clean build out/p74-rebuild hashes identical)
+# identity: Mesa 27.0.0-devel (git-64682bfea6) read back from the .so
+# base:     adb5358d556 (upstream mesa-stable)
+# line:     release-27.0.0-p74 @ 64682bfea66196ab6fa8a7c8884491f8d2115249, tree
+#           6c974c6176b314189eef07700183b76f0d225382
+# stack:    patches/RELEASE-STACK.txt = 46 files, stack sha256
+#           e02727ec9372809fc25644348f5c1318adf63eb1f81074f7a3a13b0075fe6cc2,
+#           applied-diff sha256 5e35686e6b2a072977edc03f0051d70319e2f1937b5d96b13c9981c3ac82b464
+#           (23 files changed, 3124 insertions, 574 deletions) = the tree-diff-sha256
+#           scripts/build-line.sh recorded, so the bundle rebuilds the built tree from the patches alone.
+# content:  p73 plus exactly one patch, 0074 (the per-pass samples counter of the render-mode
+#           estimator is dead traffic for a pass whose recorded draws never read their destination,
+#           and the pair of CP_EVENT_WRITE7 it costs is charged to every decided pass).
+#           Grounds: results/samples-skip-rmw.log.
+# clock:    one timing claim here (section 3), GPU pinned to its top state 680 MHz for it; every
+#           other section is a correctness or byte-exactness gate
+# host:     Fedora Atomic desktop, host Vulkan 1.4 ICD (freedreno_icd.hostout.json)
+#
+# Order check, because 0074 was inserted between 0073 and 0075 in patches/RELEASE-STACK.txt: the
+# recorded order and the sorted order were both applied onto adb5358d556 in trees/apply-check and
+# both give git diff adb5358d556 | sha256sum = 5e35686e6b2a..., the hash the build recorded.  The
+# position is therefore not load-bearing; 0074 edits the tu_autotune.cc function 0059/0060/0073
+# touch and the tu_util bit-41 family 0072/0073 touch, and its hunks are independent of 0075/0077.
+#
+# 1. Probe battery (scripts/probe-battery.sh /var/home/armada/opencode/out/p74): PASS=25 of 26 in the
+# battery run, and 26 of 26 for these bytes - see the note under the table.
+a740-b2i-ccu-clean-probe           exit=0   RESULT: PASS (0 failing verdict case-runs of 48)
+a740-blit-regions-probe            exit=0   regions=16 bad_bytes=0 RESULT: PASS
+a740-buffer-image-regions-probe    exit=0   RESULT: PASS
+a740-clear-attach-route-probe      exit=0   RESULT: PASS (0 failing case-runs of 64)
+a740-clear-attachments-probe       exit=0   RESULT: PASS
+a740-copy-buffer-regions-probe     exit=0   RESULT: PASS
+a740-copy-mutable-probe            exit=0   SUMMARY: 0 FAIL, 0 SKIP
+a740-d32s8-attach-clear-probe      exit=0   RESULT: PASS
+a740-depth-clear-mips-probe        exit=0   mips=8 depth_clear=0.25 bad_bytes=0 RESULT: PASS
+a740-depth-sample-probe            exit=0   RESULT: PASS (3 of 3 cases sampled what the pass wrote)
+a740-format-list-base-probe        exit=0
+a740-gmem-store-layers-probe       exit=0   layers=4 render_area=13x11 bad_bytes=0 RESULT: PASS
+a740-image-clear-ranges-probe      exit=0   layers=8 clear=64 bad_bytes=0 RESULT: PASS
+a740-image-copy-regions-probe      exit=0   regions=16 bad_bytes=0 RESULT: PASS
+a740-lazy-transient-probe          exit=0   RESULT: PASS
+a740-lrz-clear-probe               exit=0   depth_bits=0x3e800000 bad_words=0 RESULT: PASS
+a740-lrz-tile-probe                exit=0   PROBE-PASS: 0 expectation mismatch(es)
+a740-mem-retention-probe           exit=0   RESULT: PASS
+a740-msaa-store-layers-probe       exit=0   layers=4 samples=4 render_area=13x11 bad_bytes=0 hash=7eccacea860c9703 RESULT: PASS
+a740-nv12-plane1-copy-probe        exit=0   RESULT: PASS
+a740-query-reset-probe             exit=0   RESULT: PASS
+a740-secondary-dirty-probe         exit=0   RESULT: PASS
+a740-sparse-layout-gate-probe      exit=0   PROBE-PASS: 0 expectation mismatch(es)
+a740-sparse-unbind-probe           exit=1   FATAL a740-sparse-unbind-probe.c:56 vkEnumeratePhysicalDevices(instance, &pd_count, &pd) -> 5
+a740-unaligned-i2b-probe           exit=0   RESULT: PASS
+a740-zero-draw-rp-probe            exit=0   RESULT: OK
+
+The one FAIL is not a statement about the driver: VkResult 5 is VK_INCOMPLETE out of
+vkEnumeratePhysicalDevices, before the probe reaches any sparse bind.  Run twice more against the
+same p74 library it gives rc=0 with `mark=before-image-bind`, `mark=after-image-bind`, `result=0`,
+and the same probe against p73 in the same session gives rc=0 too, so the difference is the host's
+ICD enumeration at that moment, not the bytes.  A stale binary of the probe is not the explanation:
+the probe list in scripts/probe-battery.sh is what ran.  Raw: results/raw/probes/p74.log (local,
+results/raw/ is gitignored; regenerate with the command in the header line).
+
+2. What the patch changes in the command stream, measured across the two builds (not through the
+environment as results/rp-cs-samples-skip.log does): a740-rp-bench RP_SHAPE=0 RP_W=320 RP_H=256
+RP_DRAWS=8 RP_CYCLES=3, FD_RD_DUMP, last submit decoded with the host cffdump - the workload
+section 3 times.  p73 -> p74:
+
+    CP_EVENT_WRITE7   70 -> 60        (-10 = 2 per pass x 5 passes per cycle)
+    total packets    291 -> 281
+    every other opcode class in the histogram is unchanged
+
+This is the mechanism proof on the shipped bytes: the counter pair disappears, nothing else moves.
+Raw: results/raw/rp-bench/cs-line-p74-s0 (local).
+
+3. GPU time, p73 versus p74, the line against its parent.  scripts/gpu-clock-pin.sh on (min_freq =
+max_freq = 680000000), 8 ABBA rounds x 60 cycles at 320x256, shape 0 (5 passes per cycle), read with
+scripts/clock-matched-ab.py:
+
+    paired median gpu_ns  -1198 ns (-1.95% of 61510 ns)
+    bootstrap 95% CI      [-1302, -1042] ns (rounds resampled)
+    same-side spread      390 ns  -> the delta is outside it
+    cycles faster         454 of 464
+    rounds favouring p74  8 of 8 (exact sign test p = 0.0078)
+    clock state           every one of the 16 runs dominant_mhz=680, below_top_pct=0.00
+
+    run medians: -1354 -1172 -1328 -1016 -990 -938 -1380 -1198 ns
+
+The runner's own aggregate flags three metrics as larger than the widest same-driver spread: gpu_ns
+(-1.9%), begin_ns (-23%) and end_ns (-35%), the last two being the CPU-side record calls of the 5
+passes per cycle whose packets disappear.  record_ns (-25%) and bind_ns (-44%) move the same way but
+stay inside their own spread, so they are not results.  The GPU number reproduces what the candidate
+measured against p71 (-1198 ns, CI [-1406, -1094], same-side spread 416,
+results/samples-skip-rmw.log [4]) on a baseline two patches away, which is the check that 0075 and
+0077 did not disturb it.
+Raw: results/raw/rp-bench/line-p74-vs-p73-s0-320x256-d8 (local).
+
+The claim is about this vehicle at a pinned clock: one decided pass that does not read its
+destination costs a pair of CP_EVENT_WRITE7, and a frame of five such passes measures 1.95% faster.
+No game frame is claimed, and the pin is not the shipping condition (docs/release.md, and
+results/samples-skip-rmw.log [5]).
+
+4. Correctness on these bytes, paired against the parent line.  Targeted Vulkan CTS 1.4.7, the
+curated 953-case list (cts/caselists/selected-a740.txt, sha256
+de3c38dc23cb4e6b170da3f69c3e0ff01c320df37884edd6ed79219ce0bc45f6), base seed 0, pbuffer:
+
+    p73   total 953   Pass 572   Fail 0   NotSupported 381   non-pass: none
+    p74   total 953   Pass 572   Fail 0   NotSupported 381   non-pass: none
+    scripts/summarize-cts.py --baseline:  no shared-case status changes
+
+Raw: results/raw/cts-p74-line-p73/, results/raw/cts-p74-line-p74/ (local; regenerate with
+scripts/run-cts.sh CASEFILE=... ICD=... LABEL=... OUTDIR=<absolute path>).
+
+5. Reproducibility, docs/release.md checklist 2.  scripts/build-candidate.sh with a fresh build dir
+(/tmp/opencode/p74-rebuild-build) over trees/release-27.0.0-p74 gives
+b5ad7e55fc5afcbe664c3f8af5f156e7e110893b14e297dcadd50831e7dc04e0, the same hash as out/p74.
+
+6. Not run on these bytes, by decision, recorded so it is not mistaken for a passed gate:
+`scripts/tile-resolve-gate.sh`, the `a740-rp-bench RP_CHECK=1` frame hashes and the 94-case
+`tests/rp6-vkd3d-sparse-test --checks` ship suite.  The stack differs from the gated p71 line by
+four patches (0073, 0074, 0075, 0077); 0075 and 0077 record no packets and each ran its own sparse
+CTS gate (6444 Pass / 0 Fail on both arms, results/sparse-*-crash-007*.log), 0073 has its own gate
+(results/zero-draw-rp-autotune.log), and 0074 has sections 1-4 above plus the packet census and mode
+decisions of results/samples-skip-rmw.log.
+
+7. No Android artefact was built for p74.  0074 touches tu_autotune.cc, tu_pass.cc and tu_util - code
+the Bionic build compiles too - so an android-p74 would carry it, and its gates would be the four
+readelf/nm checks plus a device load test, none of which has been run for this line.

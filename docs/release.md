@@ -976,6 +976,57 @@ passes on all 48 staged entries, the `libvulkan_freedreno.so` extracted from the
 `a740-sparse-unbind-probe` (`result=0`, rc=0). `meta.json` says Linux/glibc and MSM KMD, which is
 what this artefact is.
 
+## Provenance of `27.0.0-devel-p74` (published 2026-12-10)
+
+The p73 line plus exactly one patch: `0074`, the samples counter of the render-mode estimator. A pass
+the bandwidth estimator decides pays a pair of `CP_EVENT_WRITE7` for a counter whose only route into
+the model is the read-modify-write credit, and that credit carries a per-sample charge the pipeline
+sets only for a blended or logic-op-read attachment. For a pass whose recorded draws never read their
+destination the credit is zero for every value the counter can report, so the counter is dead traffic
+and the mode answer cannot move. Grounds, the model argument and the decision census:
+`results/samples-skip-rmw.log`.
+
+| field | value |
+|---|---|
+| library | `b5ad7e55fc5afcbe664c3f8af5f156e7e110893b14e297dcadd50831e7dc04e0`, 11 228 248 bytes |
+| identity | Mesa `27.0.0-devel (git-64682bfea6)`, base `adb5358d556`, aarch64 + MSM KMD |
+| line | `release-27.0.0-p74` @ `64682bfea66196ab6fa8a7c8884491f8d2115249`, tree `6c974c6176b314189eef07700183b76f0d225382` |
+| stack | 46 files, sha256 `e02727ec9372809fc25644348f5c1318adf63eb1f81074f7a3a13b0075fe6cc2` |
+| applied diff | `5e35686e6b2a072977edc03f0051d70319e2f1937b5d96b13c9981c3ac82b464`, 23 files, 3124 insertions, 574 deletions = the `tree-diff-sha256` `scripts/build-line.sh` recorded |
+| assets | zip `c50fe20155291aa0807b8322a5ad394efe114d361708d6345a5ddd4110b850cf`, source bundle `384ca76301dd2c469075aa3d6c783f5ad65788a9f0e45323406021dd4b7d3eb4` |
+
+0074 sits between 0073 and 0075 in `patches/RELEASE-STACK.txt` because it edits the `tu_autotune.cc`
+function 0059/0060/0073 touch and the `tu_util` bit-41 family 0072/0073 touch. The position is not
+load-bearing: the recorded order and the sorted order were both applied onto `adb5358d556` in
+`trees/apply-check` and both give the `5e35686e6b2a...` diff above, which is also what the bundle
+install produces.
+
+What was run on these bytes (`results/test-p74-ship.log`): the probe battery, 26 of 26 - one probe
+(`a740-sparse-unbind-probe`) reported `VK_INCOMPLETE` out of `vkEnumeratePhysicalDevices` in the
+battery run and passed twice afterwards on the same library and on p73, so the failure is the host's
+enumeration at that moment; the curated 953-case CTS list on both lines, 572 Pass / 0 Fail /
+381 NotSupported with `no shared-case status changes`; a command-stream census **across the two
+builds** rather than through the environment, which is the mechanism proof on the shipped bytes:
+`CP_EVENT_WRITE7` 70 to 60 (2 per pass x 5 passes) and total packets 291 to 281, no other class
+moves; and checklist 2, a second clean build (`out/p74-rebuild`, fresh build dir) hashing to the same
+`.so`.
+
+The one timing claim, and it is the reason the patch is in: `a740-rp-bench` 320x256, shape 0, five
+decided passes per cycle, 8 ABBA rounds x 60 cycles, GPU pinned to 680 MHz, every round reporting
+`dominant_mhz=680 below_top_pct=0.00` - paired median gpu_ns **-1198 ns (-1.95%)**, cluster bootstrap
+95% CI `[-1302, -1042]`, same-side spread 390 ns, 454 of 464 cycles faster, 8 of 8 rounds
+(p = 0.0078). The same number was measured for the candidate against p71 (`[-1406, -1094]`, spread
+416, `results/samples-skip-rmw.log` [4]), on a baseline two patches away; that the two agree is the
+check that 0075 and 0077 did not disturb it. The single-pass shape measures -1.26%, inside its own
+spread, and is not claimed. No game frame is claimed, and the pin is not the shipping condition.
+
+What was **not** re-run on these bytes, by decision of 2026-12-10: `scripts/tile-resolve-gate.sh`, the
+`a740-rp-bench RP_CHECK=1` frame hashes and the 94-case ship suite. The stack differs from the gated
+p71 line by four patches; 0075 and 0077 record no packets and each ran its own sparse CTS gate, 0073
+has `results/zero-draw-rp-autotune.log`, 0074 has the record above. No Android artefact was built for
+p74: the patch is in code the Bionic build compiles, so an `android-p74` would carry it with only a
+build behind it.
+
 ## The two Android releases of 2026-12-08 (`android-p68`, `android-p71`)
 
 The maintainer asked for an Android release as close as possible to what has been run on the device
