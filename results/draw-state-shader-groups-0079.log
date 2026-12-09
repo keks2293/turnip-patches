@@ -1,0 +1,112 @@
+Draw state groups for shader stages a pipeline has no shader for (candidate 0079)
+==================================================================================
+
+Baseline: out/p74 (git-64682bfea6).  Candidate: trees/cand-0079 HEAD d47a6ce73df,
+out/cand-0079 (git-d47a6ce73d).  Raw A/B: results/raw/cmd-cost/ab-0079-run1, results/raw/cmd-cost/ab-0079-run2,
+results/raw/rp-bench/0079-vs-p74-s2-1080p.
+
+This candidate is the cheaper form recorded at the end of `results/draw-state-noop-0078.log`.
+It is measured there and here, and it does not pay either.  Reading it also disproves the
+premise of that recording, corrected below and in that file.
+
+What the candidate does
+-----------------------
+`struct tu_program_state` gains `draw_state_mask`: which of the nine program-owned draw state
+groups (`TU_DRAW_STATE_PROGRAM_CONFIG` .. `TU_DRAW_STATE_FS`, ids 0..8) the linked program
+installs, computed once at link from each state's size.  `struct tu_cmd_buffer` gains
+`draw_state_program_groups`: which of those nine the GPU's group table has enabled, exact at a
+pipeline bind and at the full draw-state reload, zero at the two paths that disable every group
+(`tu_disable_draw_states`, `tu_clear_blit.cc:5540+`), `~0u` (every entry stays) at create, reset
+and when a secondary command buffer contributes entries.  The two packets then carry
+`present | enabled` of those groups, their entry count is arithmetic, the header needs no
+deferral and no entry is examined at emit time.
+
+The premise: three of the four entries are not no-ops
+-----------------------------------------------------
+The recording in `results/draw-state-noop-0078.log` names the seven droppable entries as
+"HS, DS, GS, GS_BINNING of a pipeline without tesselation or geometry, and 3 dynamic groups".
+Three of those four do not exist.  `tu_pipeline.cc:2074-2090` replaces a missing TCS, TES or GS
+with `device->empty_tcs`, `empty_tes`, `empty_gs` for every graphics pipeline carrying
+`VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT`, in the source's own words
+"empty shaders which contain the draw states to initialize registers for unused shader stages".
+So `prog->hs_state`, `ds_state` and `gs_state` are real state installs, and their group entries
+are not disabling anything - the decoded stream shows it:
+
+   p74, 1920x1080, first full-state packet:
+      GROUP_ID = 3  COUNT = 2 | DIRTY | BINNING | GMEM | SYSMEM
+      GROUP_ID = 4  COUNT = 3 | DIRTY | BINNING | GMEM | SYSMEM
+      GROUP_ID = 5  COUNT = 2 | DIRTY | BINNING | GMEM | SYSMEM
+      GROUP_ID = 6  COUNT = 0 | DIRTY | DISABLE | BINNING          <- the only empty one
+
+The empty GS does have an empty *binning* variant (`prog->gs_binning_state`, id 6), and that one
+entry is what this candidate removes.  The other six no-op entries of the 0078 census are
+GROUP_ID 9 (`TU_DRAW_STATE_VB`), 12 (`TU_DRAW_STATE_DESC_SETS_LOAD`) and 14
+(`TU_DRAW_STATE_FS_PARAMS`), which come from command-buffer state rather than the program, and
+three dynamic groups.
+
+What it buys: the command stream
+--------------------------------
+Host `cffdump` of the last `FD_RD_DUMP` frame of `a740-rp-bench`
+(RP_SHAPE=2 RP_DRAWS=16 RP_CYCLES=2, `TU_AUTOTUNE_ALGO=prefer_gmem`), p74 vs candidate:
+
+   1920x1080  2410 dwords -> 2389  (-21, -0.87%)   packet count 449 -> 449
+   3840x2160  8044 dwords -> 7969  (-75, -0.93%)   packet count 1493 -> 1493
+
+   full-state packets: 7 at 1080p and 25 at 4K, each 91 dwords -> 88 dwords (one entry)
+   CP_SET_DRAW_STATE dwords: 1118 -> 1097 at 1080p, 3962 -> 3887 at 4K
+   entries carrying DISABLE: 1135 -> 1128 at 1080p, 4069 -> 4044 at 4K
+
+GPU time does not move
+----------------------
+8 ABBA rounds, clock pinned to 680 MHz (`scripts/gpu-clock-pin.sh on`, every one of the 16 runs
+dominant_mhz=680, below_top_pct=0.00), 1920x1080 shape 2, 16 draws, 40 cycles, prefer_gmem,
+read with `scripts/clock-matched-ab.py`:
+
+   paired median -78 ns (-0.03% of 309765 ns), CI [-573, +834] ns,
+   same-side spread 12916 ns -> inside the spread, 4 of 8 rounds (p = 1.00)
+
+CPU time moves, against the change
+----------------------------------
+`scripts/run-cmd-cost-ab.sh`, ABBA, pinned cpu 3, iters 2000, per_cb 20, repeats 9; med_delta
+is the median of the per-round differences and base_minmax the base arm's own spread.  Run twice
+because the first run showed kinds no patch can reach moving:
+
+   8 rounds   draw_bind_pipeline  528.6 -> 578.1 ns, med_delta +37.8 (base_minmax 44.2), 8/8 positive
+   10 rounds  draw_bind_pipeline  524.8 -> 572.9 ns, med_delta +40.3 (base_minmax 26.0), 10/10 positive
+
+The unexplained neighbours reproduce in the same direction in both runs, which is what makes the
+bind number hard to read as a mechanism - `draw` (no bind at all) is -20.8 and -19.5 ns with both
+runs negative on all rounds against a base spread of 5.2, `bind_desc_set` -18.2 and -15.6,
+`renderpass` -27.3 and -11.7, `set_viewport` -9.2 and -7.9.  Those are code-layout effects of
+resizing the bind function, not work this patch does.  What is consistent is that nothing gets
+cheaper: nine unconditional calls became five plus four branch-skipped, and the CPU cost went up
+about 8%.
+
+Correctness gates on these bytes
+--------------------------------
+Probe battery (`scripts/probe-battery.sh out/cand-0079`, git-d47a6ce73d): PASS=25 of 26, the one
+failure `a740-sparse-unbind-probe` exiting 1 on `vkEnumeratePhysicalDevices -> 5` (VK_INCOMPLETE).
+That probe exits 0 on three re-runs of these same bytes and is the same transient the p74 ship log
+records (`results/test-p74-ship.log` section 1), so 26 of 26 for these bytes.
+
+An earlier build of the same idea crashed the GPU (`vkQueueWaitIdle -> -4` in
+`a740-depth-sample-probe`): the rewrite of the full reload site duplicated the
+`TU_DRAW_STATE_PRIM_MODE_GMEM` entry, so the packet carried 31 entries under a 30-entry header.
+That is the failure mode of this family - a header count that disagrees with the entries.
+
+Verdict
+-------
+Candidate, not shipped.  It buys 0.87% of a 1920x1080 frame and 0.93% of a 4K frame, leaves GPU
+time where it was, and costs about 40 ns per draw-and-bind.  Under the acceptance rule that is
+still one column spent to buy another.
+
+What this closes
+----------------
+The 6.10-6.53% command-stream prize of this family is not reachable without examining entries at
+emit time.  One of the seven no-op entries is a program property and this candidate takes it; the
+other six (VB, DESC_SETS_LOAD, FS_PARAMS, and three dynamic groups) are command-buffer state, and
+knowing them at header time costs the per-command-buffer view that `results/draw-state-noop-0078.log`
+priced at 87 ns per bind.  A mask over the nine program groups costs 40 ns for one entry; a mask
+over all 32 would need the state recomputed or tracked at every site that touches those groups.
+Both forms sit in the same 40-110 ns CPU band for at most 6.5% of a stream whose size is already
+known not to be the GPU's problem (0078: -521..+26 ns for 525 dwords).

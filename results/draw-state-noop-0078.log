@@ -24,9 +24,17 @@ a740-rp-bench RP_SHAPE=2 RP_DRAWS=16, prefer_gmem), p73 vs candidate:
    3840x2160  8044 dwords -> 7519  (-525, -6.53%)   packet count 1493 -> 1493
 
    The full-state packets: 7 at 1080p and 25 at 4K, each 91 dwords -> 70 dwords.
-   7 of the 30 entries per packet are no-ops (21 dwords): HS, DS, GS,
-   GS_BINNING of a pipeline without tesselation or geometry, and 3 dynamic
+   7 of the 30 entries per packet are no-ops (21 dwords): GROUP_ID 6
+   (GS_BINNING), 9 (VB), 12 (DESC_SETS_LOAD) and 14 (FS_PARAMS), plus 3 dynamic
    groups.  CP_SET_DRAW_STATE dwords: 1118 -> 971 at 1080p, 3962 -> 3437 at 4K.
+
+   Correction, 2026-12-10, from measuring the "cheaper form" below
+   (`results/draw-state-shader-groups-0079.log`): the four shader-stage entries
+   are not HS, DS, GS and GS_BINNING.  `tu_pipeline.cc:2074-2090` substitutes
+   `device->empty_tcs/empty_tes/empty_gs` for a missing TCS, TES or GS, and the
+   comment there says those shaders exist exactly to carry the draw states of
+   unused stages, so the entries for GROUP_ID 3, 4 and 5 install 2, 3 and 2
+   dwords of real state.  Only GROUP_ID 6 is empty.
 
 GPU time does not move
 ----------------------

@@ -1,0 +1,279 @@
+Draw state entries for shader stages a pipeline has no shader for
+
+The cheaper form the previous candidate's record asked for: no deferred header and no per-entry
+test.  `struct tu_program_state` carries a 9-bit mask of which of the nine program-owned groups
+(ids 0..8) the linked program installs, computed once at link from each state's size, and
+`struct tu_cmd_buffer` carries which of those nine the GPU's group table has enabled (exact at a
+bind and at the full reload, zero where every group is disabled, ~0 at create, reset and secondary
+merge).  A packet carries `present | enabled`, so its entry count is arithmetic.
+
+The premise is only a seventh true.  `tu_pipeline.cc:2074-2090` substitutes `device->empty_tcs`,
+`empty_tes` and `empty_gs` for a missing TCS, TES or GS, in the source's words "empty shaders which
+contain the draw states to initialize registers for unused shader stages", so the entries for
+GROUP_ID 3, 4 and 5 install 2, 3 and 2 dwords of real state; only GROUP_ID 6 is empty.
+
+Price: -0.87% of a 1920x1080 frame and -0.93% of a 3840x2160 frame (21 and 75 dwords, 91 -> 88
+dwords per full-state packet); GPU time -78 ns (-0.03%), inside a same-side spread of 12916 ns at a
+pinned 680 MHz; CPU +40.3 ns per draw-and-bind (10 of 10 rounds positive, base spread 26 ns).
+Probe battery 26 of 26 (one sparse-unbind transient that exits 0 on re-run).  Kept a candidate: it
+costs CPU and takes one of the seven entries the previous candidate took.
+
+Evidence: results/draw-state-shader-groups-0079.log
+Source base: 64682bfea6 (ship line through 0077, release-27.0.0-p74).  Built as git-d47a6ce73d.
+
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+index 49b3dc835a6..440b30c537d 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -5565,6 +5565,10 @@ tu_clear_sysmem_attachments(struct tu_cmd_buffer *cmd,
+                      CP_SET_DRAW_STATE__0_DISABLE);
+       tu_cs_emit_qw(cs, 0);
+    }
++
++   /* Every group except the two input attachment ones is now disabled. */
++   cmd->draw_state_program_groups = 0;
++
+    cmd->state.dirty |= TU_CMD_DIRTY_DRAW_STATE;
+ 
+    tu_cs_emit_pkt4(cs, REG_A6XX_SP_PS_OUTPUT_CNTL, 2);
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 034abfca498..e8de9ad8ce5 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -1369,6 +1369,28 @@ tu_cs_emit_draw_state(struct tu_cs *cs, uint32_t id, struct tu_draw_state state)
+    tu_cs_emit_qw(cs, state.iova);
+ }
+ 
++/* The nine draw state groups a pipeline installs are TU_DRAW_STATE_PROGRAM_CONFIG
++ * through TU_DRAW_STATE_FS, so struct tu_program_state::draw_state_mask and a
++ * group id share their bit positions.
++ */
++static_assert(TU_DRAW_STATE_PROGRAM_CONFIG == 0 && TU_DRAW_STATE_FS == 8,
++              "the program-owned draw state groups must stay contiguous from 0");
++
++/* Which of those nine groups a packet has to carry an entry for: the ones this
++ * pipeline installs (enable), and the ones the GPU's group table still has
++ * enabled and this pipeline would disable.  A group the table has already
++ * disabled needs no entry, and with the table untracked every group gets one,
++ * as it always did.
++ */
++static inline uint32_t
++tu_draw_state_program_emit(uint32_t enabled, uint32_t present)
++{
++   if (enabled == ~0u)
++      return BITFIELD_MASK(TU_DRAW_STATE_FS + 1);
++
++   return present | enabled;
++}
++
+ template <chip CHIP>
+ void
+ tu6_emit_msaa(struct tu_cs *cs, VkSampleCountFlagBits vk_samples,
+@@ -2281,6 +2303,9 @@ tu_disable_draw_states(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+    tu_cs_emit(cs, CP_SET_DRAW_STATE__1_ADDR_LO(0));
+    tu_cs_emit(cs, CP_SET_DRAW_STATE__2_ADDR_HI(0));
+ 
++   /* Every group, the program-owned ones included, is now disabled. */
++   cmd->draw_state_program_groups = 0;
++
+    cmd->state.dirty |= TU_CMD_DIRTY_DRAW_STATE;
+ }
+ 
+@@ -4417,6 +4442,9 @@ tu_create_cmd_buffer(struct vk_command_pool *pool,
+ 
+    cmd_buffer->device = device;
+ 
++   /* Nothing is known about the group table of a fresh command buffer. */
++   cmd_buffer->draw_state_program_groups = ~0u;
++
+    u_trace_init(&cmd_buffer->trace, &device->trace_context);
+    u_trace_init(&cmd_buffer->rp_trace, &device->trace_context);
+    u_trace_init(&cmd_buffer->pre_chain.rp_trace, &device->trace_context);
+@@ -4551,6 +4579,9 @@ tu_reset_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer,
+        cmd_buffer->vk.record_result = status_check_result;
+     }
+ 
++   /* A reset command buffer starts a new group table. */
++   cmd_buffer->draw_state_program_groups = ~0u;
++
+    tu_cs_reset(&cmd_buffer->cs);
+    tu_cs_reset(&cmd_buffer->draw_cs);
+    tu_cs_reset(&cmd_buffer->tile_store_cs);
+@@ -5900,20 +5931,38 @@ tu_CmdBindPipeline(VkCommandBuffer commandBuffer,
+    if (!(cmd->state.dirty & TU_CMD_DIRTY_DRAW_STATE)) {
+       struct tu_cs *cs = &cmd->draw_cs;
+ 
+-      tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE, 3 * (10 + util_bitcount(set_state_mask)));
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_PROGRAM_CONFIG, pipeline->program.config_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS, pipeline->program.vs_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS_BINNING, pipeline->program.vs_binning_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_HS, pipeline->program.hs_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DS, pipeline->program.ds_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_GS, pipeline->program.gs_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_GS_BINNING, pipeline->program.gs_binning_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_FS, pipeline->program.fs_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VPC, pipeline->program.vpc_state);
++      const uint32_t present = pipeline->program.draw_state_mask;
++      const uint32_t emit = tu_draw_state_program_emit(
++         cmd->draw_state_program_groups, present);
++
++      tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE,
++                      3 * (1 + util_bitcount(emit) + util_bitcount(set_state_mask)));
++
++      if (emit & BITFIELD_BIT(TU_DRAW_STATE_PROGRAM_CONFIG))
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_PROGRAM_CONFIG, pipeline->program.config_state);
++      if (emit & BITFIELD_BIT(TU_DRAW_STATE_VS))
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS, pipeline->program.vs_state);
++      if (emit & BITFIELD_BIT(TU_DRAW_STATE_VS_BINNING))
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS_BINNING, pipeline->program.vs_binning_state);
++      if (emit & BITFIELD_BIT(TU_DRAW_STATE_HS))
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_HS, pipeline->program.hs_state);
++      if (emit & BITFIELD_BIT(TU_DRAW_STATE_DS))
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DS, pipeline->program.ds_state);
++      if (emit & BITFIELD_BIT(TU_DRAW_STATE_GS))
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_GS, pipeline->program.gs_state);
++      if (emit & BITFIELD_BIT(TU_DRAW_STATE_GS_BINNING))
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_GS_BINNING, pipeline->program.gs_binning_state);
++      if (emit & BITFIELD_BIT(TU_DRAW_STATE_VPC))
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VPC, pipeline->program.vpc_state);
++      if (emit & BITFIELD_BIT(TU_DRAW_STATE_FS))
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_FS, pipeline->program.fs_state);
+       tu_cs_emit_draw_state(cs, TU_DRAW_STATE_PRIM_MODE_GMEM, pipeline->prim_order.state_gmem);
+ 
+       u_foreach_bit(i, set_state_mask)
+          tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DYNAMIC + i, pipeline->dynamic_state[i]);
++
++      /* The table now holds exactly what this pipeline installs. */
++      cmd->draw_state_program_groups = present;
+    }
+ 
+    cmd->state.pipeline_draw_states = set_state_mask;
+@@ -6922,6 +6971,7 @@ tu_CmdExecuteCommands(VkCommandBuffer commandBuffer,
+     * The secondary's dirty mask is cleared at each draw/dispatch and therefore
+     * does not describe the state emitted into its command stream.
+     */
++   cmd->draw_state_program_groups = ~0u;
+    cmd->state.dirty |= TU_CMD_DIRTY_DRAW_STATE |
+                        TU_CMD_DIRTY_COMPUTE_DESC_SETS |
+                        TU_CMD_DIRTY_PROGRAM |
+@@ -9086,17 +9136,34 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+    if (dirty & TU_CMD_DIRTY_DRAW_STATE) {
+       tu_pipeline_update_rp_state(&cmd->state);
+ 
+-      tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE, 3 * (TU_DRAW_STATE_COUNT - 2));
+-
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_PROGRAM_CONFIG, program->config_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS, program->vs_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS_BINNING, program->vs_binning_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_HS, program->hs_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DS, program->ds_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_GS, program->gs_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_GS_BINNING, program->gs_binning_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_FS, program->fs_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VPC, program->vpc_state);
++      const uint32_t present = program->draw_state_mask;
++      const uint32_t emit = tu_draw_state_program_emit(
++         cmd->draw_state_program_groups, present);
++
++      /* Of the TU_DRAW_STATE_COUNT - 2 entries this packet used to carry, nine
++       * are the program-owned ones filtered above.
++       */
++      tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE,
++                      3 * ((TU_DRAW_STATE_COUNT - 2) - 9 + util_bitcount(emit)));
++
++      if (emit & BITFIELD_BIT(TU_DRAW_STATE_PROGRAM_CONFIG))
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_PROGRAM_CONFIG, program->config_state);
++      if (emit & BITFIELD_BIT(TU_DRAW_STATE_VS))
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS, program->vs_state);
++      if (emit & BITFIELD_BIT(TU_DRAW_STATE_VS_BINNING))
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS_BINNING, program->vs_binning_state);
++      if (emit & BITFIELD_BIT(TU_DRAW_STATE_HS))
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_HS, program->hs_state);
++      if (emit & BITFIELD_BIT(TU_DRAW_STATE_DS))
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DS, program->ds_state);
++      if (emit & BITFIELD_BIT(TU_DRAW_STATE_GS))
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_GS, program->gs_state);
++      if (emit & BITFIELD_BIT(TU_DRAW_STATE_GS_BINNING))
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_GS_BINNING, program->gs_binning_state);
++      if (emit & BITFIELD_BIT(TU_DRAW_STATE_VPC))
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VPC, program->vpc_state);
++      if (emit & BITFIELD_BIT(TU_DRAW_STATE_FS))
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_FS, program->fs_state);
+       tu_cs_emit_draw_state(cs, TU_DRAW_STATE_PRIM_MODE_GMEM, cmd->state.prim_order_gmem);
+       tu_cs_emit_draw_state(cs, TU_DRAW_STATE_CONST, cmd->state.shader_const);
+       tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DESC_SETS, cmd->state.desc_sets);
+@@ -9110,6 +9177,8 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+          tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DYNAMIC + i,
+                                cmd->state.dynamic_state[i]);
+       }
++
++      cmd->draw_state_program_groups = present;
+    } else {
+       /* emit draw states that were just updated */
+       uint32_t draw_state_count =
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index 1b029816ed5..7ef866501c7 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -741,6 +741,15 @@ struct tu_cmd_buffer
+    VkQueryPipelineStatisticFlags inherited_pipeline_statistics;
+ 
+    struct tu_cmd_state state;
++
++   /* Which of the nine program-owned draw state groups the GPU's draw state
++    * group table has enabled, in the bit order of
++    * struct tu_program_state::draw_state_mask, or ~0 when the driver does not
++    * know.  An entry with an empty state disables its group, and disabling a
++    * group the table already has disabled is a no-op the CP still decodes.
++    */
++   uint32_t draw_state_program_groups;
++
+    uint32_t queue_family_index;
+ 
+    /* For TU_DEBUG_START(CHECK_CMD_BUFFER_STATUS) functionality. */
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+index bd633a67075..1951f6bd15a 100644
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -2454,6 +2454,22 @@ tu_emit_program_state(struct tu_cs *sub_cs,
+    tu6_emit_vpc<CHIP>(&prog_cs, vs, hs, ds, gs, fs);
+    prog->vpc_state = tu_cs_end_draw_state(sub_cs, &prog_cs);
+ 
++   /* The program-owned groups this program actually installs, in the order
++    * they are emitted; see tu_program_state::draw_state_mask.
++    */
++   const struct tu_draw_state *program_states[] = {
++      &prog->config_state,        &prog->vs_state,
++      &prog->vs_binning_state,    &prog->hs_state,
++      &prog->ds_state,            &prog->gs_state,
++      &prog->gs_binning_state,    &prog->vpc_state,
++      &prog->fs_state,
++   };
++   prog->draw_state_mask = 0;
++   for (unsigned i = 0; i < ARRAY_SIZE(program_states); i++) {
++      if (program_states[i]->size)
++         prog->draw_state_mask |= BITFIELD_BIT(i);
++   }
++
+    const struct ir3_shader_variant *last_variant;
+    const struct tu_shader *last_shader;
+    if (gs) {
+diff --git a/src/freedreno/vulkan/tu_pipeline.h b/src/freedreno/vulkan/tu_pipeline.h
+index 5be75ebe3e1..286fc259345 100644
+--- a/src/freedreno/vulkan/tu_pipeline.h
++++ b/src/freedreno/vulkan/tu_pipeline.h
+@@ -114,6 +114,14 @@ struct tu_program_state
+       struct tu_draw_state vpc_state;
+       struct tu_draw_state fs_state;
+ 
++      /* Which of the nine program-owned draw state groups this program
++       * installs, as bits 0..8 in the order the groups are emitted: CONFIG,
++       * VS, VS_BINNING, HS, DS, GS, GS_BINNING, VPC, FS.  A stage the program
++       * has no shader for leaves its state empty, and an entry for it would
++       * only disable a group the GPU's group table may already have disabled.
++       */
++      uint32_t draw_state_mask;
++
+       struct tu_push_constant_range shared_consts;
+ 
+       struct tu_program_descriptor_linkage link[MESA_SHADER_STAGES];

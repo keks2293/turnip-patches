@@ -8,7 +8,7 @@ column: this table is a map, not a summary.
 
 - `patches/*.patch` (46) - the release set, applied in the order of
   `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries.
-- `patches/candidate/` (15) - measured, not shipped, in no release.
+- `patches/candidate/` (17) - measured, not shipped, in no release.
 - `patches/diag/` (33) - instrumented builds that prove a hypothesis or
   price a mechanism. Index and verdicts: `patches/diag/README.md`.
 - `patches/armada/` (4) - device-image patches, substituted into the
@@ -31,7 +31,7 @@ Three build paths, one list: `scripts/build-line.sh <ours|armada|android>` build
 - then the extras of `patches/stacks/extras/<path>.txt`. `stack-compose.sh` prints
 the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 
-11 further names do not resolve and are reported as advisory: they are in an archived report or a dated audit section, they name a patch file that was deleted on purpose (see Numbering above), or they are paths in another project's tree.
+10 further names do not resolve and are reported as advisory: they are in an archived report or a dated audit section, they name a patch file that was deleted on purpose (see Numbering above), or they are paths in another project's tree.
 
 ### Release set - Image layout, formats and UBWC compatibility
 
@@ -123,6 +123,8 @@ the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 | **0069-turnip-gmem-store-layer-setup** | Hoist the invariant CP_BLIT store setup out of the GMEM store layer loop. | n/a | the current line; — | `results/region-hoists-p67.log` |
 | **0070-turnip-generic-clear-pass-gate** | SUPERSEDED 2026-12-06: folded into 0008 at review, shipped inside | n/a | the current line; gates 0008 (its device flag governs only out-of-pass clears from here); 0025 and 0026 remain valid inside the gated shape; evidence and the full investigation… | `results/lrz-stale-clear-probe.log` `scripts/tile-resolve-gate.sh` `tests/a740-lrz-tile-probe.c` |
 | **0076-turnip-query-wait-sleep** | wait_for_available() polled the availability bit with no delay and no sleep until a five second | n/a | `08f2049767a`; — | `results/query-wait-spin-0076.log` `tests/a740-query-wait-spin-probe.c` |
+| **0078-turnip-draw-state-noop-groups** | Draw state entries that cannot change the group table | n/a | `9c5eee34b0b`; — | `results/draw-state-noop-0078.log` `results/draw-state-shader-groups-0079.log` |
+| **0079-turnip-draw-state-shader-groups** | Draw state entries for shader stages a pipeline has no shader for | n/a | `64682bfea6`; — | `results/draw-state-shader-groups-0079.log` |
 
 A candidate that names another line is a file kept as it was measured: that commit is the tree it was written against, so the `applies onto the base` column is the answer to "what has to happen before this can be measured again" - most of them need nothing beyond a prefix of the release set, and the one marked `not on this base` needs its hunks redone.
 
@@ -153,7 +155,7 @@ gap is a decision:
   checks. They were built into `27.0.0-devel-android-p67` and withdrawn from the
   recipes on 2026-12-07: no measured difference (docs/a740-safety-review-2026-12-07.md).
   `patches/android/0902`, which is upstream cross-build fixes only, stays.
-- The next free number is `0078` (the highest in use, `0077`).
+- The next free number is `0080` (the highest in use, `0079`).
 
 `patches/diag/` numbers are a separate series and may repeat a release number -
 `0028-`, `0029-` and `0031-` each name two diagnostic files - because nothing orders
