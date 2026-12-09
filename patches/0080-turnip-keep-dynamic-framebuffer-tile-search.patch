@@ -1,0 +1,126 @@
+tu_setup_dynamic_framebuffer() synthesises a framebuffer for every vkCmdBeginRendering and
+runs tu_framebuffer_init_tiling_config() on it, which walks every candidate tile width up to
+the framebuffer width for each gmem layout, then builds the pipe layout, pipes and binning
+for it.  A static render pass pays that once per VkFramebuffer.  The dynamic framebuffer is a
+member of the command buffer, so its tiling table survives a begin and the walk runs again
+for every begin of a command buffer on inputs that have not moved.
+
+Remember what the walk was run on - framebuffer extent, layers, the FDM tile constraints,
+gmem_pixels[] for every gmem layout, min_cpp, num_views, tile_align_w and has_fdm, which is
+every input the walk and the lazy tile-divisor levels read besides the device - and skip it
+while those are what they were.  The divisor levels are derived from the base table and the
+same inputs, so the watermark of which levels have been filled stays with the framebuffer.
+
+Measured on an a740 at 680 MHz, p74 against this, tests/a740-cmd-cost-bench.c: a
+vkCmdBeginRendering + vkCmdEndRendering pair over a 1920x1080 colour attachment costs 1402
+ns and 823 ns, -579 ns per begin (-41.3%), negative in 16 of 16 paired rounds; the same run
+leaves every other kind inside +-20 ns of code-layout noise.  In tests/a740-rp-bench.c
+(shape 2, 1920x1080, 16 draws) begin_ns goes 4245 -> 2344 ns and record_ns 15624 -> 9818 ns
+per cycle, while gpu_ns stays 274270 -> 274140 ns, inside the same-driver spread.
+
+The commands are unchanged, not just similar: every RD dump of an rp-bench run hashes the
+same on both arms at 1920x1080 and at 3840x2160 (e9772f7db4b69b95, 1799f0e1e74ca8fb), and
+the packet census is identical (2410 dwords at 1080p, 8044 at 4K).  A diagnostic build that
+repeats the search into a copy on every hit and compares the whole tiling table reports 222
+equal, 0 different across ten render-pass workloads.  tests/a740-dyn-tiling-memo-probe.c
+paints twelve dynamic passes of different extents and formats into six images and reads
+every pixel back: 0 bytes differ, on this and without the patch.
+
+One entry per command buffer, so a pass whose inputs differ from the pass before still pays
+the search.
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index 1b029816ed5..e72cd70b74c 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -770,6 +770,7 @@ struct tu_cmd_buffer
+    struct tu_render_pass dynamic_pass;
+    struct tu_subpass dynamic_subpasses[2];
+    struct tu_framebuffer dynamic_framebuffer;
++   struct tu_dynamic_tiling_memo dynamic_tiling_memo;
+ 
+    struct tu_cs cs;
+    struct tu_cs draw_cs;
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index 961a46c0367..c8aa344f3fe 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -4506,6 +4506,12 @@ tu_setup_dynamic_framebuffer(struct tu_cmd_buffer *cmd_buffer,
+    struct tu_render_pass *pass = &cmd_buffer->dynamic_pass;
+    struct tu_framebuffer *framebuffer = &cmd_buffer->dynamic_framebuffer;
+ 
++   /* The tile-layout search is the walk the static path does once per VkFramebuffer.
++    * The dynamic framebuffer is a member of the command buffer, so its tiling table
++    * survives a begin: remember what the search was run on, which is every input the
++    * search and the lazy tile-divisor levels read besides the device, and run it again
++    * only when one of them moved.
++    */
+    framebuffer->attachment_count = pass->attachment_count;
+    framebuffer->width = pRenderingInfo->renderArea.offset.x +
+       pRenderingInfo->renderArea.extent.width;
+@@ -4526,7 +4532,37 @@ tu_setup_dynamic_framebuffer(struct tu_cmd_buffer *cmd_buffer,
+          view->image->max_tile_h_constraint_fdm;
+    }
+ 
+-   tu_framebuffer_init_tiling_config(framebuffer, cmd_buffer->device, pass);
++   struct tu_dynamic_tiling_memo *memo = &cmd_buffer->dynamic_tiling_memo;
++   const bool hit =
++      memo->valid &&
++      memo->width == framebuffer->width &&
++      memo->height == framebuffer->height &&
++      memo->layers == framebuffer->layers &&
++      memo->max_tile_w_constraint == framebuffer->max_tile_w_constraint &&
++      memo->max_tile_h_constraint == framebuffer->max_tile_h_constraint &&
++      memcmp(memo->gmem_pixels, pass->gmem_pixels,
++             sizeof(pass->gmem_pixels)) == 0 &&
++      memo->min_cpp == pass->min_cpp &&
++      memo->num_views == pass->num_views &&
++      memo->tile_align_w == pass->tile_align_w &&
++      memo->has_fdm == pass->has_fdm;
++
++   if (!hit) {
++      tu_framebuffer_init_tiling_config(framebuffer, cmd_buffer->device, pass);
++      *memo = (struct tu_dynamic_tiling_memo) {
++         .valid = true,
++         .width = framebuffer->width,
++         .height = framebuffer->height,
++         .layers = framebuffer->layers,
++         .max_tile_w_constraint = framebuffer->max_tile_w_constraint,
++         .max_tile_h_constraint = framebuffer->max_tile_h_constraint,
++         .min_cpp = pass->min_cpp,
++         .num_views = pass->num_views,
++         .tile_align_w = pass->tile_align_w,
++         .has_fdm = pass->has_fdm,
++      };
++      memcpy(memo->gmem_pixels, pass->gmem_pixels, sizeof(pass->gmem_pixels));
++   }
+ }
+ 
+ VkResult
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+index 4df89f14920..d113d633679 100644
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -585,6 +585,19 @@ struct tu_tiling_config {
+    struct tu_vsc_config vsc, fdm_offset_vsc;
+ };
+ 
++/* What tu_framebuffer_init_tiling_config() was run on: every input the walk over
++ * candidate tile widths reads, other than the device.
++ */
++struct tu_dynamic_tiling_memo
++{
++   bool valid;
++   uint32_t width, height, layers;
++   uint32_t max_tile_w_constraint, max_tile_h_constraint;
++   uint32_t gmem_pixels[TU_GMEM_LAYOUT_COUNT];
++   uint32_t min_cpp, num_views, tile_align_w;
++   bool has_fdm;
++};
++
+ struct tu_framebuffer
+ {
+    struct vk_object_base base;
+-- 
+2.56.0
+

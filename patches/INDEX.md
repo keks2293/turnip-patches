@@ -6,7 +6,7 @@ itself says about its dependencies. The reasoning and the measured numbers are
 in each patch header, and the record of a measurement is the log in the last
 column: this table is a map, not a summary.
 
-- `patches/*.patch` (46) - the release set, applied in the order of
+- `patches/*.patch` (47) - the release set, applied in the order of
   `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries.
 - `patches/candidate/` (17) - measured, not shipped, in no release.
 - `patches/diag/` (33) - instrumented builds that prove a hypothesis or
@@ -96,6 +96,7 @@ the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 | **0015-turnip-init-hw-clear-ccu-invalidates** | 0015: clear A7XX CCU invalidates already performed by tu_init_hw() from pending. | n/a | `0004`, `0014` | `patches/0015-turnip-init-hw-clear-ccu-invalidates.patch` |
 | **0023-turnip-narrow-secondary-dirty** | 0023: narrow the dirty-state reset after vkCmdExecuteCommands(). | n/a | `0019`, `0022` | `tests/a740-secondary-dirty-probe.c` `patches/0023-turnip-narrow-secondary-dirty.patch` |
 | **0072-turnip-ccu-clean-only-when-dirtied** | turnip: only clean the CCU at end of a command buffer that could have dirtied it | n/a | — | `results/eocb-clean-0072.log` |
+| **0080-turnip-keep-dynamic-framebuffer-tile-search** | tu_setup_dynamic_framebuffer() synthesises a framebuffer for every vkCmdBeginRendering and | n/a | — | `tests/a740-cmd-cost-bench.c` `tests/a740-dyn-tiling-memo-probe.c` `tests/a740-rp-bench.c` |
 
 ### Release set - Other
 
@@ -155,7 +156,7 @@ gap is a decision:
   checks. They were built into `27.0.0-devel-android-p67` and withdrawn from the
   recipes on 2026-12-07: no measured difference (docs/a740-safety-review-2026-12-07.md).
   `patches/android/0902`, which is upstream cross-build fixes only, stays.
-- The next free number is `0080` (the highest in use, `0079`).
+- The next free number is `0081` (the highest in use, `0080`).
 
 `patches/diag/` numbers are a separate series and may repeat a release number -
 `0028-`, `0029-` and `0031-` each name two diagnostic files - because nothing orders

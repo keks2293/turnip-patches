@@ -74,3 +74,4 @@
 0074-turnip-drop-the-samples-metric-when-no-draw-reads-destination.patch
 0075-turnip-sparse-unbind-report-guard.patch
 0077-turnip-sparse-image-unbind-guard.patch
+0080-turnip-keep-dynamic-framebuffer-tile-search.patch
