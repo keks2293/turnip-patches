@@ -1,0 +1,68 @@
+What an image costs the CPU, and why no patch came out of it (2026-12-09, candidate 0077 attempt 1)
+
+The question
+--------------------------------------------------------------------------------
+The 2026-12-09 sweep left three CPU-side sites on the image path unpriced:
+
+* `tu_image.cc:226` converts the component mapping a second time - the same
+  `vk_component_mapping_to_pipe_swizzle()` result is already taken a few lines above for
+  `iview->swizzle`;
+* `tu_image.cc:1420-1480` and `vkGetDeviceImageMemoryRequirements` build a whole throwaway
+  `tu_image` (`vk_image_init` plus `TU_CALLX(device, tu_image_init)`) to answer a size question;
+* `tu_formats.cc:324` scans the mutable-format compatibility classes.
+
+A D3D12-style client hits these per resource, so the idea was worth a measurement before a patch.
+
+Probe
+--------------------------------------------------------------------------------
+`tests/a740-image-alloc-cpu-probe.c` -> `build/a740-image-alloc-cpu-probe`. Four calls timed one at
+a time on `CLOCK_THREAD_CPUTIME_ID`, so a short call is not hidden by the jiffy floor that
+`getrusage` has. Three shapes: a plain colour target (1024x1024 R8G8B8A8), a mipmapped 3D texture
+(512x512x32, 6 mips) and a depth target (2048x2048 D32S8, 12 mips). 2000 calls per arm, 5 rounds.
+
+```
+env -u VK_ICD_FILENAMES VK_DRIVER_FILES=/var/home/armada/opencode/out/<arm>/freedreno_icd.hostout.json \
+  /var/home/armada/opencode/build/a740-image-alloc-cpu-probe
+```
+
+Result - median ns per call, `spread` is the widest same-round difference on one library
+--------------------------------------------------------------------------------
+```
+            call        p72 median  p72 spread  p73 median  p73 spread
+color    create              354          70         268          83
+color    devmemreq           203          34         136          48
+color    memreq                7           1           4           1
+color    sublayout            32           4          21          11
+mipmap   create              356           6         215           1
+mipmap   devmemreq           222          12         113           3
+mipmap   memreq                6           0           3           1
+mipmap   sublayout            30           4          11           1
+depth    create              519          40         371           4
+depth    devmemreq           379          41         270           3
+depth    memreq                5           0           3           0
+depth    sublayout            23           3          11           0
+```
+
+Two readings, and only one of them is about the driver
+--------------------------------------------------------------------------------
+* The two arms are 1.3-1.4x apart on every single row, including `memreq` and `sublayout`, which
+  `0077` does not touch at all. So the difference is the host (the p72 run was first), not the
+  library, and it sets the size of the noise: same-side spread reaches 83 ns on `color create`,
+  24% of its own mean.
+* The absolute values say where the cost is: `memreq` on an image that exists is 3-7 ns, because
+  the layout is built at create and cached. `devmemreq`, which has no image and therefore rebuilds
+  one, costs 113-379 ns, i.e. almost a whole `create` (215-519 ns) minus the BO. So the throwaway
+  `tu_image` is not wasted work in the sense the sweep suspected - it is the same layout build,
+  and the driver has no cheaper way to answer the question, since the answer *is* the layout.
+
+Price a fix could have earned
+--------------------------------------------------------------------------------
+The duplicated swizzle conversion is one function call over a 4-component map: single-digit ns on a
+`create` of 215-519 ns, under a same-side spread of up to 83 ns. The mutable-format class scan runs
+only for `VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT` images, which are a minority of a client's images, and
+it sits inside the same `create`. Nothing on this path clears the floor the measurement just
+established.
+
+Closed without a patch. The probe stays: it is the instrument that prices any future image-create
+change, and it is in `scripts/build-test.sh`. `0077` went to the crash the same sweep found on the
+same path instead - `results/sparse-image-unbind-crash-0077.log`.

@@ -32,6 +32,14 @@ stays in `patches/candidate/` with both numbers in its header.
 The rule changed three verdicts on 2026-12-09:
 
 * 0075 (sparse unbind NULL deref) qualifies as a bug fix: no measured cost at all.
+* 0077 (`vkBindImageMemory2` to `VK_NULL_HANDLE` dereferences a NULL swapchain) qualifies the same way:
+  a client that unbinds a sparse image stops dying, and an unbind records no packets.
+* A cost smaller than its own noise floor is not a change. The image-create CPU family from the same
+  sweep - the recomputed component swizzle, the throwaway `tu_image` behind
+  `vkGetDeviceImageMemoryRequirements`, the mutable compatibility class scan - measures 215-519 ns a
+  `vkCreateImage` and 113-379 ns a `GetDeviceImageMemoryRequirements`, with a same-side spread of up
+  to 83 ns. Each fix is single-digit to tens of ns inside that, so no patch was written.
+  `tests/a740-image-alloc-cpu-probe.c`, `results/image-alloc-cpu-0077.log`.
 * A command-stream reduction with flat time now qualifies, where before it did not. That is 0069 (-194
   dwords on a 16-layer store, -38 at 4 layers), 0052 (-59 dwords per pass), 0047 (`RB_CLEAR_TARGET`
   9->2), 0040 (five setup registers 16->1), 0042 (4->1), 0039 (3->2), 0033 (20->17 packets), 0038
@@ -889,7 +897,7 @@ workload=cmdbuf` (draw-free passes) is **-3802 ns of 716 093 ns = -0.53%** on a 
 the null arm `a740-rp-bench` with 8 draws per pass is +26 ns on a 2031 ns floor, i.e. inert when
 the branch is not taken. GPU held at 680 MHz.
 
-## Provenance of `27.0.0-devel-p72` (staged 2026-12-09, not published)
+## Provenance of `27.0.0-devel-p72` (staged 2026-12-09, superseded by p73 before publishing)
 
 The p71 line plus exactly one patch: `0075`, the sparse unbind that killed the client.
 `tu_BindBufferMemory2` handles a bind to `VK_NULL_HANDLE` in a branch that sets `buffer->bo = NULL`
@@ -916,6 +924,49 @@ that records no packets, and that patch ran its own gates before this build - CT
 `dEQP-VK.sparse_resources` 6332 Pass / 0 Fail / 13070 NotSupported (`results/sparse-unbind-crash-0075.log`).
 The second clean build of checklist 2 was not made either, so the library's reproducibility is
 asserted for this stack only by the applied-diff equality above, not by a repeated build.
+
+## Provenance of `27.0.0-devel-p73` (built 2026-12-09, staged)
+
+The p72 line plus exactly one patch: `0077`, the second NULL deref of the same family.
+`tu_image_bind` reads a bind with `memory = VK_NULL_HANDLE` as the no-memory path: on Android it asks
+the deferred ANB helper for a handle, elsewhere it looks for `VkBindImageMemorySwapchainInfoKHR` and
+asserts it is there. An unbind carries no swapchain struct, so a release build drops the assert and
+`wsi_common_get_memory()` reads a field of a NULL pointer. The bind is legal
+(`VUID-VkBindImageMemoryInfo-memory-01054`) for an image created with
+`VK_IMAGE_CREATE_SPARSE_BINDING_BIT`, which this driver advertises. Upstream code: the same lines are
+at `tu_image.cc:1133` of the base commit `adb5358d556`. Grounds and both gates:
+`results/sparse-image-unbind-crash-0077.log`.
+
+| field | value |
+|---|---|
+| library | `f0bca7357cec719fe78fbf4ec265faf989c041b50b29a210fbe3d24d836a58fd`, 11 228 248 bytes |
+| identity | Mesa `27.0.0-devel (git-9c5eee34b0)`, base `adb5358d556`, aarch64 + MSM KMD |
+| line | `release-27.0.0-p73` @ `9c5eee34b0bf8c04ae913d4fe58af17f00cf54ae`, tree `331a3ba3d83f55d2ab3cd9ae02f32089a8247daa` |
+| stack | 45 files, sha256 `e10782712555b56dccd384a4e83f2a1f8cd8dc21d402833335ae2e5eafecc0df` |
+| applied diff | `ceb5885ed8e6e37506156c46e415894227d33e225e28961bf72cf387cd7f00f1`, 23 files, 3037 insertions, 574 deletions = the `tree-diff-sha256` `scripts/build-line.sh` recorded |
+
+What was run on these bytes (`results/test-p73-ship.log`): the probe battery, now 26 of 26 - the
+battery grew by `a740-sparse-unbind-probe`, the probe that reproduces 0075 and 0077 - and the 0077
+probe in four arms (p72 139/139 at `mark=before-image-bind`, p73 0/0 with `result=0`, both with and
+without `VK_EXT_device_address_binding_report`). Checklist 2 is closed for this stack: a second clean
+build (`out/p73-rebuild`, fresh build dir, same tree) hashes to the same `.so`.
+
+What was **not** re-run on these bytes, by decision of 2026-12-09: `scripts/tile-resolve-gate.sh`,
+the `a740-rp-bench RP_CHECK=1` frame hashes and the 94-case ship suite. The stack differs from the
+gated p71 one by two patches, `0075` and `0077`, and both sit on paths that record no packets; each
+ran its own CTS gate before its build, `0077` on a source-identical tree (the candidate tree and the
+line tree share the tree object `331a3ba3d83`): `dEQP-VK.sparse_resources.*` plus
+`dEQP-VK.memory.binding.*` = 6444 Pass / 0 Fail / 13294 NotSupported of 19738 on both arms, no
+shared-case status change.
+
+The other thing the same sweep said about this path is a negative, recorded so it does not get
+re-opened: the CPU cost of image creation is real but tiny and unmovable.
+`tests/a740-image-alloc-cpu-probe.c` prices four calls per shape on the thread CPU clock; on p72 and
+p73 a `vkCreateImage` is 215-519 ns, `vkGetDeviceImageMemoryRequirements` 113-379 ns (it rebuilds a
+throwaway image because the answer *is* the layout), `vkGetImageMemoryRequirements2` on an existing
+image 3-7 ns, and the widest same-side spread is 83 ns. The duplicated swizzle conversion and the
+mutable-format class scan are single-digit to tens of ns inside that, so nothing on the path clears
+its own floor. `results/image-alloc-cpu-0077.log`.
 
 ## The two Android releases of 2026-12-08 (`android-p68`, `android-p71`)
 
@@ -1001,6 +1052,7 @@ that the release points at a commit that exists on the remote.
 | `27.0.0-devel-p69` | 08.12.2026 | the p68 stack plus `0071` (per-image "LRZ memory is initialised" memo: the whole-LRZ write a forfeited fast clear pays happens once per image, not once per pass): 41 files, same base `adb5358d556`, `.so` `536513d314d3` built twice byte-identical, applied diff `360be5897b10`, probe battery 21/21, tile-resolve gate 12/12 in both forced modes, RP_CHECK hashes identical at render areas 1/225/899, ship suite byte-identical to the p68 body. Priced against `p68` on the one-pixel-render-area vehicle: `gpu_ns` -20 469 ns, -2.9%, the only delta outside its spread; the memo's unprovable-by-pixels risk ships written down with `TU_DEBUG=no_lrz_memo` - `results/lrz-memo-0071.log`, `docs/a740-safety-review-2026-12-07.md`. CTS not run. |
 | `27.0.0-devel-p70` | 08.12.2026 | the p69 stack plus `0072` (end-of-command-buffer CCU clean only when a pipeline bind, a render pass begin or r3d could have dirtied the CCU; secondaries inherit; `TU_DEBUG=no_eocb_clean` restores): 42 files, same base `adb5358d556`, `.so` `3817ca88fa17` built twice byte-identical, applied diff `f3b4d0ecb128` (22 files), probe battery 22/22 (battery grew the lazy-memory probe the same day), tile-resolve gate 12/12 in both forced modes, RP_CHECK hashes identical at render areas 1/225/899, ship suite byte-identical to the p69 body. Priced against `p69` on the many-command-buffer vehicle at 680 MHz: `gpu_ns` -32 865 ns / -3.73% at 128 empty command buffers (17.5x the floor, arms non-overlapping), about -300 ns per quiet command buffer, null arm -0.02% inside the floor; the writer-list-completeness risk ships written down - `results/eocb-clean-0072.log`, `docs/a740-safety-review-2026-12-07.md` addendum. CTS not run. |
 | `27.0.0-devel-p71` | 08.12.2026 | the p70 stack plus `0073` (a draw-free render pass answers from its own per-pixel traffic instead of asking the autotuner: -1286 ns of CPU per `vkCmdBeginRenderPass`+`vkCmdEndRenderPass` pair and -0.53% GPU on a draw-free command-buffer workload, inert where passes draw; the mode it answers is the mode the estimator picks, 21/21 on one library): 43 files on `adb5358d556`, `.so` `7827334bf36a` built twice byte-identical, battery 25/25 including the new `a740-zero-draw-rp-probe`, ship suite 94/94 with the stdout body byte-identical to p70, applied diff `5c6abcac1efd`. `TU_DEBUG=no_zero_draw_fast` restores the decision. |
-| `27.0.0-devel-p72` | 09.12.2026 | staged, not published: the p71 stack plus `0075` (a legal `vkBindBufferMemory2` to `VK_NULL_HANDLE` reported a NULL `bo` and killed the client; probe 139 -> 0, no packets, no GPU work) |
+| `27.0.0-devel-p72` | 09.12.2026 | superseded by p73 before publishing: the p71 stack plus `0075` (a legal `vkBindBufferMemory2` to `VK_NULL_HANDLE` reported a NULL `bo` and killed the client; probe 139 -> 0, no packets, no GPU work) |
+| `27.0.0-devel-p73` | 09.12.2026 | staged: the p72 stack plus `0077` (a legal `vkBindImageMemory2` to `VK_NULL_HANDLE` fell into the swapchain branch and dereferenced a NULL swapchain; probe 139 -> 0 in both modes, no packets, no GPU work): 45 files on `adb5358d556`, `.so` `f0bca7357cec`, battery 26/26 with the new `a740-sparse-unbind-probe`, CTS `sparse_resources` + `memory.binding` 6444 Pass / 0 Fail unchanged, second clean build byte-identical. `results/test-p73-ship.log` |
 | `27.0.0-devel-android-p68` | 08.12.2026 | Android/Bionic build of the p68 line: the 40 release patches of that tag + `android/0902`, `.so` `70030d62d7d0`, KGSL, api 35, built from a worktree of this repository at the p68 tag. Its driver code equals the published `android-p67` (same 40 files in the same order, `0008` byte-identical, `0061` moved in comments only) minus the withdrawn gralloc import `0901` - two fewer imports, `dlopen` and `dlsym`. Not executed on a device; the notes say so and list the four class checks - `results/android-p68.log`. |
 | `27.0.0-devel-android-p71` | 08.12.2026 | Android/Bionic build of the current line: 43 release patches + `android/0902`, `.so` `77310c968ee0`, KGSL, api 35, tree `90ee0958f21`. Against `android-p68`: `0071`, `0072`, `0073`, with their Linux prices quoted as Linux measurements and their three `TU_DEBUG` escapes named. `meta.json` of both new zips says Bionic/KGSL - `scripts/make-release.sh` grew `--android` because the `android-p67` zip says the opposite on a Bionic library. Not executed on a device - `results/android-p71.log`. |

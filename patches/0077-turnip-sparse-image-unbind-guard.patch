@@ -1,0 +1,57 @@
+A sparse image unbound with vkBindImageMemory2(image, VK_NULL_HANDLE) kills the client. The bind is
+legal - VUID-VkBindImageMemoryInfo-memory-01054 allows VK_NULL_HANDLE for an image created with
+VK_IMAGE_CREATE_SPARSE_BINDING_BIT - but tu_image_bind() reads a NULL memory as the no-memory path: on
+Android it asks the deferred ANB helper for a handle, otherwise it looks for
+VkBindImageMemorySwapchainInfoKHR and asserts it is there. An unbind carries no swapchain struct, so
+a release build drops the assert and wsi_common_get_memory() dereferences a NULL swapchain.
+
+Handle the unbind before that branch: clear mem, mem_offset, iova and map, drop the image_bind trace
+point, return. tu_image_finish() already skips the unbind report when iova is zero, so the address
+report stays balanced.
+
+Measured with tests/a740-sparse-unbind-probe.c, both with and without
+VK_EXT_device_address_binding_report:
+  p72        buffer unbind ok (0075), image unbind SIGSEGV, rc=139 in both modes
+  this patch both binds accepted, mark=after-image-bind, rc=0 in both modes
+CTS dEQP-VK.sparse_resources.* and dEQP-VK.memory.binding.*: 6444 Pass / 0 Fail / 13294
+NotSupported of 19738 on both arms, no shared-case status changes.
+No GPU price: an unbind records no packets, and the fix is one branch on a path the driver already
+had.
+
+Evidence: results/sparse-image-unbind-crash-0077.log
+Source base: 63328e86bc3 (p72 line).  Built as git-a977254fa5.
+
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+index b57f5a3ebc2..b423c387772 100644
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -1129,6 +1129,26 @@ tu_image_bind(struct tu_device *device,
+    VkResult result;
+ 
+    if (!mem) {
++      /* Binding to VK_NULL_HANDLE memory is legal for an image created with
++       * VK_IMAGE_CREATE_SPARSE_BINDING_BIT, and it means "unbind"
++       * (VUID-VkBindImageMemoryInfo-memory-01054).  The branch below is the
++       * swapchain/no-memory path and reads the swapchain struct, which an unbind
++       * does not carry, so it has to be taken out first: in a release build the
++       * assert is gone and wsi_common_get_memory() dereferences a NULL swapchain.
++       */
++      if (!vk_find_struct_const(bind_info->pNext,
++                                BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR) &&
++          (image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT)) {
++         image->mem = NULL;
++         image->mem_offset = 0;
++         image->iova = 0;
++         image->map = NULL;
++
++         TU_RMV(image_bind, device, image);
++
++         return VK_SUCCESS;
++      }
++
+       VkDeviceMemory mem_handle;
+ #ifdef VK_USE_PLATFORM_ANDROID_KHR
+       result = tu_android_get_wsi_memory(device, bind_info, &mem_handle);
+-- 
+2.56.0
+

@@ -6,7 +6,7 @@ itself says about its dependencies. The reasoning and the measured numbers are
 in each patch header, and the record of a measurement is the log in the last
 column: this table is a map, not a summary.
 
-- `patches/*.patch` (44) - the release set, applied in the order of
+- `patches/*.patch` (45) - the release set, applied in the order of
   `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries.
 - `patches/candidate/` (16) - measured, not shipped, in no release.
 - `patches/diag/` (33) - instrumented builds that prove a hypothesis or
@@ -50,6 +50,7 @@ the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 | **0051-turnip-sparse-consistency-combined** | Keep sparse residency self-consistent: one tile mode, one question answered once. | n/a | — | `tests/a740-sparse-layout-gate-probe.c` `docs/a740-driver-optimization-backlog.md` |
 | **0064-turnip-mutable-list-base-format** | A mutable image is its own format too: answer layout questions about {base} U list | n/a | `0004`, `0005`, `0050` | `results/fmt-list-base-0064.log` `results/fmt-list-base-gate-table.log` `results/test-p65-ship.log` `tests/a740-format-list-base-probe.c` |
 | **0071-turnip-lrz-memory-initialised-memo** | turnip: remember that an image's LRZ memory has been written | n/a | — | `results/lrz-memo-0071.log` `results/lrz-stale-clear-probe.log` `results/rp-lrz-area.log` `scripts/tile-resolve-gate.sh` |
+| **0077-turnip-sparse-image-unbind-guard** | A sparse image unbound with vkBindImageMemory2(image, VK_NULL_HANDLE) kills the client. The bind is | n/a | — | `results/sparse-image-unbind-crash-0077.log` `tests/a740-sparse-unbind-probe.c` |
 
 ### Release set - Copy, clear and resolve
 
@@ -152,7 +153,7 @@ gap is a decision:
   checks. They were built into `27.0.0-devel-android-p67` and withdrawn from the
   recipes on 2026-12-07: no measured difference (docs/a740-safety-review-2026-12-07.md).
   `patches/android/0902`, which is upstream cross-build fixes only, stays.
-- The next free number is `0077` (the highest in use, `0076`).
+- The next free number is `0078` (the highest in use, `0077`).
 
 `patches/diag/` numbers are a separate series and may repeat a release number -
 `0028-`, `0029-` and `0031-` each name two diagnostic files - because nothing orders

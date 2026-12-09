@@ -1,0 +1,93 @@
+vkBindImageMemory2 with memory = VK_NULL_HANDLE dereferences a NULL swapchain and kills the client
+(2026-12-09, candidate 0077)
+
+The bug
+--------------------------------------------------------------------------------
+Unbinding a sparse image is a bind to VK_NULL_HANDLE memory:
+
+    vkBindImageMemory2(dev, 1, &(VkBindImageMemoryInfo) {
+       .image = image,            /* VK_IMAGE_CREATE_SPARSE_BINDING_BIT */
+       .memory = VK_NULL_HANDLE,
+       ...
+    });
+
+and it is legal - `VUID-VkBindImageMemoryInfo-memory-01054` allows VK_NULL_HANDLE when the image was
+created with `VK_IMAGE_CREATE_SPARSE_BINDING_BIT` (or when the swapchain struct is present and the
+memory is NULL). `tu_image_bind` (`tu_image.cc:1103-1136` before the patch) reads a NULL memory as
+the no-memory path:
+
+    if (!mem) {
+       VkDeviceMemory mem_handle;
+    #ifdef VK_USE_PLATFORM_ANDROID_KHR
+       result = tu_android_get_wsi_memory(device, bind_info, &mem_handle);
+    #else
+       const VkBindImageMemorySwapchainInfoKHR *swapchain_info =
+          vk_find_struct_const(bind_info->pNext, BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR);
+       assert(swapchain_info && swapchain_info->swapchain != VK_NULL_HANDLE);
+       mem_handle = wsi_common_get_memory(swapchain_info->swapchain,
+                                          swapchain_info->imageIndex);
+    #endif
+
+An unbind carries no swapchain struct, so a release build drops the assert and
+`wsi_common_get_memory()` reads a field of a NULL pointer. This is upstream code, not ours: the same
+three lines are in the Mesa base commit `adb5358d556` at `tu_image.cc:1133`, which is what this stack
+applies to.
+
+The buffer half of the same family was `0075` and is already in p72: `tu_BindBufferMemory2` reported
+`buffer->bo->iova` after the branch that sets `bo = NULL`. Both are reachable from a D3D12 client that
+unbinds a tiled resource, and both are one branch away from correct.
+
+The fix
+--------------------------------------------------------------------------------
+Handle the unbind before the swapchain/ANB branch: if there is no
+`VkBindImageMemorySwapchainInfoKHR` and the image has `VK_IMAGE_CREATE_SPARSE_BINDING_BIT`, clear
+`mem`, `mem_offset`, `iova` and `map`, drop the `image_bind` trace point and return. `tu_image_finish`
+already skips the unbind report when `iova` is zero, so the address-binding report stays balanced, and
+the swapchain and deferred-ANB paths are untouched because neither carries the sparse flag.
+
+Probe
+--------------------------------------------------------------------------------
+`tests/a740-sparse-unbind-probe.c`, built to `build/a740-sparse-unbind-probe`:
+
+```
+env -u VK_ICD_FILENAMES VK_DRIVER_FILES=/var/home/armada/opencode/out/<arm>/freedreno_icd.hostout.json \
+  /var/home/armada/opencode/build/a740-sparse-unbind-probe ext      # or noext
+```
+
+`ext` enables `VK_EXT_device_address_binding_report`, `noext` does not; the crash is in both, which
+is what rules the report call out (the deref happens before it can return early). Marks are printed
+before each bind so a crash says which one died.
+
+```
+p72 (ship line)                      cand-0077 (git-a977254fa5)
+sparseBinding=1                      sparseBinding=1
+mark=before-buffer-bind              mark=before-buffer-bind
+mark=after-buffer-bind               mark=after-buffer-bind      (0075, already shipped)
+mark=before-image-bind               mark=before-image-bind
+Segmentation fault (core dumped)     mark=after-image-bind
+rc=139, both ext and noext           result=0
+                                     rc=0, both ext and noext
+```
+
+Correctness gate
+--------------------------------------------------------------------------------
+```
+CASES='dEQP-VK.sparse_resources.*,dEQP-VK.memory.binding.*' ICD=out/cand-0077/freedreno_icd.hostout.json \
+  LABEL=cand-0077-unbind OUTDIR=results/raw/cts-cand-0077-unbind bash scripts/run-cts.sh
+CASES='dEQP-VK.sparse_resources.*,dEQP-VK.memory.binding.*' ICD=out/p72/freedreno_icd.hostout.json \
+  LABEL=p72-unbind OUTDIR=results/raw/cts-p72-unbind bash scripts/run-cts.sh
+```
+
+Both arms: 6444 Pass / 0 Fail / 13294 NotSupported of 19738, and `scripts/summarize-cts.py` reports no
+shared-case status changes. Raw: `results/raw/cts-cand-0077-unbind/cand-0077-unbind.qpa`,
+`results/raw/cts-p72-unbind/p72-unbind.qpa`.
+
+Price and risk
+--------------------------------------------------------------------------------
+* Price: none. An unbind records no packets, and the branch only runs on a path that previously
+  faulted.
+* Risk: low. The new guard needs the sparse create flag, so swapchain binds, deferred ANB images and
+  every non-sparse image keep the old path; `tu_image_finish` already treats `iova == 0` as "nothing
+  to report".
+* Not tested: an Android build of this stack (no Bionic runtime here), and an unbind followed by a
+  real sparse residency bind - `vkQueueBindSparse` is a separate path that this patch does not touch.

@@ -1,0 +1,27 @@
+a740-b2i-ccu-clean-probe           exit=0   RESULT: PASS (0 failing verdict case-runs of 48)
+a740-blit-regions-probe            exit=0   regions=16 bad_bytes=0 RESULT: PASS
+a740-buffer-image-regions-probe    exit=0   RESULT: PASS
+a740-clear-attach-route-probe      exit=0   RESULT: PASS (0 failing case-runs of 64)
+a740-clear-attachments-probe       exit=0   RESULT: PASS
+a740-copy-buffer-regions-probe     exit=0   RESULT: PASS
+a740-copy-mutable-probe            exit=0   SUMMARY: 0 FAIL, 0 SKIP
+a740-d32s8-attach-clear-probe      exit=0   RESULT: PASS
+a740-depth-clear-mips-probe        exit=0   mips=8 depth_clear=0.25 bad_bytes=0 RESULT: PASS
+a740-depth-sample-probe            exit=0   RESULT: PASS (3 of 3 cases sampled what the pass wrote)
+a740-format-list-base-probe        exit=0   
+a740-gmem-store-layers-probe       exit=0   layers=4 render_area=13x11 bad_bytes=0 RESULT: PASS
+a740-image-clear-ranges-probe      exit=0   layers=8 clear=64 bad_bytes=0 RESULT: PASS
+a740-image-copy-regions-probe      exit=0   regions=16 bad_bytes=0 RESULT: PASS
+a740-lazy-transient-probe          exit=0   RESULT: PASS
+a740-lrz-clear-probe               exit=0   depth_bits=0x3e800000 bad_words=0 RESULT: PASS
+a740-lrz-tile-probe                exit=0   PROBE-PASS: 0 expectation mismatch(es)
+a740-mem-retention-probe           exit=0   RESULT: PASS
+a740-msaa-store-layers-probe       exit=0   layers=4 samples=4 render_area=13x11 bad_bytes=0 hash=7eccacea860c9703 RESULT: PASS
+a740-nv12-plane1-copy-probe        exit=0   RESULT: PASS
+a740-query-reset-probe             exit=0   RESULT: PASS
+a740-secondary-dirty-probe         exit=0   RESULT: PASS
+a740-sparse-layout-gate-probe      exit=0   PROBE-PASS: 0 expectation mismatch(es)
+a740-sparse-unbind-probe           exit=0   result=0
+a740-unaligned-i2b-probe           exit=0   RESULT: PASS
+a740-zero-draw-rp-probe            exit=0   RESULT: OK
+PASS=26 of 26

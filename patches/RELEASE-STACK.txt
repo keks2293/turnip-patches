@@ -69,3 +69,4 @@
 0072-turnip-ccu-clean-only-when-dirtied.patch
 0073-turnip-answer-a-draw-free-render-pass-without-the-autotuner.patch
 0075-turnip-sparse-unbind-report-guard.patch
+0077-turnip-sparse-image-unbind-guard.patch

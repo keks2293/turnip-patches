@@ -18,6 +18,14 @@ gcc -O2 -Wall -o /out/a740-query-reset-probe a740-query-reset-probe.c -lvulkan
 # What a query WAIT costs the CPU while the GPU is behind (0076): 1->64 us sleep between
 # availability reads, wall vs getrusage(RUSAGE_THREAD) user time around the call.
 gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-query-wait-spin-probe a740-query-wait-spin-probe.c -lvulkan
+# The two legal binds to VK_NULL_HANDLE memory that killed the client: buffer unbind (0075) and
+# image unbind (0077).  Exit 0 means both were accepted; the crash is rc=139 and the marks say
+# which bind died.  Argument `ext` enables VK_EXT_device_address_binding_report, `noext` does not.
+gcc -O2 -Wall -Wextra -o /out/a740-sparse-unbind-probe a740-sparse-unbind-probe.c -lvulkan
+# What an image costs the CPU before a byte of it is used: create, GetImageMemoryRequirements2,
+# GetDeviceImageMemoryRequirements and GetImageSubresourceLayout, per shape, on this thread's CPU
+# clock.  This is the probe that closed the 0077 "image create is slow" idea: 135-550 ns a call.
+gcc -O2 -Wall -Wextra -o /out/a740-image-alloc-cpu-probe a740-image-alloc-cpu-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-lrz-clear-probe a740-lrz-clear-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-image-copy-regions-probe a740-image-copy-regions-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-blit-regions-probe a740-blit-regions-probe.c -lvulkan

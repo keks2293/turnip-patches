@@ -1,0 +1,72 @@
+# Linux release 27.0.0-devel-p73 - staged build, gates (Turnip, gen7 / Adreno A740)
+# library:  f0bca7357cec719fe78fbf4ec265faf989c041b50b29a210fbe3d24d836a58fd  libvulkan_freedreno.so
+#           (11 228 248 bytes; second clean build out/p73-rebuild hashes identical)
+# identity: Mesa 27.0.0-devel (git-9c5eee34b0) read back from the .so
+# base:     adb5358d556 (upstream mesa-stable)
+# line:     release-27.0.0-p73 @ 9c5eee34b0bf8c04ae913d4fe58af17f00cf54ae, tree
+#           331a3ba3d83f55d2ab3cd9ae02f32089a8247daa
+# stack:    patches/RELEASE-STACK.txt = 45 files, stack sha256
+#           e10782712555b56dccd384a4e83f2a1f8cd8dc21d402833335ae2e5eafecc0df,
+#           applied-diff sha256 ceb5885ed8e6e37506156c46e415894227d33e225e28961bf72cf387cd7f00f1
+#           (23 files changed, 3037 insertions, 574 deletions) = the tree-diff-sha256
+#           scripts/build-line.sh recorded, so the bundle rebuilds the built tree from the patches alone.
+# content:  p72 plus exactly one patch, 0077 (tu_image_bind read a NULL memory as the swapchain/ANB
+#           path and called wsi_common_get_memory() on a NULL swapchain, so a legal image unbind
+#           killed the client). Grounds: results/sparse-image-unbind-crash-0077.log.
+# clock:    these are correctness gates, no timing is claimed here
+# host:     Fedora Atomic desktop, host Vulkan 1.4 ICD (freedreno_icd.hostout.json)
+#
+# Probe battery (scripts/probe-battery.sh /var/home/armada/opencode/out/p73): PASS=26 of 26
+# The battery grew by one entry: a740-sparse-unbind-probe, the probe that reproduces 0075 and 0077.
+a740-b2i-ccu-clean-probe           exit=0   RESULT: PASS (0 failing verdict case-runs of 48)
+a740-blit-regions-probe            exit=0   regions=16 bad_bytes=0 RESULT: PASS
+a740-buffer-image-regions-probe    exit=0   RESULT: PASS
+a740-clear-attach-route-probe      exit=0   RESULT: PASS (0 failing case-runs of 64)
+a740-clear-attachments-probe       exit=0   RESULT: PASS
+a740-copy-buffer-regions-probe     exit=0   RESULT: PASS
+a740-copy-mutable-probe            exit=0   SUMMARY: 0 FAIL, 0 SKIP
+a740-d32s8-attach-clear-probe      exit=0   RESULT: PASS
+a740-depth-clear-mips-probe        exit=0   mips=8 depth_clear=0.25 bad_bytes=0 RESULT: PASS
+a740-depth-sample-probe            exit=0   RESULT: PASS (3 of 3 cases sampled what the pass wrote)
+a740-format-list-base-probe        exit=0   
+a740-gmem-store-layers-probe       exit=0   layers=4 render_area=13x11 bad_bytes=0 RESULT: PASS
+a740-image-clear-ranges-probe      exit=0   layers=8 clear=64 bad_bytes=0 RESULT: PASS
+a740-image-copy-regions-probe      exit=0   regions=16 bad_bytes=0 RESULT: PASS
+a740-lazy-transient-probe          exit=0   RESULT: PASS
+a740-lrz-clear-probe               exit=0   depth_bits=0x3e800000 bad_words=0 RESULT: PASS
+a740-lrz-tile-probe                exit=0   PROBE-PASS: 0 expectation mismatch(es)
+a740-mem-retention-probe           exit=0   RESULT: PASS
+a740-msaa-store-layers-probe       exit=0   layers=4 samples=4 render_area=13x11 bad_bytes=0 hash=7eccacea860c9703 RESULT: PASS
+a740-nv12-plane1-copy-probe        exit=0   RESULT: PASS
+a740-query-reset-probe             exit=0   RESULT: PASS
+a740-secondary-dirty-probe         exit=0   RESULT: PASS
+a740-sparse-layout-gate-probe      exit=0   PROBE-PASS: 0 expectation mismatch(es)
+a740-sparse-unbind-probe           exit=0   result=0
+a740-unaligned-i2b-probe           exit=0   RESULT: PASS
+a740-zero-draw-rp-probe            exit=0   RESULT: OK
+PASS=26 of 26
+#
+# The 0077 gate, re-run on the built bytes (the fix this release carries):
+#
+env -u VK_ICD_FILENAMES VK_DRIVER_FILES=out/p72/freedreno_icd.hostout.json \
+  build/a740-sparse-unbind-probe ext      # rc=139, last mark=before-image-bind
+env -u VK_ICD_FILENAMES VK_DRIVER_FILES=out/p72/freedreno_icd.hostout.json \
+  build/a740-sparse-unbind-probe noext    # rc=139, last mark=before-image-bind
+env -u VK_ICD_FILENAMES VK_DRIVER_FILES=out/p73/freedreno_icd.hostout.json \
+  build/a740-sparse-unbind-probe ext      # rc=0, result=0, mark=after-image-bind reached
+env -u VK_ICD_FILENAMES VK_DRIVER_FILES=out/p73/freedreno_icd.hostout.json \
+  build/a740-sparse-unbind-probe noext    # rc=0, result=0
+#
+# Second clean build, checklist 2: out/p73-rebuild, built from trees/release-27.0.0-p73 with
+# scripts/build-candidate.sh into a fresh build dir, .so hashes identical
+# (f0bca7357cec719fe78fbf4ec265faf989c041b50b29a210fbe3d24d836a58fd on both), same 11 228 248 bytes.
+#
+# Not re-run on these bytes, by decision of 2026-12-09: tile-resolve-gate, the rp-bench frame hash
+# comparison and the 94-case ship suite. The stack is p72 plus one patch whose path is a sparse
+# image unbind with no recorded packets, and that patch ran its own CTS gate before this build on a
+# source-identical tree (trees/cand-0077 and trees/release-27.0.0-p73 have the same tree object,
+# 331a3ba3d83f55d2ab3cd9ae02f32089a8247daa): dEQP-VK.sparse_resources.* plus
+# dEQP-VK.memory.binding.* = 6444 Pass / 0 Fail / 13294 NotSupported of 19738 on both arms with no
+# shared-case status change (results/raw/cts-cand-0077-unbind, results/raw/cts-p72-unbind).
+# So this log does not say those three gates passed on the p73 library; it says the battery and the
+# 0077 probe did, and the rest were skipped on purpose.
