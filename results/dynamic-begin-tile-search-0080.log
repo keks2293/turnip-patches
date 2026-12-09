@@ -1,0 +1,184 @@
+0080 - the dynamic render pass re-searches its tile layout on every begin
+
+Vehicle: a740 (a7xx_gen2, 3 MB GMEM, tile_align 96x32), Mesa 27.0.0-devel at adb5358d556,
+p74 as the baseline.  Clock pinned 680 MHz for the rp-bench run; the record-cost run is CPU
+work at no clock, pinned to cpu 3.
+
+What runs per vkCmdBeginRendering
+---------------------------------
+tu_CmdBeginRendering (tu_cmd_buffer.cc:7530) rebuilds the pass record
+(tu_setup_dynamic_render_pass, tu_pass.cc:1463, which re-runs the five analysis passes at
+tu_pass.cc:1918-1922) and rebuilds the framebuffer (tu_setup_dynamic_framebuffer,
+tu_device.cc:4503).  The framebuffer rebuild ends in tu_framebuffer_init_tiling_config
+(tu_util.cc:523): for each gmem layout it walks every candidate tile width up to the
+framebuffer width (tu_util.cc:304-348, about 128 iterations at 1920 wide, each with five
+divisions), then rebuilds the pipe layout, the pipes and the binning for the tile grid it
+picked, and resets fb->initd_divisor to 1.  A static render pass does all of this once, when
+the VkFramebuffer is created.
+
+Price of the search, measured before changing anything
+------------------------------------------------------
+Diagnostic build (trees/diag-dyn-tile2, commit 33dcda3a489) calls
+tu_framebuffer_init_tiling_config() twice in tu_setup_dynamic_framebuffer.  The second call
+writes the same fb->tiling[] entries and resets the same watermark, so no command can differ;
+the CPU difference is the price of one search.
+
+  tests/a740-cmd-cost-bench.c kind=renderpass_dynamic, p74 vs the double-call build, 8 rounds:
+    1408.8 -> 1963.5 ns per call pair, +554.7 ns per begin, 8 of 8 rounds positive,
+    base spread 559 ns.  The static kind (renderpass_big) moved -18.2 ns in the same run.
+
+So the walk is about 555 ns of the ~800 ns a dynamic begin costs over a static one.
+
+Baseline for the shape itself, p74, three runs each, ns per call pair:
+    renderpass        (static, 64x64)        648.5  669.3  757.8
+    renderpass_big    (static, 1920x1080)    643.2  644.5  755.2
+    renderpass_dynamic(1920x1080)           1416.7  1455.7  1625.0
+
+The change
+----------
+patches/0080-turnip-keep-dynamic-framebuffer-tile-search.patch (tree trees/cand-0080, commit
+4ed6cf80e14, same tree as the measured 09479119d3e): keep the search's inputs in the command
+buffer next to the dynamic framebuffer and skip the walk while they are unchanged.  The key is
+every input the walk and the lazy
+tile-divisor levels read besides the device: framebuffer width, height, layers, the two FDM
+tile constraints, gmem_pixels[] for all three gmem layout entries, min_cpp, num_views,
+tile_align_w and has_fdm.  fb->initd_divisor and the divisor levels already filled stay as
+they are, because those levels come from the base table and the same key.
+
+The key covers gmem_pixels[] in full: the walk loops every layout index below
+TU_GMEM_LAYOUT_COUNT, and tu_pass.cc writes all entries (0 at :94, 1024*1024 at :860, per
+layout at :899 and :903), so comparing only FULL and AVOID_CCU would be a hole.
+
+Price, CPU
+----------
+  results/raw/cmd-cost/ab-0080-final-dyn  kind=renderpass_dynamic, 8 rounds:
+    1402.4 -> 823.0 ns, -579.4 ns per begin (-41.3%), median -570.3, 8 of 8 rounds negative,
+    base spread 416.7 ns.
+  results/raw/cmd-cost/ab-0080-final-all  every kind, 8 rounds:
+    renderpass_dynamic 1402.3 -> 820.4, -582.0 (-41.5%), 8 of 8 negative.
+    everything else moves by at most 7.8 ns against a same-side spread of 2.5-23 ns:
+    draw 0, draw_bind_pipeline 0, set_viewport -7.8, push_constants +1.3, bind_desc_set -2.6,
+    barrier_memory 0, barrier_buffer -2.5, barrier_image 0, copy_buffer -6.6,
+    clear_color_image +5.2, renderpass -16.9, renderpass_big -16.9, execute_commands +1.3,
+    dispatch +6.5.  renderpass and renderpass_big are static kinds a patch cannot reach, so
+    their -16.9 ns is the code-layout effect, not this patch.
+  An earlier pair of runs agrees: results/raw/cmd-cost/ab-0080-run1 (8/8),
+  results/raw/cmd-cost/ab-0080-dyn (8/8, -578.1), results/raw/cmd-cost/ab-0080-run2.
+  Release gate, out/p74 against out/p75 (the shipped line), same script:
+    results/raw/cmd-cost/p74-vs-p75-dyn  kind=renderpass_dynamic, iters=2000, 8 rounds:
+      1399.8 -> 796.9 ns, -602.9 (-43.1%), median of the round deltas -605.4, base spread 109.4,
+      8 of 8 rounds negative.
+    results/raw/cmd-cost/p74-vs-p75-all  every kind, 8 rounds, medians and same-side spreads (ns):
+      renderpass_dynamic 1406.2 -> 809.9, -596.3 (-42.4%), spread 73.0 / 46.9, 8 of 8 negative.
+      Everything else is inside its own spread: nothing +0.0, draw +0.0, draw_bind_pipeline +6.5
+      (spread 33.9 / 10.4), set_viewport -6.5, push_constants +1.2, bind_desc_set +0.0,
+      barrier_memory +0.0, barrier_buffer -2.5, barrier_image +0.0, copy_buffer -3.9,
+      clear_color_image -1.3, renderpass +3.8 (spread 33.9 / 46.9), renderpass_big +0.0,
+      execute_commands +0.0, dispatch +2.6.  renderpass and renderpass_big are static kinds a
+      patch cannot reach.
+
+Price, GPU and the whole cycle
+------------------------------
+scripts/run-rp-bench-ab.sh, RP_SHAPE=2 RP_W=1920 RP_H=1080 RP_DRAWS=16, 6 rounds, GPU pinned
+680 MHz, results/raw/rp-bench/0080-vs-p74-s2-1080p-pinned, median of run medians, ns:
+  gpu_ns      274270.0 -> 274140.0   -130.0 (-0.0%)   same-side spread 521 / 1042
+  cpu_ns      388281.5 -> 362708.0  -25573.5 (-6.6%)  spread 49167 / 62709
+  record_ns    15624.5 ->   9817.5   -5807.0 (-37.2%)
+  begin_ns       4245.0 ->   2344.0   -1901.0 (-44.8%)
+  end_ns         2760.0 ->   1719.0   -1041.0 (-37.7%)
+  bind_ns         364.5 ->    182.0    -182.5 (-50.1%)
+No metric here, including gpu_ns, has a delta beyond the widest same-side spread: begin_ns -1901
+against a 2552 / 2500 spread, record_ns -5807 against 8541 / 9427.  This run says "no GPU change"
+and gives the direction of the CPU terms; the per-call CPU number comes from the cmd-cost bench
+above, where the delta is outside the spread in 8 of 8 paired rounds.  An unpinned run at shape 0,
+320x256, agrees in direction (gpu_ns -104 ns inside a 312 / 25781 spread).
+Release gate, out/p74 against out/p75, same shape and pin, 6 rounds,
+results/raw/rp-bench/p74-vs-p75-s2-1080p-pinned (ns):
+  gpu_ns      274270.0 -> 274296.0     +26.0 (+0.0%)   same-side spread 729 / 573
+  cpu_ns      391380.5 -> 378854.5  -12526.0 (-3.2%)   spread 285156 / 71511
+  record_ns    14818.0 ->  13489.5   -1328.5 (-9.0%)
+  begin_ns       4114.5 ->   2994.5   -1120.0 (-27.2%)
+  end_ns         2317.5 ->   2604.5    +287.0 (+12.4%)
+  bind_ns         208.5 ->    287.0     +78.5 (+37.6%)
+Same reading: nothing exceeds its same-side spread, gpu_ns included, and this arm is noisier than
+the candidate run (p74 cpu_ns spread 285 us against 49 us).  end_ns and bind_ns move the wrong way
+by amounts on paths this patch does not touch.
+
+Command stream
+--------------
+Byte-identical, not merely equal in size.  rp-bench with FD_RD_DUMP, RP_SHAPE=2, RP_DRAWS=16,
+RP_CYCLES=2, TU_AUTOTUNE_ALGO=prefer_gmem, both arms; sha256 of every .rd in submit order:
+  1920x1080  p74       52bf7df8dba181a1 225a423d23767080 e9772f7db4b69b95 e9772f7db4b69b95
+  1920x1080  cand-0080 52bf7df8dba181a1 225a423d23767080 e9772f7db4b69b95 e9772f7db4b69b95
+  3840x2160  p74       e6c9b2c858b5e50b 948edc565eea5bbc 1799f0e1e74ca8fb 1799f0e1e74ca8fb
+  3840x2160  cand-0080 e6c9b2c858b5e50b 948edc565eea5bbc 1799f0e1e74ca8fb 1799f0e1e74ca8fb
+The cffdump census is the same as p74's: 2410 dwords at 1080p (2213 pkt7 + 197 pkt4, 449
+packets, CP_SET_DRAW_STATE 122 packets 1118 dwords) and 8044 at 4K (7649 + 395, 1493 packets,
+428 packets 3962 dwords).
+
+Is a hit the same table a search would produce
+----------------------------------------------
+This is the correctness argument, and it is checked directly rather than assumed.  A
+diagnostic build (trees/diag-0080eq, commit 8b97ce5121c) copies the framebuffer, runs the
+search into the copy on every hit, and memcmps the whole tiling[] table plus initd_divisor.
+Runs against out/diag-0080eq, counts of "TILEEQ ok" / MISMATCH:
+  a740-dyn-tiling-memo-probe                       2 / 0     (12 passes, 2 consecutive pairs)
+  a740-dyn-tiling-memo-probe DTMP_ARRAY=1          2 / 0
+  a740-cmd-cost-bench renderpass_dynamic          59 / 0
+  a740-rp-bench shape 0 320x256                   13 / 0
+  a740-rp-bench shape 2 1920x1080                  4 / 0
+  a740-rp-bench shape 2 3840x2160                  3 / 0
+  a740-rp-bench shape 3 1280x720                   4 / 0
+  a740-clear-attach-route-probe                  126 / 0
+  a740-nv12-bench                                  7 / 0
+  a740-secondary-tessellation-suspend-probe        2 / 0
+  total                                          222 / 0
+The printed tile grids differ between shapes (672x1088 with 3x1 tiles for the RGBA8 passes,
+1920x1088 with 1x1 for the R8_UNORM pass, tile_align_w 96 against 192), so the key does move
+and the hits are real hits rather than one configuration.
+
+Pixel gate
+----------
+tests/a740-dyn-tiling-memo-probe.c: six images, twelve dynamic passes in one command buffer,
+each drawing its render area in its own colour with loadOp=LOAD, plus a sentinel pattern
+written into every image first, and every byte of every image read back against a CPU
+reference painted in the same order.  RESULT: PASS bad_bytes=0 on p74 and on cand-0080, with
+the default autotune and with TU_AUTOTUNE_ALGO=prefer_gmem.
+
+What the pixel gate does not settle, and what was measured about it: a diagnostic build
+(diag-0080weak, commit 7989c777fe3) drops the width, the height and the layers from the key,
+which is unsound, and still passes the probe.  Its instrumented print shows why it stays
+harmless in these shapes: with a memo from a 1920x1080 pass (tiles 3x1, tile0 672x1088) the
+900x1600 and 1024x1024 passes keep that grid and cover their framebuffer anyway, and the
+one pass that would need a bigger grid (1920x1080 after 1024x1024) starts a fresh
+configuration because the previous pass left a different one.  A stale table is not a
+correctness hazard in the shapes the probe can reach, so the probe gates the render passes
+and the table comparison above carries the memo.
+
+Probe battery
+-------------
+out/cand-0080 (git-09479119d3), 26 probes: PASS=25 of 26 in the battery run, and the one
+failure is a740-sparse-unbind-probe exiting 1 on vkEnumeratePhysicalDevices returning 5
+(VK_INCOMPLETE), which passes on its own three times in a row under the same ICD
+(rc=0, result=0 each time) - the same transient seen on 0079.  So 26 of 26 with the
+transient re-run.
+
+Limits of the change
+--------------------
+One entry per command buffer.  Only a pass whose inputs match the pass immediately before
+hits: in the probe 12 begins give 2 hits, and in rp-bench shape 2 four cycles give 4 hits.
+A pass that alternates two different extents pays the search every time.  Multiview
+(viewMask), FDM tile constraints and suspend/resume are in the key but not exercised by the
+probe.
+
+Finding recorded on the way, not fixed here
+-------------------------------------------
+A dynamic render pass with a two-layer colour attachment renders layer 0 only: image E at
+1920x1080x2 comes back with all of layer 1 at its sentinel value, 6220800 of 8294400 bytes
+different (the alpha byte matches).  Identical on p74 and on cand-0080, so it is not this
+patch.  Reproduce with DTMP_ARRAY=1 ./build/a740-dyn-tiling-memo-probe against out/p74.
+
+Verdict
+-------
+Shipped as 0080 in the p75 line.  CPU-only: -579 ns per dynamic render pass begin, no GPU
+change, byte-identical command stream.

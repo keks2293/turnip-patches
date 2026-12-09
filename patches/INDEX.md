@@ -96,7 +96,7 @@ the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 | **0015-turnip-init-hw-clear-ccu-invalidates** | 0015: clear A7XX CCU invalidates already performed by tu_init_hw() from pending. | n/a | `0004`, `0014` | `patches/0015-turnip-init-hw-clear-ccu-invalidates.patch` |
 | **0023-turnip-narrow-secondary-dirty** | 0023: narrow the dirty-state reset after vkCmdExecuteCommands(). | n/a | `0019`, `0022` | `tests/a740-secondary-dirty-probe.c` `patches/0023-turnip-narrow-secondary-dirty.patch` |
 | **0072-turnip-ccu-clean-only-when-dirtied** | turnip: only clean the CCU at end of a command buffer that could have dirtied it | n/a | — | `results/eocb-clean-0072.log` |
-| **0080-turnip-keep-dynamic-framebuffer-tile-search** | tu_setup_dynamic_framebuffer() synthesises a framebuffer for every vkCmdBeginRendering and | n/a | — | `tests/a740-cmd-cost-bench.c` `tests/a740-dyn-tiling-memo-probe.c` `tests/a740-rp-bench.c` |
+| **0080-turnip-keep-dynamic-framebuffer-tile-search** | turnip: keep the dynamic framebuffer's tile search | n/a | — | `tests/a740-cmd-cost-bench.c` `tests/a740-dyn-tiling-memo-probe.c` `tests/a740-rp-bench.c` |
 
 ### Release set - Other
 
