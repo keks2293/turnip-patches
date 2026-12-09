@@ -8,7 +8,7 @@ column: this table is a map, not a summary.
 
 - `patches/*.patch` (43) - the release set, applied in the order of
   `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries.
-- `patches/candidate/` (15) - measured, not shipped, in no release.
+- `patches/candidate/` (16) - measured, not shipped, in no release.
 - `patches/diag/` (33) - instrumented builds that prove a hypothesis or
   price a mechanism. Index and verdicts: `patches/diag/README.md`.
 - `patches/armada/` (4) - device-image patches, substituted into the
@@ -119,7 +119,8 @@ the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 | **0065-turnip-bin-ambles-per-submit** | cmd: register the bin-preamble ambles once per submit instead of per command buffer | n/a | `adb5358d556`; — | `results/rp-many-cb-amble-hoist.log` `results/rp-many-cb-prologue.log` `docs/a740-driver-optimization-backlog.md` `patches/diag/0035-amble-hoist-probe-arms.patch` |
 | **0069-turnip-gmem-store-layer-setup** | Hoist the invariant CP_BLIT store setup out of the GMEM store layer loop. | n/a | the current line; — | `results/region-hoists-p67.log` |
 | **0070-turnip-generic-clear-pass-gate** | SUPERSEDED 2026-12-06: folded into 0008 at review, shipped inside | n/a | the current line; gates 0008 (its device flag governs only out-of-pass clears from here); 0025 and 0026 remain valid inside the gated shape; evidence and the full investigation… | `results/lrz-stale-clear-probe.log` `scripts/tile-resolve-gate.sh` `tests/a740-lrz-tile-probe.c` |
-| **0074-turnip-drop-the-samples-metric-when-no-draw-reads-destination** | Drop the samples metric for a render pass whose recorded draws never read the destination: with the read-modify-write credit on, the draw traffic cancels and the credit carries a pipeline-side per-sample charge, so a pass that blends nowhere cannot earn it and its counter cannot move the answer. Removes 2 CP_EVENT_WRITE7 per pass, 8 of 8 submits identical otherwise, -1.95% gpu_ns on a five-pass frame at a pinned clock, CTS 953 unchanged. | n/a | the current line; — | `results/samples-skip-rmw.log` |
+| **0074-turnip-drop-the-samples-metric-when-no-draw-reads-destination** | turnip: drop the samples metric from a pass that cannot earn the credit | n/a | the current line; — | — |
+| **0075-turnip-sparse-unbind-report-guard** | A legal vkBindBufferMemory2(memory = VK_NULL_HANDLE) dereferences a NULL bo and kills the client. | n/a | the current line; — | `results/sparse-unbind-crash-0075.log` |
 
 A candidate that names another line is a file kept as it was measured: that commit is the tree it was written against, so the `applies onto the base` column is the answer to "what has to happen before this can be measured again" - most of them need nothing beyond a prefix of the release set, and the one marked `not on this base` needs its hunks redone.
 
@@ -150,7 +151,7 @@ gap is a decision:
   checks. They were built into `27.0.0-devel-android-p67` and withdrawn from the
   recipes on 2026-12-07: no measured difference (docs/a740-safety-review-2026-12-07.md).
   `patches/android/0902`, which is upstream cross-build fixes only, stays.
-- The next free number is `0075` (the highest in use, `0074`, a candidate in `patches/candidate/`, not in the line).
+- The next free number is `0076` (the highest in use, `0075`).
 
 `patches/diag/` numbers are a separate series and may repeat a release number -
 `0028-`, `0029-` and `0031-` each name two diagnostic files - because nothing orders

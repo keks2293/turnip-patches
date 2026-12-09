@@ -1,0 +1,92 @@
+vkBindBufferMemory2 with memory = VK_NULL_HANDLE dereferences a NULL bo and kills the client
+(2026-12-09, candidate 0075)
+
+The bug
+--------------------------------------------------------------------------------
+`tu_BindBufferMemory2` (`tu_buffer.cc:205-225` before the patch) handles a bind to `VK_NULL_HANDLE`
+memory in a branch that sets `buffer->bo = NULL`, and four lines later reports the binding:
+
+    } else {
+       buffer->bo = NULL;
+    }
+
+    TU_RMV(buffer_bind, dev, buffer);
+
+    vk_address_binding_report(&instance->vk, &buffer->vk.base,
+                              buffer->bo->iova, buffer->bo->size,
+                              VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT);
+
+The API allows this. `VUID-VkBindBufferMemoryInfo-memory-01034` requires only that a buffer bound to
+`VK_NULL_HANDLE` was created with `VK_BUFFER_CREATE_SPARSE_BINDING_BIT`, and this driver advertises
+`sparseBinding` (printed by the probe below). The driver knows that too - the `else` branch is exactly
+that case - the report line was simply added after it.
+
+Introduced upstream by `47de27cde1b` ("tu: Implement VK_EXT_device_address_binding_report"), found by
+the whole-directory sweep of 2026-12-09 (agent pass over `tu_descriptor_set.cc`/`tu_image.cc`/
+`tu_buffer.cc`, flagged as "a possible NULL deref, not an inefficiency").
+
+1. It is not the extension that makes it crash
+--------------------------------------------------------------------------------
+`vk_address_binding_report` (`vulkan/runtime/vk_debug_utils.c:88-95`) returns immediately when no
+debug callback is registered, so one might think the crash needs a debug tool attached. It does not:
+C evaluates the arguments before the call, so `buffer->bo->iova` faults before the function is
+entered. The probe therefore runs the same bind with the extension not enabled at all, and the result
+is the same:
+
+    $ for arm in ext noext; do printf -- "--- %s: " $arm;
+        env -u VK_ICD_FILENAMES VK_DRIVER_FILES=/var/home/armada/opencode/out/p71/freedreno_icd.hostout.json \
+          /var/home/armada/opencode/build/sparse-unbind-probe $arm; echo "rc=$?"; done
+    --- ext:   sparseBinding=1 report_ext_enabled=1  mark=before-bind-null
+               Segmentation fault (core dumped)   rc=139
+    --- noext: sparseBinding=1 report_ext_enabled=0  mark=before-bind-null
+               Segmentation fault (core dumped)   rc=139
+
+Both arms on our line (p71) and both on stock Mesa 27 (`out/stock27`), four crashes out of four runs.
+`mark=after-bind-null` is never printed.
+
+The extension list of this driver was checked with a separate probe because the reachability argument
+depends on it: `VK_EXT_device_address_binding_report`, `VK_EXT_descriptor_buffer`,
+`VK_EXT_mutable_descriptor_type`, `VK_EXT_fragment_density_map`, `VK_EXT_texel_buffer_alignment`,
+`VK_EXT_nested_command_buffer` are present, `VK_EXT_push_descriptor` is not. That absence is also what
+closes one of the sweep's findings (a whole-set `memcpy` per `vkCmdPushDescriptorSet`) as unreachable:
+the command needs the extension.
+
+2. The fix and what it costs
+--------------------------------------------------------------------------------
+Report only a real binding, the way the unbind path already does at `tu_buffer.cc:109`:
+
+    if (buffer->bo) {
+       vk_address_binding_report(&instance->vk, &buffer->vk.base,
+                                 buffer->bo->iova, buffer->bo->size,
+                                 VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT);
+    }
+
+Nothing in the command stream changes: a sparse bind records no packets, so this row has no GPU price
+and no GPU risk. `tu_BindImageMemory2` was checked for the same shape and is clean - it reports
+`image->iova`, a field that is simply 0 for an unbound image, and never dereferences a bo.
+
+Tree `trees/cand-0075` at `3ac849a99f9`, build `out/cand-0075`.
+
+3. Verification
+--------------------------------------------------------------------------------
+    # the probe (rc=139 before the fix)
+    VK_DRIVER_FILES=/var/home/armada/opencode/out/cand-0075/freedreno_icd.hostout.json \
+      /var/home/armada/opencode/build/sparse-unbind-probe ext      # expect rc=0, mark=after-bind-null
+    ... sparse-unbind-probe noext                                   # expect rc=0
+    # the sparse part of CTS, so the guard cannot hide a real binding
+    ICD=/var/home/armada/opencode/out/cand-0075/freedreno_icd.hostout.json \
+      LABEL=cand-0075 CASEFILE=<sparse_resources caselist> OUTDIR=<abs> scripts/run-cts.sh
+    python3 scripts/summarize-cts.py <cand-0075.qpa> --baseline results/raw/cts-0074-p71/p71.qpa
+
+The report extension's own observable behaviour is not tested by CTS (no callback is registered), so
+the probe is the test for the crash and CTS `sparse_resources` is the test that a real bind is still
+reported through the path that keeps `buffer->bo` non-NULL.
+
+Regenerate
+--------------------------------------------------------------------------------
+    # probe source: /tmp/opencode/sparse-unbind-probe.c, built with
+    podman run --rm -v /tmp/opencode:/work:Z -v /var/home/armada/opencode/build:/out:Z \
+      localhost/mesa-build-fedora44-wsi-glslang-vulkan \
+      bash -c 'cd /work && gcc -O2 -o /out/sparse-unbind-probe sparse-unbind-probe.c -lvulkan'
+    # the site, and the common helper whose early return does not help
+    # tu_buffer.cc:205-236, vulkan/runtime/vk_debug_utils.c:88-95

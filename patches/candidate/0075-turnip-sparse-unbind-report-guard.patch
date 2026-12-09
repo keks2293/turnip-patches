@@ -1,0 +1,60 @@
+A legal vkBindBufferMemory2(memory = VK_NULL_HANDLE) dereferences a NULL bo and kills the client.
+Reproduced on A740 with a four-line probe: rc=139 with and without VK_EXT_device_address_binding_report
+enabled (C evaluates the arguments before vk_address_binding_report's "no callback" early return), on
+our line and on stock Mesa 27. Measured: probe rc 139 -> 0 on both arms; CTS sparse_resources 6332 Pass
+/ 0 Fail / 13070 NotSupported. No GPU price: a sparse bind records no packets.
+
+Evidence: results/sparse-unbind-crash-0075.log
+
+vkBindBufferMemory2 with memory = VK_NULL_HANDLE is legal: VUID-VkBindBufferMemoryInfo-memory-01034
+only requires the buffer to have been created with VK_BUFFER_CREATE_SPARSE_BINDING_BIT, and turnip
+advertises sparseBinding. tu_BindBufferMemory2 models that case one line above the report, in the
+branch that sets buffer->bo to NULL, and then reports buffer->bo->iova unconditionally, so a legal
+unbind dereferences NULL and the client's process dies.
+
+Reproduced on this chip with a four-line client: create a SPARSE_BINDING buffer, bind it to
+VK_NULL_HANDLE. SIGSEGV, core dumped, on our line and on stock Mesa 27 (rc=139 in both). The
+VK_EXT_device_address_binding_report extension is not what makes it crash - vk_address_binding_report
+(vulkan/runtime/vk_debug_utils.c:88-95) returns early when no callback is registered, but C evaluates
+the arguments first, so the deref happens before the call. The same probe without the extension
+enabled crashes too, which is what rules the callback out.
+
+Introduced upstream by 47de27cde1b ("tu: Implement VK_EXT_device_address_binding_report").
+
+Skip the report when there is no binding, matching the pattern the unbind path already uses at
+tu_buffer.cc:109. No command stream is involved: a sparse bind records no packets, so there is nothing
+here to price in GPU time.
+
+Generated-by: LLM
+
+diff --git a/src/freedreno/vulkan/tu_buffer.cc b/src/freedreno/vulkan/tu_buffer.cc
+index 1ff45db2d2f..4559faea10b 100644
+--- a/src/freedreno/vulkan/tu_buffer.cc
++++ b/src/freedreno/vulkan/tu_buffer.cc
+@@ -220,9 +220,20 @@ tu_BindBufferMemory2(VkDevice device,
+ 
+       TU_RMV(buffer_bind, dev, buffer);
+ 
+-      vk_address_binding_report(&instance->vk, &buffer->vk.base,
+-                                buffer->bo->iova, buffer->bo->size,
+-                                VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT);
++      /* Binding to VK_NULL_HANDLE memory is legal - VUID-VkBindBufferMemoryInfo-
++       * memory-01034 only asks for a buffer created with
++       * VK_BUFFER_CREATE_SPARSE_BINDING_BIT - and the branch above models it by
++       * setting bo to NULL. There is then no address to report, so report only a
++       * real binding. The call cannot be relied on to filter this: C evaluates the
++       * arguments first, so buffer->bo->iova faults before
++       * vk_address_binding_report() reaches its "no callback registered" early
++       * return.
++       */
++      if (buffer->bo) {
++         vk_address_binding_report(&instance->vk, &buffer->vk.base,
++                                   buffer->bo->iova, buffer->bo->size,
++                                   VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT);
++      }
+    }
+    return VK_SUCCESS;
+ }
+-- 
+2.56.0
+
