@@ -1,0 +1,126 @@
+# Linux release 27.0.0-devel-p75 - staged build, gates (Turnip, gen7 / Adreno A740)
+# library:  f042d92fc090eb205710dfcfa5127d4af758e751f83adb4ec79a7835d5eb18a0  libvulkan_freedreno.so
+#           (11 228 248 bytes; second clean build out/p75-rebuild hashes identical)
+# identity: Mesa 27.0.0-devel (git-5bb35d34cd) read back from the .so
+# base:     adb5358d556 (upstream mesa-stable)
+# line:     release-27.0.0-p75 @ 5bb35d34cd5a658bebcf8da12041466a401aaaf2, tree
+#           9b8b3288eff91e3de8612a3b051aea1c87314537
+# stack:    patches/RELEASE-STACK.txt = 47 files, stack sha256
+#           fe5aa826c4ddb05b8856c92cf7f7cef7f76c35d69b37e5c98db5dd63c195fe26,
+#           applied-diff sha256 3f78d274f39268d4ba9ce404ea0448b375a8aa487a858d7330c5d8d8109a06cb
+#           (24 files changed, 3175 insertions, 575 deletions) = the tree-diff-sha256
+#           scripts/build-line.sh recorded, so the bundle rebuilds the built tree from the patches alone.
+# content:  p74 plus exactly one patch, 0080 (vkCmdBeginRendering synthesises a framebuffer and runs
+#           the tile-width search over it every time; the dynamic framebuffer is a command-buffer
+#           member, so inside one command buffer that walk repeats on inputs that have not moved.
+#           The memo keeps the search's inputs next to it and skips the walk while they are unchanged.)
+#           Grounds: results/dynamic-begin-tile-search-0080.log.
+# clock:    section 3 pins the GPU to 680 MHz for its claim; every other section is a correctness,
+#           byte-exactness or reproducibility gate
+# host:     Fedora Atomic desktop, host Vulkan 1.4 ICD (freedreno_icd.hostout.json)
+#
+# Order check: 0080 is appended at the end of patches/RELEASE-STACK.txt, and the list is already in
+# sorted order (0037, 0068, 0071..0075, 0077, 0080), so the recorded order and the sorted glob of
+# HOW-TO-APPLY.txt are the same sequence.  0080 edits tu_setup_dynamic_framebuffer in tu_device.cc,
+# which no other patch in the line touches, and adds one field to tu_cmd_buffer.h; the applied-diff
+# hash above is from that single order.
+#
+# 1. Probe battery (scripts/probe-battery.sh /var/home/armada/opencode/out/p75): PASS=26 of 27 in the
+# battery run, and 27 of 27 for these bytes - see the note under the table.
+a740-b2i-ccu-clean-probe           exit=0   RESULT: PASS (0 failing verdict case-runs of 48)
+a740-blit-regions-probe            exit=0   regions=16 bad_bytes=0 RESULT: PASS
+a740-buffer-image-regions-probe    exit=0   RESULT: PASS
+a740-clear-attach-route-probe      exit=0   RESULT: PASS (0 failing case-runs of 64)
+a740-clear-attachments-probe       exit=0   RESULT: PASS
+a740-copy-buffer-regions-probe     exit=0   RESULT: PASS
+a740-copy-mutable-probe            exit=0   SUMMARY: 0 FAIL, 0 SKIP
+a740-d32s8-attach-clear-probe      exit=0   RESULT: PASS
+a740-depth-clear-mips-probe        exit=0   mips=8 depth_clear=0.25 bad_bytes=0 RESULT: PASS
+a740-depth-sample-probe            exit=0   RESULT: PASS (3 of 3 cases sampled what the pass wrote)
+a740-dyn-tiling-memo-probe         exit=0   RESULT: PASS bad_bytes=0
+a740-format-list-base-probe        exit=0
+a740-gmem-store-layers-probe       exit=0   layers=4 render_area=13x11 bad_bytes=0 RESULT: PASS
+a740-image-clear-ranges-probe      exit=0   layers=8 clear=64 bad_bytes=0 RESULT: PASS
+a740-image-copy-regions-probe      exit=0   regions=16 bad_bytes=0 RESULT: PASS
+a740-lazy-transient-probe          exit=0   RESULT: PASS
+a740-lrz-clear-probe               exit=0   depth_bits=0x3e800000 bad_words=0 RESULT: PASS
+a740-lrz-tile-probe                exit=0   PROBE-PASS: 0 expectation mismatch(es)
+a740-mem-retention-probe           exit=0   RESULT: PASS
+a740-msaa-store-layers-probe       exit=0   layers=4 samples=4 render_area=13x11 bad_bytes=0 hash=7eccacea860c9703 RESULT: PASS
+a740-nv12-plane1-copy-probe        exit=0   RESULT: PASS
+a740-query-reset-probe             exit=0   RESULT: PASS
+a740-secondary-dirty-probe         exit=0   RESULT: PASS
+a740-sparse-layout-gate-probe      exit=0   PROBE-PASS: 0 expectation mismatch(es)
+a740-sparse-unbind-probe           exit=1   FATAL a740-sparse-unbind-probe.c:56 vkEnumeratePhysicalDevices(instance, &pd_count, &pd) -> 5
+a740-unaligned-i2b-probe           exit=0   RESULT: PASS
+a740-zero-draw-rp-probe            exit=0   RESULT: OK
+PASS=26 of 27
+
+The one failure is the same host transient seen on p74 and on 0079: VkResult 5 is VK_INCOMPLETE out
+of vkEnumeratePhysicalDevices, before the probe reaches any sparse bind.  Run three times more
+against this library it gives rc=0 with result=0 each time.  Two probes are new since p74:
+a740-dyn-tiling-memo-probe, which 0080 is gated by, and the battery list itself now holds 27.
+
+2. What the patch does to the bytes the GPU runs.  Nothing: it skips a CPU search whose output is
+already in the framebuffer.  Checked, not assumed, two ways.
+  a. RD dumps, rp-bench shape 2, RP_DRAWS=16 RP_CYCLES=2, TU_AUTOTUNE_ALGO=prefer_gmem, sha256 of
+     every .rd in submit order, p74 against p75:
+       1920x1080  p74  52bf7df8dba181a1 225a423d23767080 e9772f7db4b69b95 e9772f7db4b69b95
+       1920x1080  p75  52bf7df8dba181a1 225a423d23767080 e9772f7db4b69b95 e9772f7db4b69b95
+       3840x2160  p74  e6c9b2c858b5e50b 948edc565eea5bbc 1799f0e1e74ca8fb 1799f0e1e74ca8fb
+       3840x2160  p75  e6c9b2c858b5e50b 948edc565eea5bbc 1799f0e1e74ca8fb 1799f0e1e74ca8fb
+     The cffdump census is the same on both arms: 2410 dwords at 1080p, 8044 at 4K.
+  b. A diagnostic build of the same patch (trees/diag-0080eq, commit 8b97ce5121c) runs the search
+     into a copy on every memo hit and compares the whole tiling[] table plus the divisor watermark
+     against what the hit keeps: 222 equal, 0 different over ten render-pass workloads, including the
+     probe, rp-bench at three resolutions, the clear-attachment probe (126 hits) and the
+     suspend/resume probe.  That is the correctness argument for the key; the pixel probe alone is
+     not, because a stale table paints these shapes correctly anyway
+     (results/dynamic-begin-tile-search-0080.log, "What the pixel gate does not settle").
+
+3. Timing, GPU pinned to 680 MHz (scripts/gpu-clock-pin.sh on, restored afterwards).
+  a. scripts/run-rp-bench-ab.sh, shape 2, 1920x1080, 16 draws, 6 rounds, medians of run medians, ns
+     (results/raw/rp-bench/p74-vs-p75-s2-1080p-pinned):
+       gpu_ns      274270.0 -> 274296.0     +26.0 (+0.0%)   same-side spread 729 / 573
+       cpu_ns      391380.5 -> 378854.5  -12526.0 (-3.2%)   spread 285156 / 71511
+       record_ns    14818.0 ->  13489.5   -1328.5 (-9.0%)
+       begin_ns       4114.5 ->   2994.5   -1120.0 (-27.2%)
+     Nothing in that run exceeds its own same-side spread, so what it establishes is that the GPU
+     term is unmoved; it is not the CPU claim.
+  b. The CPU claim is the record-cost census, which is CPU work at no clock, pinned to one core
+     (scripts/run-cmd-cost-ab.sh, 8 paired rounds, results/raw/cmd-cost/p74-vs-p75-dyn and
+     p74-vs-p75-all):
+       renderpass_dynamic (a vkCmdBeginRendering + vkCmdEndRendering pair, 1920x1080)
+         1399.8 -> 796.9 ns per call pair, -602.9 ns (-43.1%), 8 of 8 rounds negative
+       every other kind inside its own spread: draw 0.0, draw_bind_pipeline +6.5 (spread 33.9),
+       set_viewport -6.5, push_constants +1.2, bind_desc_set 0.0, barriers 0.0/-2.5/0.0,
+       copy_buffer -3.9, clear_color_image -1.3, renderpass +3.8, renderpass_big 0.0,
+       execute_commands 0.0, dispatch +2.6.
+     Two candidate-stage runs agree: -579.4 ns and -582.0 ns, 8 of 8 negative each
+     (results/raw/cmd-cost/ab-0080-final-dyn, ab-0080-final-all).
+
+4. Correctness on these bytes, paired against the parent line.  Targeted Vulkan CTS 1.4.7, the
+curated 953-case list (cts/caselists/selected-a740.txt, sha256
+de3c38dc23cb4e6b170da3f69c3e0ff01c320df37884edd6ed79219ce0bc45f6), base seed 0, pbuffer:
+
+    p74   total 953   Pass 572   Fail 0   NotSupported 381   non-pass: none
+    p75   total 953   Pass 572   Fail 0   NotSupported 381   non-pass: none
+    scripts/summarize-cts.py --baseline:  no shared-case status changes
+
+Raw: results/raw/cts-p75-line-p74/, results/raw/cts-p75-line-p75/ (local; regenerate with
+CASEFILE=<absolute path> ICD=... LABEL=... OUTDIR=<absolute path> scripts/run-cts.sh).
+
+5. Reproducibility, docs/release.md checklist 2.  scripts/build-candidate.sh with a fresh build dir
+(/tmp/opencode/p75-rebuild-build) over trees/release-27.0.0-p75 gives
+f042d92fc090eb205710dfcfa5127d4af758e751f83adb4ec79a7835d5eb18a0, the same hash as out/p75.
+
+6. Not run on these bytes, by decision, recorded so it is not mistaken for a passed gate:
+`scripts/tile-resolve-gate.sh`, the `a740-rp-bench RP_CHECK=1` frame hashes and the 94-case
+`tests/rp6-vkd3d-sparse-test --checks` set.  No Android build was run for 0080 (no Bionic runtime
+here); the patch is compiler-neutral C++ in a path Android shares, and the host build is the only
+one measured.
+
+7. What 0080 does not fix, recorded as found: a dynamic render pass with a two-layer colour
+attachment draws into layer 0 only (DTMP_ARRAY=1 ./build/a740-dyn-tiling-memo-probe, 6 220 800 of
+8 294 400 bytes of layer 1 left at the sentinel).  Identical on p74 and on p75, so it is not this
+patch.  docs/a740-driver-optimization-backlog.md, row P2 and the section of that title.
