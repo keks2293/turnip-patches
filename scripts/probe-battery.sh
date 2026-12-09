@@ -31,6 +31,7 @@ for p in a740-b2i-ccu-clean-probe a740-blit-regions-probe a740-buffer-image-regi
          a740-clear-attach-route-probe a740-clear-attachments-probe a740-copy-buffer-regions-probe \
          a740-copy-mutable-probe a740-d32s8-attach-clear-probe a740-depth-clear-mips-probe \
          a740-depth-sample-probe \
+         a740-dyn-tiling-memo-probe \
          a740-format-list-base-probe a740-gmem-store-layers-probe a740-image-clear-ranges-probe \
          a740-image-copy-regions-probe a740-lazy-transient-probe a740-lrz-clear-probe \
          a740-lrz-tile-probe \

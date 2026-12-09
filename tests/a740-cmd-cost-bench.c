@@ -80,6 +80,12 @@
 #define W 64u
 #define H 64u
 
+/* The two full-HD render-pass kinds exist for the framebuffer a dynamic render pass
+ * synthesises: the driver searches tile widths up to the framebuffer width for it on every
+ * vkCmdBeginRendering, so a 64x64 area would not exercise that search at all. */
+#define BW 1920u
+#define BH 1080u
+
 static uint64_t
 now_ns(void)
 {
@@ -145,7 +151,8 @@ struct Img {
 };
 
 static void
-create_image(struct Img *out, VkFormat fmt, VkImageUsageFlags usage)
+create_image_sized(struct Img *out, VkFormat fmt, VkImageUsageFlags usage, uint32_t w,
+                   uint32_t h)
 {
    memset(out, 0, sizeof(*out));
    CHECK(vkCreateImage(device,
@@ -153,7 +160,7 @@ create_image(struct Img *out, VkFormat fmt, VkImageUsageFlags usage)
                           .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
                           .imageType = VK_IMAGE_TYPE_2D,
                           .format = fmt,
-                          .extent = { W, H, 1 },
+                          .extent = { w, h, 1 },
                           .mipLevels = 1,
                           .arrayLayers = 1,
                           .samples = VK_SAMPLE_COUNT_1_BIT,
@@ -187,6 +194,12 @@ create_image(struct Img *out, VkFormat fmt, VkImageUsageFlags usage)
                                  } },
                               NULL, &out->view));
    }
+}
+
+static void
+create_image(struct Img *out, VkFormat fmt, VkImageUsageFlags usage)
+{
+   create_image_sized(out, fmt, usage, W, H);
 }
 
 struct Buf {
@@ -230,14 +243,20 @@ create_module(const uint32_t *spv, size_t words)
 }
 
 /* The state the recorded commands work against. */
-static VkRenderPass rp;
-static VkFramebuffer fb;
+static VkRenderPass rp, rp_big;
+static VkFramebuffer fb, fb_big;
+
+/* The instance is created at API 1.1 so every kind but the dynamic one runs exactly as it
+ * did before this kind was added, which is what keeps the older numbers comparable; the
+ * dynamic render pass is therefore reached through its extension entry points. */
+static PFN_vkCmdBeginRenderingKHR cmd_begin_rendering;
+static PFN_vkCmdEndRenderingKHR cmd_end_rendering;
 static VkDescriptorSetLayout gfx_dsl, comp_dsl;
 static VkPipelineLayout gfx_pl, comp_pl;
 static VkPipeline pipe_a, pipe_b, pipe_comp;
 static VkDescriptorPool desc_pool;
 static VkDescriptorSet set0, set1, set_comp;
-static struct Img img_attach, img_barrier;
+static struct Img img_attach, img_barrier, img_big;
 static struct Buf buf_src, buf_dst, buf_storage;
 static uint32_t push_seed;
 static VkCommandPool pool;
@@ -264,7 +283,8 @@ kind_calls_per_iter(const char *kind)
       return 2;
    if (strcmp(kind, "dispatch") == 0)
       return 3;
-   if (strcmp(kind, "renderpass") == 0)
+   if (strcmp(kind, "renderpass") == 0 || strcmp(kind, "renderpass_big") == 0 ||
+       strcmp(kind, "renderpass_dynamic") == 0)
       return 2;
    if (strcmp(kind, "nothing") == 0)
       return 0;
@@ -272,7 +292,8 @@ kind_calls_per_iter(const char *kind)
 }
 
 static void
-make_renderpass(void)
+make_renderpass_sized(struct Img *img, uint32_t w, uint32_t h, VkRenderPass *rp_out,
+                      VkFramebuffer *fb_out)
 {
    const VkAttachmentDescription att = {
       .format = VK_FORMAT_R8G8B8A8_UNORM,
@@ -297,17 +318,23 @@ make_renderpass(void)
                                      .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
                                      .colorAttachmentCount = 1,
                                      .pColorAttachments = &ref } },
-                            NULL, &rp));
+                            NULL, rp_out));
    CHECK(vkCreateFramebuffer(device,
                              &(VkFramebufferCreateInfo){
                                 .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
                                 .renderPass = rp,
                                 .attachmentCount = 1,
-                                .pAttachments = &img_attach.view,
-                                .width = W,
-                                .height = H,
+                                .pAttachments = &img->view,
+                                .width = w,
+                                .height = h,
                                 .layers = 1 },
-                             NULL, &fb));
+                             NULL, fb_out));
+}
+
+static void
+make_renderpass(void)
+{
+   make_renderpass_sized(&img_attach, W, H, &rp, &fb);
 }
 
 static void
@@ -726,6 +753,39 @@ record_cb(const char *kind, uint32_t per_cb)
                               VK_SUBPASS_CONTENTS_INLINE);
          vkCmdEndRenderPass(cb);
       }
+   } else if (strcmp(kind, "renderpass_big") == 0) {
+      for (uint32_t i = 0; i < per_cb; i++) {
+         vkCmdBeginRenderPass(cb,
+                              &(VkRenderPassBeginInfo){
+                                 .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                                 .renderPass = rp_big,
+                                 .framebuffer = fb_big,
+                                 .renderArea = { { 0, 0 }, { BW, BH } } },
+                              VK_SUBPASS_CONTENTS_INLINE);
+         vkCmdEndRenderPass(cb);
+      }
+   } else if (strcmp(kind, "renderpass_dynamic") == 0) {
+      if (!cmd_begin_rendering || !cmd_end_rendering) {
+         fprintf(stderr, "VK_KHR_dynamic_rendering not available\n");
+         exit(77);
+      }
+      const VkRenderingAttachmentInfoKHR att = {
+         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR,
+         .imageView = img_big.view,
+         .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+         .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+         .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+      };
+      for (uint32_t i = 0; i < per_cb; i++) {
+         cmd_begin_rendering(cb,
+                             &(VkRenderingInfoKHR){
+                                .sType = VK_STRUCTURE_TYPE_RENDERING_INFO_KHR,
+                                .renderArea = { { 0, 0 }, { BW, BH } },
+                                .layerCount = 1,
+                                .colorAttachmentCount = 1,
+                                .pColorAttachments = &att });
+         cmd_end_rendering(cb);
+      }
    } else if (strcmp(kind, "execute_commands") == 0) {
       for (uint32_t i = 0; i < per_cb; i++)
          vkCmdExecuteCommands(cb, 1, &secondary);
@@ -784,6 +844,7 @@ main(void)
                                   "barrier_memory",    "barrier_buffer",
                                   "barrier_image",     "copy_buffer",
                                   "clear_color_image", "renderpass",
+                                  "renderpass_big",    "renderpass_dynamic",
                                   "execute_commands",  "dispatch" };
    const uint32_t nkinds = sizeof(kinds) / sizeof(kinds[0]);
 
@@ -828,9 +889,17 @@ main(void)
       }
    }
    const float prio = 1.0f;
+   const char *dev_exts[] = { "VK_KHR_dynamic_rendering" };
+   const VkPhysicalDeviceDynamicRenderingFeaturesKHR dyn_feat = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR,
+      .dynamicRendering = VK_TRUE,
+   };
    CHECK(vkCreateDevice(phys,
                         &(VkDeviceCreateInfo){
                            .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+                           .pNext = &dyn_feat,
+                           .enabledExtensionCount = 1,
+                           .ppEnabledExtensionNames = dev_exts,
                            .queueCreateInfoCount = 1,
                            .pQueueCreateInfos =
                               &(VkDeviceQueueCreateInfo){
@@ -840,6 +909,10 @@ main(void)
                                  .pQueuePriorities = &prio } },
                         NULL, &device));
    vkGetDeviceQueue(device, qfamily, 0, &queue);
+   cmd_begin_rendering =
+      (PFN_vkCmdBeginRenderingKHR)vkGetDeviceProcAddr(device, "vkCmdBeginRenderingKHR");
+   cmd_end_rendering =
+      (PFN_vkCmdEndRenderingKHR)vkGetDeviceProcAddr(device, "vkCmdEndRenderingKHR");
 
    dev_mem_type = find_mem_type(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
@@ -852,7 +925,11 @@ main(void)
    create_buffer(&buf_dst, 4096, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
    create_buffer(&buf_storage, 4096, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
 
+   create_image_sized(&img_big, VK_FORMAT_R8G8B8A8_UNORM,
+                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, BW, BH);
+
    make_renderpass();
+   make_renderpass_sized(&img_big, BW, BH, &rp_big, &fb_big);
    make_layouts();
    make_pipelines();
 

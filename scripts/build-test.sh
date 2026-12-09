@@ -30,6 +30,8 @@ gcc -O2 -Wall -o /out/a740-lrz-clear-probe a740-lrz-clear-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-image-copy-regions-probe a740-image-copy-regions-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-blit-regions-probe a740-blit-regions-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-gmem-store-layers-probe a740-gmem-store-layers-probe.c -lvulkan
+# Does a dynamic render pass reuse the tile layout it solved for the same inputs (0080).
+gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-dyn-tiling-memo-probe a740-dyn-tiling-memo-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-msaa-store-layers-probe a740-msaa-store-layers-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-msaa-store-bench a740-msaa-store-bench.c -lvulkan
 # What a multisample resolve costs, in a render pass and outside it (backlog P2).
