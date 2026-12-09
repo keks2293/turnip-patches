@@ -1,0 +1,58 @@
+wait_for_available() polled the availability bit with no delay and no sleep until a five second
+timeout.  The bit is written by the GPU, so a client that reads a query right after submitting it holds
+one core at 100% for as long as the queue is behind, once per query of the range.  Sleep between reads
+instead, 1 us doubling to a 64 us cap, never past the remaining time to the deadline.
+
+Measured with tests/a740-query-wait-spin-probe.c, 64 MiB x 32 copies (about 86 ms of GPU work behind one
+WAIT), 7 rounds, medians: p71 wall 88 287 us / user 87 889 us / sys 0; this candidate wall 86 653 / user 0
+/ sys 3 445.  A nearly-finished wait (4 MiB copy, 21 rounds) goes 175 -> 179 us wall and user 0 -> 9 us, so
+the polling granularity costs about 4 us.  The deadline still fires with VK_TIMEOUT: 5 000 191 us wall /
+4 990 143 us user before, 5 000 285 / 24 315 after.  CTS dEQP-VK.query_pool.* 19528 Pass / 0 Fail / 24
+NotSupported on both arms, no shared-case status changes.  The recorded packets do not change: the wait is
+entirely after the submit.
+
+Price: up to 64 us of extra latency per wait (4 us measured on a wait that is nearly over), 3.4 ms of
+nanosleep syscalls on an 86 ms wait, no GPU work.  The MSM_IOVA_WAIT TODO stays: this is a portable sleep,
+not an event wait, and this kernel's drm/msm_drm.h has no such ioctl; KGSL would never have it.
+
+Evidence: results/query-wait-spin-0076.log
+Source base: 08f2049767a (ship line through 0074).  Built as git-126d5b75ca.
+
+diff --git a/src/freedreno/vulkan/tu_query_pool.cc b/src/freedreno/vulkan/tu_query_pool.cc
+index 751d81a7405..3f0b420d7d6 100644
+--- a/src/freedreno/vulkan/tu_query_pool.cc
++++ b/src/freedreno/vulkan/tu_query_pool.cc
+@@ -617,14 +617,28 @@ wait_for_available(struct tu_device *device, struct tu_query_pool *pool,
+                    uint32_t query)
+ {
+    /* TODO: Use the MSM_IOVA_WAIT ioctl to wait on the available bit in a
+-    * scheduler friendly way instead of busy polling once the patch has landed
++    * scheduler friendly way instead of polling once the patch has landed
+     * upstream. */
+    struct query_slot *slot = slot_address(pool, query);
+    uint64_t abs_timeout = os_time_get_absolute_timeout(
+          WAIT_TIMEOUT * NSEC_PER_SEC);
+-   while(os_time_get_nano() < abs_timeout) {
++   uint64_t now = os_time_get_nano();
++   uint64_t delay_us = 1;
++
++   /* The availability bit is written by the GPU, so a client that reads a query
++    * right after submitting it waits for the queue to catch up. Polling in a
++    * tight loop holds one core at 100% for that whole time, which on a phone is
++    * heat and battery and can starve the thread that would otherwise make
++    * progress. Sleep between reads instead, starting at a cost below one result
++    * read and doubling to a cap that is small against a frame.
++    */
++   while (now < abs_timeout) {
+       if (query_is_available(slot))
+          return VK_SUCCESS;
++
++      os_time_sleep(MIN2(delay_us, (abs_timeout - now) / 1000));
++      delay_us = MIN2(delay_us * 2, 64);
++      now = os_time_get_nano();
+    }
+    return vk_error(device, VK_TIMEOUT);
+ }
+-- 
+2.56.0
+

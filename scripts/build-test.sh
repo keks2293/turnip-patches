@@ -15,6 +15,9 @@ gcc -O2 -Wall -o /out/a740-staged-copy-batch a740-staged-copy-batch.c -lvulkan
 gcc -O2 -Wall -o /out/a740-copy-buffer-regions-probe a740-copy-buffer-regions-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-buffer-image-regions-probe a740-buffer-image-regions-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-query-reset-probe a740-query-reset-probe.c -lvulkan
+# What a query WAIT costs the CPU while the GPU is behind (0076): 1->64 us sleep between
+# availability reads, wall vs getrusage(RUSAGE_THREAD) user time around the call.
+gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-query-wait-spin-probe a740-query-wait-spin-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-lrz-clear-probe a740-lrz-clear-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-image-copy-regions-probe a740-image-copy-regions-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-blit-regions-probe a740-blit-regions-probe.c -lvulkan
