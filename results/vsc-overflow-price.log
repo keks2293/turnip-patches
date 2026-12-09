@@ -1,0 +1,73 @@
+VSC overflow tests: what they cost, and the two ways of removing them that fail
+================================================================================
+
+Baseline for every number: out/p73 (git-9c5eee34b0), 27.0.0-devel-p73.
+Vehicle: tests/a740-rp-bench.c, RP_SHAPE=2, TU_AUTOTUNE_ALGO=prefer_gmem,
+RP_DRAWS=16, one resolution per A/B, clock pinned at 680 MHz
+(scripts/gpu-clock-pin.sh), 8 ABBA rounds, read with scripts/clock-matched-ab.py
+(pair by cycle, resample rounds).  Raw A/B: results/raw/rp-bench/ab-vsc-*.
+
+The mechanism priced (tu_cmd_buffer.cc:emit_vsc_overflow_test): per VSC pipe two
+CP_COND_WRITE5 (9 dwords each, POLL_REGISTER on
+VSC_PIPE_DATA_DRAW_SIZE_REG(i) = 0xc78+i and VSC_PIPE_DATA_PRIM_SIZE_REG(i) =
+0xc58+i, writing cmd->vsc_*_strm_pitch into tu6_global::vsc_*_overflow), plus one
+CP_WAIT_MEM_WRITES.  The pipe count scales with resolution: 3 at 1280x720, 6 at
+1920x1080, 10 at 2560x1440, 24 at 3840x2160.  Diags: branch diag-vsc-p73 in
+trees/diag-vsc-p73, off 9c5eee34b0b.
+
+1. Deleting the whole thing (diag DIAG-NOUNSCOVERFLOW, out/diag-vsc).  Paired
+   median of gpu_ns, candidate minus baseline:
+
+   1280x720   3 pipes,  6 polls  -1771 ns  (-1.19%)  CI [-1979, -1406]  8/8 rounds
+   1920x1080  6 pipes, 12 polls  -3906 ns  (-1.26%)  CI [-4322, -3438]
+   2560x1440 10 pipes, 20 polls  -6823 ns  (-1.36%)  CI [-6927, -6667]  same-side spread 1328 -> outside
+   3840x2160 24 pipes, 48 polls -17656 ns  (-1.63%)  CI [-19037, -16458] same-side spread 3464 -> outside
+
+   48 polls at 4K are 432 dwords, 5.4% of an 8040-dword frame.
+
+2. The drain is free, the polls pay (diag DIAG-NOUNSCPOLL, out/diag-vsc2): keeps
+   CP_WAIT_MEM_WRITES and removes only the polls, 1920x1080:
+
+   -4062 ns (-1.31%), CI [-4271, -3906], same-side spread 705/239, 8/8 rounds.
+
+   So CP_WAIT_MEM_WRITES costs 0 ns and the polls cost 338-368 ns each
+   (338 at 1080p, 341 at 1440p, 368 at 4K).  This is the number that matters: the
+   saving is in the count of polls, not in the mechanism around them.
+
+3. A different poll is worse (diag DIAG-MEMPOLL, out/diag-vsc3): same packet
+   count, CP_COND_WRITE5 with POLL_MEMORY instead of POLL_REGISTER, reading the
+   sizes the driver already mirrors to memory through VSC_SIZE_BASE.
+
+   1920x1080 +1849 ns (+0.60%), 0/8 rounds favour the candidate
+   3840x2160 +8282 ns (+0.77%), 0/8 rounds
+
+   A memory poll costs about 540 ns against about 340 ns for a register poll.
+   Rejected: the exact way to pay less for the flags is to poll fewer pipes, not
+   to poll them differently.
+
+4. Why the polls cannot simply be cut (diag DIAG-VSCDUMP, out/diag-vsc4,
+   git-06191a9eb1): CP_REG_TO_MEM copies VSC_PIPE_DATA_DRAW_SIZE[0..n) and
+   VSC_PIPE_DATA_PRIM_SIZE[0..n) into the mapped global BO and the CPU prints
+   them in tu6_lazy_init_vsc.  Every resolution of the vehicle, every cycle:
+
+   VSCDUMP draw_pitch=4160 prim_pitch=16448 max_draw=8 max_prim=4
+
+   The primitive stream is never empty (max_prim = 4), so its poll is not dead
+   weight, and both streams run two orders of magnitude below the pitch, so a
+   per-pipe predicate is the only one the hardware offers that sees an overflow
+   before the bin is drawn.  No VSC overflow status register exists in a6xx.xml.
+   This diag was not A/B'd: it answered the reachability question, not a price.
+
+5. The one route left, not attempted: drop the polls by reading the mirrored
+   sizes on the CPU.  VSC_SIZE_BASE already lands the per-pipe draw sizes in
+   memory (cmd->vsc_draw_strm_size_offset, 4 * num_vsc_pipes); prim sizes are not
+   mirrored.  The obstacle is dev->vis_stream_bo (tu_queue.cc:193-206): it is
+   unmapped and reused across submits, and resolve_vis_stream_patchpoints is where
+   the flags are consumed, so a late read can lose a detection.  A candidate here
+   has to make the read per-submit and coherent without losing detections; until
+   someone can show that, the overflow flags stay as they are.
+
+Verdict: the mechanism costs 1.2-1.6% of GPU time in a many-tile vehicle, and
+both cheap replacements (memory polls, fewer packets of the same kind) are worse
+or unreachable.  Not shipped.  Bar for this row is 12.27's under-0.5%; the price
+is above it, which is why it stays open instead of closed as free.

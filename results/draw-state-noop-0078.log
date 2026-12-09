@@ -1,0 +1,94 @@
+Draw state entries that cannot change the group table (candidate 0078)
+======================================================================
+
+Baseline: out/p73 (git-9c5eee34b0).  Candidate: trees/cand-0078, out/cand-0078
+(git-43eb010930).  Diags: trees/diag-0078note (f61218c93f), trees/diag-0078hdr
+(7ac53035355).  Raw A/B: results/raw/cmd-cost/ab-0078*, results/raw/rp-bench/ab-0078*.
+
+What the candidate does
+-----------------------
+CP_SET_DRAW_STATE entries edit the GPU's draw state group table.  An entry with
+an empty state disables its group; disabling a group the table already has
+disabled changes nothing.  The driver emits one such entry for every shader stage
+a pipeline does not have and every dynamic state the application never sets.  A
+command buffer tracks which groups it has enabled and not disabled again
+(pessimistic at create/reset and whenever a secondary contributes entries) and
+leaves the no-op entries out.
+
+What it buys: the command stream
+--------------------------------
+scripts/rp-cs-census-style decode (host cffdump, FD_RD_DUMP frame of
+a740-rp-bench RP_SHAPE=2 RP_DRAWS=16, prefer_gmem), p73 vs candidate:
+
+   1920x1080  2410 dwords -> 2263  (-147, -6.10%)   packet count 449 -> 449
+   3840x2160  8044 dwords -> 7519  (-525, -6.53%)   packet count 1493 -> 1493
+
+   The full-state packets: 7 at 1080p and 25 at 4K, each 91 dwords -> 70 dwords.
+   7 of the 30 entries per packet are no-ops (21 dwords): HS, DS, GS,
+   GS_BINNING of a pipeline without tesselation or geometry, and 3 dynamic
+   groups.  CP_SET_DRAW_STATE dwords: 1118 -> 971 at 1080p, 3962 -> 3437 at 4K.
+
+GPU time does not move
+----------------------
+8 ABBA rounds, clock pinned 680 MHz, scripts/clock-matched-ab.py:
+
+   1920x1080  paired median +26 ns (+0.01%), CI [-364, +364], same-side spread
+              12448 ns, 5 of 8 rounds (p = 0.73) -> inside the spread
+   3840x2160  paired median -521 ns (-0.05%), CI [-2083, +1667], same-side
+              spread 10078 ns, 6 of 8 rounds (p = 0.29) -> inside the spread
+
+The CP is not the bottleneck of this vehicle, so 525 dwords per frame is not a
+GPU effect.
+
+CPU time does move, against the change
+--------------------------------------
+scripts/run-cmd-cost-ab.sh, 6 rounds ABBA, pinned cpu 3, iters 2000, per_cb 20,
+repeats 9.  med_delta is the median of the per-round differences; base_minmax is
+the base arm's own spread, and a delta inside it is not a result.  Split by
+diags so each ingredient has its own number:
+
+   diag-0078hdr - deferred header only, stream identical to p73
+      draw_bind_pipeline  +57.25 ns (base_minmax 23.5)   6 of 6 rounds positive
+      draw +0.05  set_viewport -2.65  push_constants -1.35  bind_desc_set -13.05
+
+   diag-0078note - the group-table view updated inside tu_cs_emit_draw_state, no
+                   filtering, stream identical to p73
+      draw_bind_pipeline  +87.2 ns  (base_minmax 85.9, this run is noisy)
+      draw +1.3  set_viewport +10.35  push_constants +7.8  bind_desc_set +7.85
+
+   candidate, staging array of entries + the view inside the emitter
+      draw_bind_pipeline  +145.75 ns (base_minmax 36.5)
+      draw +10.45  set_viewport +16.85  push_constants +15.65  bind_desc_set +23.45
+
+   candidate, deferred header + the view inside the emitter
+      draw_bind_pipeline  +102.85 ns (base_minmax 28.6)
+      draw +2.65  set_viewport +11.75  push_constants +44.2  bind_desc_set +9.15
+
+   candidate, view kept in the builder's register and written back once, other
+   eight emission points noted at the call (the form that ships the whole saving)
+      draw_bind_pipeline  +108.1 ns  (base_minmax 13.0)   6 of 6 rounds positive
+      draw +5.25  set_viewport +20.8  push_constants +29.95  bind_desc_set +31.35
+      renderpass -24.75  dispatch -3.9  copy_buffer -1.35
+
+Verdict
+-------
+Not shipped: it buys 6.10-6.53% of the command stream and pays about 20% of the
+CPU time of a draw-and-bind (520 -> 630 ns), with GPU time unchanged either way.
+Under the acceptance rule a change that buys one column by spending another stays
+a candidate.  The two prices are irreducible in this form: the deferred header
+(the only way to know the packet's entry count after the entries) costs 57 ns at
+the full-state packet, and keeping a view of the group table costs 87 ns per bind
+because every draw-state emission has to update it.
+
+What could still make it pay, if it is picked up again
+-----------------------------------------------------
+Do not examine entries at emit time.  The four absent shader stages are a
+property of the program, so precompute a 9-bit mask on `struct tu_program` when
+it is linked, and keep the nine shader-stage groups' enabled state as one mask in
+the command buffer updated at bind time (one OR, and unknown = all ones at
+create/reset/secondary merge).  The packet's entry count is then arithmetic
+(popcount), the header needs no deferral, and no entry is examined: 4 of the 7
+no-op entries, about 12 dwords per full-state packet, 300 dwords and 3.7% of a
+3840x2160 frame, at less CPU than today because four calls and twelve stores
+disappear.  The other three entries (dynamic groups) are where the remaining
+price is, and they would stay.
