@@ -25,6 +25,8 @@ gcc -O2 -Wall -o /out/a740-msaa-store-bench a740-msaa-store-bench.c -lvulkan
 # No shaders: every mode is clears plus the store/resolve traffic, so the delta
 # between modes is traffic and not shader time.
 gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-msaa-resolve-bench a740-msaa-resolve-bench.c -lvulkan
+# Does an out-of-renderpass resolve average the samples, or read one per pixel (backlog P2).
+gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-msaa-resolve-sample-probe a740-msaa-resolve-sample-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-cp-store-bench a740-cp-store-bench.c -lvulkan
 gcc -O2 -Wall -o /out/a740-image-clear-ranges-probe a740-image-clear-ranges-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-depth-clear-mips-probe a740-depth-clear-mips-probe.c -lvulkan
