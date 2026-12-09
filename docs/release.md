@@ -1037,12 +1037,93 @@ patches with plain `git apply --check` (no `--3way`, no fuzz) and gives the `5e3
 (`result=0`) and `a740-zero-draw-rp-probe` (`RESULT: OK`). `meta.json` says Linux/glibc and MSM KMD,
 which is what this artefact is.
 
+## Provenance of `27.0.0-devel-p75` (published 2026-12-10)
+
+https://github.com/keks2293/turnip-patches/releases/tag/27.0.0-devel-p75
+
+The p74 stack plus exactly one patch, `0080`: `vkCmdBeginRendering` synthesises a framebuffer and
+runs `tu_framebuffer_init_tiling_config()` over it, which walks every candidate tile width up to the
+framebuffer width for each gmem layout and then builds the pipes and binning for the grid it picked -
+what a static render pass pays once per `VkFramebuffer`. The dynamic framebuffer is a command-buffer
+member, so inside one command buffer that walk repeats on inputs that have not moved. The patch
+remembers those inputs next to it and skips the walk while they are unchanged. Grounds and the whole
+argument: `results/dynamic-begin-tile-search-0080.log`.
+
+| field | value |
+|---|---|
+| library | `f042d92fc090eb205710dfcfa5127d4af758e751f83adb4ec79a7835d5eb18a0`, 11 228 248 bytes |
+| identity | Mesa `27.0.0-devel (git-5bb35d34cd)`, base `adb5358d556`, aarch64 + MSM KMD |
+| line | `release-27.0.0-p75` @ `5bb35d34cd5a658bebcf8da12041466a401aaaf2`, tree `9b8b3288eff91e3de8612a3b051aea1c87314537` |
+| stack | 47 files, sha256 `fe5aa826c4ddb05b8856c92cf7f7cef7f76c35d69b37e5c98db5dd63c195fe26` |
+| applied diff | `3f78d274f39268d4ba9ce404ea0448b375a8aa487a858d7330c5d8d8109a06cb`, 24 files, 3175 insertions, 575 deletions = the `tree-diff-sha256` `scripts/build-line.sh` recorded |
+| assets | zip `216132b30182c872aa5caa4cbe2efa56941c6d9850584b407851e77907413f4a`, source bundle `a6dacec8bf7b7185c3930d710952917c7d0931e9dd0f6b0123505fd4ac1129a9` |
+
+`0080` is appended at the end of `patches/RELEASE-STACK.txt`, which is already in sorted order, so the
+recorded order and the sorted loop of `HOW-TO-APPLY.txt` are the same sequence. It edits
+`tu_setup_dynamic_framebuffer()` in `tu_device.cc`, which no other patch in the line touches, and adds
+one field to `tu_cmd_buffer.h`.
+
+What was run on these bytes (`results/test-p75-ship.log`): the probe battery, now 27 probes because
+`a740-dyn-tiling-memo-probe` joined it - 26 of 27 in the battery run and 27 of 27 on these bytes, the
+one failure again being `a740-sparse-unbind-probe` taking `VK_INCOMPLETE` from
+`vkEnumeratePhysicalDevices`, which gives `rc=0` three times in a row against this library; the curated
+953-case CTS list on both lines, 572 Pass / 0 Fail / 381 NotSupported with `no shared-case status
+changes`; a second clean build (`out/p75-rebuild`, fresh build dir) hashing to the same `.so`; and two
+proofs that the patch changes no command.
+
+The command proof, because the patch decides geometry the commands are derived from:
+`a740-rp-bench` with `FD_RD_DUMP`, shape 2, 16 draws, `TU_AUTOTUNE_ALGO=prefer_gmem`, sha256 of every
+`.rd` in submit order, p74 against p75 - `52bf7df8dba181a1 225a423d23767080 e9772f7db4b69b95
+e9772f7db4b69b95` at 1920x1080 on both arms, `e6c9b2c858b5e50b 948edc565eea5bbc 1799f0e1e74ca8fb
+1799f0e1e74ca8fb` at 3840x2160 on both, census unchanged at 2410 dwords and 8044 dwords. And a
+diagnostic build of the same patch (`trees/diag-0080eq`) that repeats the search into a copy on every
+hit and compares the whole `tiling[]` table plus the divisor watermark: 222 equal, 0 different across
+ten render-pass workloads. That comparison, not the pixel probe, is what carries the memo: a build
+with the extent and the layer count dropped from the key, which is unsound, still paints every pixel
+of the probe correctly, so the probe is a gate on the render passes and not the argument for the key
+(`results/dynamic-begin-tile-search-0080.log`, "What the pixel gate does not settle").
+
+The timing claim, and it is a CPU claim: `a740-cmd-cost-bench` kind `renderpass_dynamic`, one
+`vkCmdBeginRendering` + `vkCmdEndRendering` pair over a 1920x1080 colour attachment, pinned to one CPU
+core, 8 paired rounds, p74 against p75 - **1399.8 -> 796.9 ns per call pair, -602.9 ns (-43.1%), 8 of
+8 rounds negative**, base-side spread 109 ns. Two candidate-stage runs agree: -579.4 ns and -582.0 ns,
+8 of 8 each. In the same runs every other kind stays inside its own spread (`draw` 0.0,
+`draw_bind_pipeline` +6.5, `set_viewport` -6.5, `copy_buffer` -3.9, `renderpass` +3.8, `dispatch`
++2.6 ns). The search being removed was priced before anything changed, by calling it twice in a
+diagnostic build: +554.7 ns per begin, 8 of 8 rounds, which is most of the ~800 ns by which a dynamic
+pair was costing more than a static one at the same area.
+
+The GPU is asked for nothing different and the whole-cycle number agrees: `a740-rp-bench` shape 2 at
+1920x1080 with 16 draws, GPU pinned to 680 MHz, 6 rounds, `gpu_ns 274270 -> 274296` (+26 ns against a
+729 / 573 ns same-side spread) while `record_ns` goes 14818 -> 13490 and `begin_ns` 4115 -> 2995. In
+that run nothing, including `gpu_ns`, exceeds its own same-side spread, so what it establishes is
+"no GPU change"; the CPU number above is the one outside noise. No game frame is claimed.
+
+What was **not** re-run on these bytes, by decision of 2026-12-10: `scripts/tile-resolve-gate.sh`, the
+`a740-rp-bench RP_CHECK=1` frame hashes and the 94-case ship suite. The stack differs from the gated
+p71 line by six patches, and each carries its own gate. No Android artefact was built for p75: the
+patch is in code the Bionic build compiles, so an `android-p75` would carry it with only a build
+behind it.
+
+Both assets were re-downloaded after publishing and checked: the zip hashes to the `216132b30182...`
+above and the source bundle to `a6dacec8bf7b...`, `sha256sum -c SHA256SUMS-patches` inside the bundle
+passes on all 50 staged entries with no failure, the sorted loop in `HOW-TO-APPLY.txt` takes all 47
+patches with plain `git apply --check` (no `--3way`, no fuzz) and gives the `3f78d274f392...` diff with
+`git diff release-27.0.0-p75` empty, the `libvulkan_freedreno.so` extracted from the zip hashes to the
+`f042d92fc090...` of the built library, and that extracted library reports `deviceName = Turnip Adreno
+(TM) 740`, `apiVersion = 1.4.368`, `driverVersion = 26.99.99` and passes `a740-dyn-tiling-memo-probe`
+(`RESULT: PASS bad_bytes=0`), `a740-zero-draw-rp-probe` (`RESULT: OK`), `a740-sparse-unbind-probe`
+(`result=0`) and `a740-msaa-store-layers-probe` (`hash=7eccacea860c9703`). `meta.json` says Linux/glibc
+and MSM KMD, which is what this artefact is.
+
 ## The two Android releases of 2026-12-08 (`android-p68`, `android-p71`)
 
 The maintainer asked for an Android release as close as possible to what has been run on the device
 and for one of the current line, so both were built and published, from one recipe each and two
 different checkouts of this repository:
 
+| `27.0.0-devel-p74` | 10.12.2026 | published: the p73 stack plus `0074` (the per-pass samples counter of the render-mode estimator is dead traffic for a pass whose recorded draws never read their destination; -1.95% gpu_ns on the five-pass vehicle at a pinned clock, `results/samples-skip-rmw.log`), 46 patches, `.so` `b5ad7e55fc5a`, gate `results/test-p74-ship.log`. |
+| `27.0.0-devel-p75` | 10.12.2026 | published: the p74 stack plus `0080` (the tile-width search over the dynamic framebuffer ran on every `vkCmdBeginRendering`; memoized on every input the walk reads), 47 patches, `.so` `f042d92fc090`, -602.9 ns per dynamic `Begin`+`End` pair (-43.1%), GPU unchanged, command stream byte-identical, gate `results/test-p75-ship.log`. |
 | | `27.0.0-devel-android-p68` | `27.0.0-devel-android-p71` |
 |---|---|---|
 | composed from | `RELEASE-STACK.txt` at the tag `27.0.0-devel-p68` + `extras/android.txt` | `patches/RELEASE-STACK.txt` + `extras/android.txt` |
