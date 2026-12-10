@@ -1,0 +1,288 @@
+turnip: take the autotune render-pass buffers from one chunk per command buffer
+
+Every render pass of a tunable pass took its own 64-byte reservation from the autotune
+suballocator - one tu_suballoc_bo_alloc and one tu_suballoc_bo_free, each under two
+mutexes.  An in-driver map of the region prices that pair at 200-240 ns of the ~670 ns
+the autotune machinery adds to a tuned pass.
+
+Let the batch own the space instead: one vector of chunks from the same suballocator,
+handed out in sequence to the entries as 16-byte-aligned slots.  Chunks start at 512 B
+and grow geometrically to 32 KiB, because the number of render passes in a command
+buffer is not known when the first one is recorded, and a fixed chunk size larger than
+the working set would waste the tail of every 128 KiB suballocator BO.  rp_entry keeps
+map, iova and the batch instead of its own tu_suballoc_bo, and the batch gives the
+chunks back in process_entries(), before mark_inactive() - the point where the per-pass
+reservations used to be released, so nothing is held longer than before.
+
+Measured on an a740 at 680 MHz, p75 against this, tests/a740-cmd-cost-bench.c kind
+renderpass_draws (begin a pass, record viewport, scissor, pipeline, descriptor set, push
+constants, 4 draws, end): 2615.9 -> 2024.7 ns, median of the 8 paired deltas -622.4 ns
+(-23.8%), negative in 8 of 8 rounds.  No memory and no command stream: the suballocator
+makes the same two 128 KiB BOs, an atexit census of GEM objects is identical row for row
+(20 objects, autotune_suballoc 1 x 128 KiB), and RD dumps of rp-bench shapes 0/2/5 are
+identical but for the autotune metric addresses.  The neighbours move by -18 ns
+(renderpass) and -33 ns (renderpass_dynamic); the other kinds are flat.  CTS 953 smoke
+cases unchanged, probe battery 27 of 27.
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index b0049e8dc51..695ea1e4fc0 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -664,10 +664,11 @@ struct tu_autotune::rp_history_handle {
+  * given command buffer. */
+ struct tu_autotune::rp_entry {
+  private:
+-   struct tu_device *device;
++   struct tu_device *device; /* For the register selection of the timestamp writes. */
+ 
+-   struct tu_suballoc_bo bo;
+-   uint8_t *map; /* A direct pointer to the BO's CPU mapping. */
++   uint8_t *map; /* A direct pointer to the chunk this entry lives in. */
++   uint64_t iova; /* The IOVA of that chunk position. */
++   rp_entry_batch *batch;
+ 
+    static_assert(alignof(rp_gpu_data) == 16);
+    static_assert(offsetof(rp_gpu_data, samples_start) == 0);
+@@ -681,18 +682,16 @@ struct tu_autotune::rp_entry {
+    uint32_t tile_count;
+    uint32_t draw_count;
+ 
+-   rp_entry(struct tu_device *device, rp_history_handle &&history, config_t config, uint32_t draw_count)
+-       : device(device), map(nullptr), history(std::move(history)), config(config), draw_count(draw_count)
++   rp_entry(rp_entry_batch *batch, rp_history_handle &&history, config_t config, uint32_t draw_count)
++       : device(batch->device), map(nullptr), iova(0), batch(batch),
++         history(std::move(history)), config(config), draw_count(draw_count)
+    {
+    }
+ 
+-   ~rp_entry()
+-   {
+-      if (map) {
+-         std::scoped_lock lock(device->autotune->suballoc_mutex);
+-         tu_suballoc_bo_free(&device->autotune->suballoc, &bo);
+-      }
+-   }
++   /* The reservation is owned by the batch, which outlives every entry of it, so there is nothing
++    * to release here.
++    */
++   ~rp_entry() = default;
+ 
+    /* Disable the copy/move operators as that shouldn't be done. */
+    rp_entry(const rp_entry &) = delete;
+@@ -704,16 +703,15 @@ struct tu_autotune::rp_entry {
+    {
+       this->sysmem = sysmem;
+       this->tile_count = tile_count;
+-      size_t total_size = sizeof(rp_gpu_data) + (tile_count * sizeof(tile_gpu_data));
+ 
+-      std::scoped_lock lock(device->autotune->suballoc_mutex);
+-      VkResult result = tu_suballoc_bo_alloc(&bo, &device->autotune->suballoc, total_size, alignof(rp_gpu_data));
+-      if (result != VK_SUCCESS) {
+-         mesa_loge("Failed to allocate BO for autotune rp_entry: %u", result);
++      const size_t total_size = sizeof(rp_gpu_data) + (tile_count * sizeof(tile_gpu_data));
++
++      map = batch->reserve((uint32_t) total_size, &iova);
++      if (!map) {
++         mesa_loge("Failed to allocate BO for autotune rp_entry");
+          return;
+       }
+ 
+-      map = static_cast<uint8_t *>(tu_suballoc_bo_map(&bo));
+       memset(map, 0, total_size);
+    }
+ 
+@@ -828,22 +826,22 @@ struct tu_autotune::rp_entry {
+ 
+    void emit_binning_start(struct tu_cs *cs)
+    {
+-      assert(map && bo.iova);
++      assert(map && iova);
+       if (config.test(metric_flag::TS))
+-         emit_metric_timestamp(cs, bo.iova + offsetof(rp_gpu_data, ts_binning_start));
++         emit_metric_timestamp(cs, iova + offsetof(rp_gpu_data, ts_binning_start));
+    }
+ 
+    void emit_binning_end(struct tu_cs *cs)
+    {
+-      assert(map && bo.iova);
++      assert(map && iova);
+       if (config.test(metric_flag::TS))
+-         emit_metric_timestamp(cs, bo.iova + offsetof(rp_gpu_data, ts_binning_end));
++         emit_metric_timestamp(cs, iova + offsetof(rp_gpu_data, ts_binning_end));
+    }
+ 
+    void emit_rp_start(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+    {
+-      assert(map && bo.iova);
+-      uint64_t bo_iova = bo.iova;
++      assert(map && iova);
++      uint64_t bo_iova = iova;
+       if (config.test(metric_flag::SAMPLES))
+          emit_metric_samples_start(cmd, cs, bo_iova + offsetof(rp_gpu_data, samples_start));
+ 
+@@ -853,8 +851,8 @@ struct tu_autotune::rp_entry {
+ 
+    void emit_rp_end(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+    {
+-      assert(map && bo.iova);
+-      uint64_t bo_iova = bo.iova;
++      assert(map && iova);
++      uint64_t bo_iova = iova;
+       if (config.test(metric_flag::SAMPLES))
+          emit_metric_samples_end(cmd, cs, bo_iova + offsetof(rp_gpu_data, samples_start),
+                                  bo_iova + offsetof(rp_gpu_data, samples_end));
+@@ -865,20 +863,20 @@ struct tu_autotune::rp_entry {
+ 
+    void emit_tile_start(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint32_t tile_index)
+    {
+-      assert(map && bo.iova);
++      assert(map && iova);
+       assert(!sysmem);
+       assert(tile_index < tile_count);
+       if (config.test(metric_flag::TS_TILE))
+-         emit_metric_timestamp(cs, bo.iova + tile_gpu_data::offset(tile_index) + offsetof(tile_gpu_data, ts_start));
++         emit_metric_timestamp(cs, iova + tile_gpu_data::offset(tile_index) + offsetof(tile_gpu_data, ts_start));
+    }
+ 
+    void emit_tile_end(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint32_t tile_index)
+    {
+-      assert(map && bo.iova);
++      assert(map && iova);
+       assert(!sysmem);
+       assert(tile_index < tile_count);
+       if (config.test(metric_flag::TS_TILE))
+-         emit_metric_timestamp(cs, bo.iova + tile_gpu_data::offset(tile_index) + offsetof(tile_gpu_data, ts_end));
++         emit_metric_timestamp(cs, iova + tile_gpu_data::offset(tile_index) + offsetof(tile_gpu_data, ts_end));
+    }
+ };
+ 
+@@ -921,10 +919,71 @@ tu_autotune::rp_batch_preempt_latency::get_gpu_data()
+ }
+ 
+ tu_autotune::rp_entry_batch::rp_entry_batch(struct tu_device *device, bool track_preempt_latency)
+-    : active(false), fence(0), entries(), preempt_latency(device, track_preempt_latency)
++    : active(false), fence(0), entries(), preempt_latency(device, track_preempt_latency), device(device),
++      chunk_map(nullptr), chunk_iova(0), chunk_size(0), chunk_next(0)
+ {
+ }
+ 
++/* Chunks grow geometrically: 512 B, then 1 KiB, 2 KiB, ...  The number of render passes in a
++ * command buffer is not known when the first one is recorded, and the suballocator hands out of a
++ * 128 KiB BO, so a fixed chunk size larger than the working set would waste the tail of every BO
++ * and bring back the BO churn this is meant to avoid.  512 B is eight passes.
++ */
++static constexpr uint32_t TU_AUTOTUNE_CHUNK_MIN = 512;
++static constexpr uint32_t TU_AUTOTUNE_CHUNK_MAX = 32 * 1024;
++
++tu_autotune::rp_entry_batch::~rp_entry_batch()
++{
++   release_chunks();
++}
++
++void
++tu_autotune::rp_entry_batch::release_chunks()
++{
++   if (chunks.empty())
++      return;
++
++   std::scoped_lock lock(device->autotune->suballoc_mutex);
++   for (struct tu_suballoc_bo &chunk : chunks)
++      tu_suballoc_bo_free(&device->autotune->suballoc, &chunk);
++   chunks.clear();
++   chunk_map = nullptr;
++   chunk_iova = 0;
++   chunk_size = 0;
++   chunk_next = 0;
++}
++
++uint8_t *
++tu_autotune::rp_entry_batch::reserve(uint32_t size, uint64_t *iova_out)
++{
++   const uint32_t offset = align(chunk_next, alignof(rp_gpu_data));
++   if (offset + size > chunk_size) {
++      const uint32_t want =
++         chunks.empty() ? TU_AUTOTUNE_CHUNK_MIN : MIN2(chunk_size * 2, TU_AUTOTUNE_CHUNK_MAX);
++      struct tu_suballoc_bo chunk;
++      {
++         std::scoped_lock lock(device->autotune->suballoc_mutex);
++         VkResult result = tu_suballoc_bo_alloc(&chunk, &device->autotune->suballoc,
++                                                MAX2(want, size), alignof(rp_gpu_data));
++         if (result != VK_SUCCESS)
++            return nullptr;
++      }
++
++      uint8_t *map = static_cast<uint8_t *>(tu_suballoc_bo_map(&chunk));
++      assert(map);
++      chunks.push_back(chunk);
++      chunk_map = map;
++      chunk_iova = chunk.iova;
++      chunk_size = chunk.size;
++      chunk_next = 0;
++   }
++
++   const uint32_t at = align(chunk_next, alignof(rp_gpu_data));
++   chunk_next = at + size;
++   *iova_out = chunk_iova + at;
++   return chunk_map + at;
++}
++
+ bool
+ tu_autotune::rp_entry_batch::requires_processing() const
+ {
+@@ -1856,6 +1915,12 @@ tu_autotune::process_entries()
+       for (auto &entry : batch->entries)
+          entry->history->process(*entry, *this);
+ 
++      /* The entries' GPU-visible space goes back here, not when the batch object dies: a command
++       * buffer keeps its batch until it is reset or destroyed, and holding the reservations that
++       * long keeps the suballocator churning BOs.
++       */
++      batch->release_chunks();
++
+       batch->mark_inactive();
+       active_batches.pop_front();
+    }
+@@ -2064,7 +2129,8 @@ tu_autotune::cmd_buf_ctx::attach_rp_entry(struct tu_device *device,
+                                           uint32_t drawcall_count)
+ {
+    std::unique_ptr<rp_entry> &new_entry =
+-      batch->entries.emplace_back(std::make_unique<rp_entry>(device, std::move(history), config, drawcall_count));
++      batch->entries.emplace_back(
++         std::make_unique<rp_entry>(batch.get(), std::move(history), config, drawcall_count));
+    return new_entry.get();
+ }
+ 
+diff --git a/src/freedreno/vulkan/tu_autotune.h b/src/freedreno/vulkan/tu_autotune.h
+index d4c986b58a5..6b990af5432 100644
+--- a/src/freedreno/vulkan/tu_autotune.h
++++ b/src/freedreno/vulkan/tu_autotune.h
+@@ -135,7 +135,30 @@ struct tu_autotune {
+ 
+       rp_batch_preempt_latency preempt_latency;
+ 
++      /* Space the GPU writes back for this command buffer's entries.  One reservation from the
++       * autotune suballocator per chunk, handed out in sequence to the entries, rather than one
++       * reservation and one lock pair per render pass: 64 bytes each, and a pass is recorded in
++       * about 700 ns of autotune work of which the reservation is about 200 ns
++       * (results/autotune-pass-map-p75.log).  The chunk outlives no entry - the batch is what owns
++       * the entries - so this does not extend how long the BO is held.
++       */
++      struct tu_device *device;
++      std::vector<struct tu_suballoc_bo> chunks;
++      uint8_t *chunk_map;
++      uint64_t chunk_iova;
++      uint32_t chunk_size, chunk_next;
++
++      uint8_t *reserve(uint32_t size, uint64_t *iova);
++
++      /* Give the chunks back once the batch's results have been read.  This is the point where the
++       * per-pass reservations used to be released, one per entry, and releasing them later than here
++       * keeps the suballocator from starting a new BO every command buffer: measured, a batch held
++       * until its command buffer is destroyed costs 9.5 MiB over 30 rp-bench cycles.
++       */
++      void release_chunks();
++
+       rp_entry_batch(struct tu_device *device, bool track_preempt_latency);
++      ~rp_entry_batch();
+ 
+       /* Disable the copy/move to avoid performance hazards. */
+       rp_entry_batch(const rp_entry_batch &) = delete;

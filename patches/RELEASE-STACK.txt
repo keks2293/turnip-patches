@@ -75,3 +75,4 @@
 0075-turnip-sparse-unbind-report-guard.patch
 0077-turnip-sparse-image-unbind-guard.patch
 0080-turnip-keep-dynamic-framebuffer-tile-search.patch
+0083-turnip-one-chunk-of-autotune-render-pass-buffers-per-command-buffer.patch
