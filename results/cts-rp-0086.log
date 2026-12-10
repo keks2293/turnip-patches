@@ -1,0 +1,120 @@
+================================================================================
+Correctness gate for candidate 0086: the render-pass family, 81 952 cases on both
+arms, no case changes its verdict.
+================================================================================
+Date: 2026-12-11.  Machine: A740 (RK, aarch64), Vulkan CTS 1.4.x release
+`05ca62dcffe1353d8e058a6a9d759e3fa1007449`, `deqp-vk`, headless pbuffer, base seed 0.
+
+Candidate: out/cand-0086, `libvulkan_freedreno.so` sha256
+c1a21585f637d4db29f237c34bb0fb149450d1cc9fe4eb5b5cfce5b7fa1d1a14, ident
+git-7338080d0f (branch cand-0086, tip 1e840f3ee34 which differs from the built
+commit in comment lines only).  Patch:
+`patches/candidate/0086-turnip-unsampled-rp-no-history.patch`, record
+`results/autotune-unsampled-0086.log`.
+Baseline: out/p76-line2, `libvulkan_freedreno.so` sha256
+e49970aa5eff9f079a07f81d3cd9a35d968c68f9d196b64186efb8829a0228e6, the shipped
+release-27.0.0-p76 bytes.
+
+--------------------------------------------------------------------------------
+1. Why this case set, and not the one the line usually uses
+--------------------------------------------------------------------------------
+The line's usual gate is the 953-case smoke file
+`/var/home/armada/opencode/cts/caselists/selected-a740.txt` (sha256
+de3c38dc23cb4e6b170da3f69c3e0ff01c320df37884edd6ed79219ce0bc45f6).  That file
+contains no render-pass case at all: `scripts/select-cts-cases.py` asked for the
+prefix `dEQP-VK.renderpass.` and this CTS names the render-pass root
+`renderpasses` (`vktTestPackage.cpp:1461`,
+`addRootChild("renderpasses", m_caseListFilter, createRenderPassesTests)`), whose
+children are `renderpass1`, `renderpass2`, `dynamic_rendering` and
+`input_attachment_indices` (`renderpass/vktRenderPassTests.cpp:8915-8921`).  The
+empty result was recorded as "the `renderpass` prefix had no exported matches" in
+`docs/a740-cts-bench-validation.md` on 2026-11-30; the cause is the name, and the
+rule is fixed there and in the script.
+
+For a candidate that changes what a render pass does, the family is the gate, so it
+was run as a pattern:
+
+    CASES="dEQP-VK.renderpasses*"
+    ICD=/var/home/armada/opencode/out/cand-0086/freedreno_icd.hostout.json LABEL=rp-0086 \
+      OUTDIR=results/raw/cts-rp-0086 scripts/run-cts.sh
+    ICD=/var/home/armada/opencode/out/p76-line2/freedreno_icd.hostout.json LABEL=rp-p76-line \
+      OUTDIR=results/raw/cts-rp-p76-line scripts/run-cts.sh
+
+A quirk found while sizing the set: `--deqp-runmode=txt-caselist` combined with
+`--deqp-case` writes a header and zero `TEST:` lines in this build, for any
+pattern, so a filtered export - the input `scripts/select-cts-cases.py` reads -
+cannot be produced that way.
+
+--------------------------------------------------------------------------------
+2. Totals, and the per-case diff
+--------------------------------------------------------------------------------
+Both arms ran to `DONE!` with 81 952 cases.
+
+    subfamily                                      cases   Pass  Fail  NotSupported
+    dEQP-VK.renderpasses.dynamic_rendering         29290  20964    14          8312
+    dEQP-VK.renderpasses.renderpass1               19798  18951     0           847
+    dEQP-VK.renderpasses.renderpass2               32680  13863     8         18809
+    dEQP-VK.renderpasses.input_attachment_indices     184      0     0           184
+    total                                          81952  53778    22         28152
+
+The two arms agree on every number, and they agree case by case:
+
+    cases cand=81952 base=81952; only-cand=0; only-base=0; status changes=0
+    fails cand=22 base=22, identical sets
+
+Raw: `results/raw/cts-rp-0086/rp-0086.qpa` + `.stdout.log`,
+`results/raw/cts-rp-p76-line/rp-p76-line.qpa` + `.stdout.log`, the diff
+`results/raw/gates-0086/cts-rp-diff.txt`.
+
+The 22 failures are one class, present identically on the p76 line:
+`*.fragment_density_map.*_views.render[_copy].density_formula.1_sample.static_subsampled_4_4`,
+14 under `dynamic_rendering` and 8 under `renderpass2`.  That is the
+VK_EXT_fragment_density_map subsampled-shading path, not the render-mode decision
+0086 touches, and it is not a new verdict: the same 22 case names fail on the
+baseline arm.
+
+--------------------------------------------------------------------------------
+3. The other coverage the same candidate got
+--------------------------------------------------------------------------------
+Probe battery (`scripts/probe-battery.sh`, out/cand-0086): 27 of 27 PASS,
+`results/raw/probes-0086/cand-0086.txt`.
+
+The wide default-pattern set of `scripts/run-cts.sh`
+(`dEQP-VK.api.command_buffers.*`, `api.copy_and_blit.*`, `image.*`,
+`synchronization.*`) was run on out/cand-0086 by accident - a
+`CASEFILE=…; … scripts/run-cts.sh` line sets a shell variable without exporting it,
+so the script fell back to its default patterns - and it is reported as what it is.
+379 276 cases: Pass 179 565, Failed 93,
+NotSupported 199 618.  All 93 are the
+`dEQP-VK.image.mutable.*_texture_format_list` class already recorded on the p75 line
+(`results/autotune-chunk-0083.log`), so the candidate adds no failure class there.
+Raw: `results/raw/cts-wide-0086/`.
+
+The 953-case smoke set and the same wide set against the shipped bytes close the
+pair:
+
+    smoke 953:  cases 953 / 953, status changes 0, Fail 0 on both arms
+                (Pass 572, NotSupported 381 - the same totals `results/cts-0050-targeted.log` reports)
+    wide 379 276: cases 379 276 / 379 276, status changes 0,
+                Fail 93 on both arms, identical sets, all 93 in `dEQP-VK.image.mutable.*`
+
+Raw: `results/raw/cts-smoke-0086/`, `results/raw/cts-smoke-p76-line/`,
+`results/raw/cts-wide-p76-line/`, the diffs
+`results/raw/gates-0086/cts-wide-smoke-diff.txt`.
+
+One raw directory is junk and stays only until the disk is needed:
+`results/raw/cts-wide-p76-line-partial/` (697 MB) is the first, aborted attempt at the
+same wide baseline arm, stopped when the wrong case set was noticed.  Nothing cites it.
+
+--------------------------------------------------------------------------------
+4. Verdict
+--------------------------------------------------------------------------------
+The gate that covers this change is green: the render-pass family is 81 952 cases
+wide, and not one of them changes verdict between the shipped p76 bytes and 0086,
+including the `renderpass2` and `dynamic_rendering` subfamilies that exercise
+suspend/resume, input attachments and secondary command buffers.
+
+The two sets that cover the rest of what the candidate touches are green the same
+way: 379 276 cases of command buffers, copy/blit, image and synchronization, and the
+953-case smoke set the line usually gates on - 462 181 cases in total across the
+three sets, 0 status changes, and every failure already present on the baseline.

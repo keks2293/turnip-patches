@@ -1840,8 +1840,22 @@ arithmetic predicts: 5 passes per cycle x 513 ns against a 32 552 ns spread.  Th
 probe pair points the other way on `record_ns` and is not attributable to this change; that
 is why the record reads the one-library pair.
 
-Record: `results/autotune-unsampled-0086.log`.  Kept a candidate: no CTS correctness run for
-it yet, and the release line's rule is a gate before a patch joins the stack.  Two scripts
-came out of the line and stay: `scripts/rp-cs-unsampled-identity.py` (compare decoded streams
-with the pass' metric packets removed, `REUSE_TXT=1` to re-use a decode) and `BASE_ENV` /
+Record: `results/autotune-unsampled-0086.log`, correctness gate
+`results/cts-rp-0086.log`.  Kept a candidate, correctness-gated: 462 181 CTS cases
+against the shipped p76 bytes, compared case by case, no status change and the same
+failure sets on both arms (22 `fragment_density_map`/`static_subsampled_4_4`, 93
+`image.mutable.*_texture_format_list`), probes 27/27.  Only the release step - putting
+the file into `patches/RELEASE-STACK.txt` and rebuilding the line - is left, and that is
+a release decision, not a missing measurement.
+
+Finding the gate needed exposed a hole in the gate itself.  The 953-case smoke file the
+line ships its candidates against has no render-pass case: `scripts/select-cts-cases.py`
+asked for `dEQP-VK.renderpass.`, while this CTS registers the root as `renderpasses`
+(`vktTestPackage.cpp:1461`) with children `renderpass1`, `renderpass2`,
+`dynamic_rendering` and `input_attachment_indices` - 81 952 cases, more than any set the
+line has run for a render-pass candidate.  The rule is fixed to select all three children,
+and the cause is written where the empty result was written
+(`docs/a740-cts-bench-validation.md`).  Two scripts came out of the line and stay:
+`scripts/rp-cs-unsampled-identity.py` (compare decoded streams with the pass' metric
+packets removed, `REUSE_TXT=1` to re-use a decode) and `BASE_ENV` /
 `CAND_ENV` in `scripts/run-cmd-cost-ab.sh`.

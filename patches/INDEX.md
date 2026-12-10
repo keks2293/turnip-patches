@@ -136,7 +136,7 @@ the `numbers its own header names` column points at them.
 | **0076-turnip-query-wait-sleep** | wait_for_available() polled the availability bit with no delay and no sleep until a five second | yes | `08f2049767a`; — | `results/query-wait-spin-0076.log` `tests/a740-query-wait-spin-probe.c` |
 | **0078-turnip-draw-state-noop-groups** | Draw state entries that cannot change the group table | yes | `9c5eee34b0b`; — | `results/draw-state-noop-0078.log` `results/draw-state-shader-groups-0079.log` |
 | **0079-turnip-draw-state-shader-groups** | Draw state entries for shader stages a pipeline has no shader for | after `0023` | `64682bfea6`; — | `results/draw-state-shader-groups-0079.log` |
-| **0086-turnip-unsampled-rp-no-history** | An unsampled render pass answers from the model, without its history | after `0074` | `d1d3dae9546`; — | `results/autotune-unsampled-0086.log` `scripts/rp-cs-unsampled-identity.py` `scripts/rp-unsampled-mode-check.sh` `tests/a740-cmd-cost-bench.c` |
+| **0086-turnip-unsampled-rp-no-history** | An unsampled render pass answers from the model, without its history | after `0074` | `d1d3dae9546`; — | `results/autotune-unsampled-0086.log` `results/cts-rp-0086.log` `scripts/rp-cs-unsampled-identity.py` `scripts/rp-unsampled-mode-check.sh` |
 
 A candidate that names another line is a file kept as it was measured: that commit is the tree it was written against, so the `applies onto the base` column is the answer to "what has to happen before this can be measured again" - most of them need nothing beyond a prefix of the release set, and the one marked `not on this base` needs its hunks redone.
 

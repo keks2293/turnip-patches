@@ -45,11 +45,18 @@ at shape 0, 387 us at shape 3, 5.60 ms at shape 5); on the probe the saving keep
 own spread, and the two-build probe pair, which differs in more than this change, points up on
 `record_ns` and is not attributable.
 
-Kept a candidate: the per-command price is resolved and the decision is neutral by gate, but no CTS
-correctness run has been made for it, which is what the release line requires before a patch joins
-the stack.
+Kept a candidate, and now correctness-gated.  462 181 CTS cases were run against the shipped
+p76 bytes and against this candidate and compared case by case: the render-pass family
+(`dEQP-VK.renderpasses*`, 81 952 cases - the family the line's 953-case smoke set does not
+contain, because this CTS names the root `renderpasses`), the run-cts.sh default patterns
+(379 276 cases of command buffers, copy/blit, image and synchronization) and the 953-case smoke
+set itself.  No shared case changes status on any of the three; the 22
+`fragment_density_map` / `static_subsampled_4_4` failures and the 93
+`dEQP-VK.image.mutable.*_texture_format_list` failures are the same case names on both
+arms.  Probe battery 27 of 27 PASS.  The release step
+that adds it to `patches/RELEASE-STACK.txt` has not been taken.
 
-Evidence: results/autotune-unsampled-0086.log
+Evidence: results/autotune-unsampled-0086.log, results/cts-rp-0086.log
 Source base: d1d3dae9546 (release-27.0.0-p76).  Built as git-7338080d0f; the branch tip 1e840f3ee3
 differs from that commit in comment lines only.
 diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc

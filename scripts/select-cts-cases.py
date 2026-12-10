@@ -24,7 +24,12 @@ RULES = [
     ("dEQP-VK.synchronization.implicit.", 50),
     ("dEQP-VK.synchronization.op.", 50),
     ("dEQP-VK.multiview.", 40),
-    ("dEQP-VK.renderpass.", 50),
+    # Not "dEQP-VK.renderpass.": this CTS names the render-pass root `renderpasses`
+    # (vktTestPackage.cpp:1461), so that prefix matched nothing and the case file
+    # shipped with no render-pass coverage. See docs/a740-cts-bench-validation.md.
+    ("dEQP-VK.renderpasses.renderpass1.", 60),
+    ("dEQP-VK.renderpasses.renderpass2.", 60),
+    ("dEQP-VK.renderpasses.dynamic_rendering.", 60),
 ]
 
 

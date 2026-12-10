@@ -26,6 +26,19 @@ export. The prefixes cover the touched paths: `api.command_buffers`,
 `api.image_clearing`, `synchronization`, and `multiview`. The `renderpass`
 prefix had no exported matches and adds no cases here.
 
+Why it had no matches, settled on 2026-12-11 while gating 0086: this CTS names the
+render-pass root `renderpasses`, not `renderpass` (`vktTestPackage.cpp:1461`,
+`addRootChild("renderpasses", m_caseListFilter, createRenderPassesTests)`), whose
+children are `renderpass1`, `renderpass2` and `dynamic_rendering`
+(`renderpass/vktRenderPassTests.cpp:8915-8921`). A bounded 300 s probe of
+`dEQP-VK.renderpasses*` started 26 185 cases before its timeout, so the family is
+tens of thousands of cases. So the 953-case smoke set carries no render-pass
+coverage at all, and a render-pass candidate needs the `dEQP-VK.renderpasses*`
+pattern run beside it. One quirk of this `deqp-vk` build, measured:
+`--deqp-runmode=txt-caselist` together with `--deqp-case` exports zero `TEST:`
+lines for any pattern, so the filtered export
+`scripts/select-cts-cases.py` reads cannot be produced that way.
+
 `scripts/run-cts.sh` was run from the `deqp-vk` directory with the candidate
 ICD via `VK_DRIVER_FILES`/`VK_ICD_FILENAMES`, base seed 0, pbuffer surface,
 hidden visibility, and video tests disabled.

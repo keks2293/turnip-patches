@@ -255,11 +255,39 @@ render pass that records draws (-24.9%, 8/8 rounds, spread 216.2), and -606.8 ns
 against the shipped bytes.  The GPU is flat.  On the probe the saving is real in
 sign and smaller than the probe's resolution.
 
-Kept a candidate, not shipped: no CTS run over the render-pass subset has been made
-for 0086, and the release line's rule is a correctness gate before a patch joins
-the stack.  The next step for it is that gate (`scripts/run-cts*.sh`, the 953-case
-targeted subset used by the 0030 line), then a decision about shipping with a
-per-render-pass CPU saving of ~500 ns and a flat GPU.
+Probe battery on out/cand-0086 (`scripts/probe-battery.sh`): 27 of 27 PASS, raw
+`results/raw/probes-0086/cand-0086.txt`.
+
+Correctness, `results/cts-rp-0086.log`.  The set the line usually gates on does not
+cover this change, and finding that out was part of the gate: the 953-case smoke file
+(`cts/caselists/selected-a740.txt`) contains no render-pass case, because this CTS
+names the render-pass root `renderpasses` (`vktTestPackage.cpp:1461`) while
+`scripts/select-cts-cases.py` asked for `dEQP-VK.renderpass.`.  The rule is fixed and
+the cause is recorded in `docs/a740-cts-bench-validation.md`.  Three sets were run
+against the shipped p76 bytes and against out/cand-0086 and compared case by case:
+
+    dEQP-VK.renderpasses*        81 952 cases  Pass 53 778, Fail 22, NotSupported 28 152
+    the script's default patterns 379 276 cases  Pass 179 565, Fail 93, NotSupported 199 618
+    the 953-case smoke file           953 cases  Pass 572, Fail 0, NotSupported 381
+
+462 181 cases, and on every one of them the two arms answer the same: no shared case
+changes status, no case appears on one arm only.  The failures are pre-existing and
+identical on both arms - 22 `*.fragment_density_map.*.static_subsampled_4_4` (the
+VK_EXT_fragment_density_map path) and 93
+`dEQP-VK.image.mutable.*_texture_format_list`, the class `results/autotune-chunk-0083.log`
+already reports for the p75 line.
+
+Kept a candidate, and now gated: what stood between 0086 and the release line was a
+correctness gate, and it is green.  The mechanism is already shipped one step
+narrower - `0073` answers a draw-free render pass without the autotuner and `0074`
+ships the samples gate whose quantity this candidate's guard reads - so what 0086
+adds to the stack is a per-render-pass CPU saving of ~500 ns at a flat GPU, not a new
+kind of behaviour.  The apply test places it after `0074`
+(`patches/INDEX.md`), and it was built on `d1d3dae9546`, so shipping it means the
+release step of `docs/release.md`: add
+`patches/candidate/0086-turnip-unsampled-rp-no-history.patch` to
+`patches/RELEASE-STACK.txt`, rebuild, re-check the assets.  That step has not been
+done here.
 
 Side effect of the same measurement line: `scripts/run-cmd-cost-ab.sh` now takes
 `BASE_ENV`/`CAND_ENV`, which is what made pair B possible;
