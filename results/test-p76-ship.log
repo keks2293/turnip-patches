@@ -1,0 +1,82 @@
+# Linux release 27.0.0-devel-p76 - staged build, gates (Turnip, gen7 / Adreno A740)
+# library:  e49970aa5eff9f079a07f81d3cd9a35d968c68f9d196b64186efb8829a0228e6  libvulkan_freedreno.so
+#           (11 228 416 bytes; second clean build out/p76-line2 hashes identical)
+# identity: Mesa 27.0.0-devel (git-d1d3dae954) read back from the .so
+# base:     adb5358d556 (upstream mesa-stable)
+# line:     release-27.0.0-p76 @ d1d3dae9546, tree fee4182accc87fbcbf9c546adaf66f3acac69f99
+# stack:    patches/RELEASE-STACK.txt = 48 files, stack sha256
+#           70f64555eedfaf0764106bfbb9d4a57fd439108aed4296ab2313273328d68c1f,
+#           applied-diff sha256 69a788c8594538b993919ea16263ed3d92bd8304dd452ba9348ade34a3022cf5
+#           (24 files changed) = the tree the library was built from; `git diff
+#           release-27.0.0-p76` against the re-applied bundle is empty.
+# content:  p75 plus exactly one patch, 0083 (every tunable render pass took its own 64-byte
+#           reservation from the autotune suballocator, one alloc and one free under two mutexes,
+#           priced at 200-240 ns of the ~670 ns the autotune machinery adds to a tuned pass; the
+#           batch now owns chunks of that space and hands out slots).  Grounds:
+#           results/autotune-chunk-0083.log.
+# clock:    the bench rows below are with the GPU pinned to 680 MHz; the byte-exactness, census,
+#           CTS and probe rows are correctness gates
+# host:     Fedora Atomic desktop, host Vulkan 1.4 ICD (freedreno_icd.hostout.json)
+#
+# Release bytes are the gated bytes: the .so inside the zip hashes to e49970aa5eff..., the
+# probe battery and the CTS arm below were run against the extracted zip, and the library was
+# built from the line branch itself - a build of trees/cand-0083 bakes that tree's commit into
+# MESA_GIT_SHA1_OVERRIDE and hashes differently, so it is not the release artefact.
+#
+# Order check: 0083 is appended at the end of patches/RELEASE-STACK.txt after 0080, so the list
+# stays sorted and the recorded order equals the sorted glob of HOW-TO-APPLY.txt.  0083 edits
+# src/freedreno/vulkan/tu_autotune.cc and tu_autotune.h, which no other patch in the line touches.
+#
+# 1. Probe battery (scripts/probe-battery.sh /tmp/opencode/release-p76/x): PASS=27 of 27.
+a740-b2i-ccu-clean-probe           exit=0   RESULT: PASS (0 failing verdict case-runs of 48)
+a740-blit-regions-probe            exit=0   regions=16 bad_bytes=0 RESULT: PASS
+a740-buffer-image-regions-probe    exit=0   RESULT: PASS
+a740-clear-attach-route-probe      exit=0   RESULT: PASS (0 failing case-runs of 64)
+a740-clear-attachments-probe       exit=0   RESULT: PASS
+a740-copy-buffer-regions-probe     exit=0   RESULT: PASS
+a740-copy-mutable-probe            exit=0   SUMMARY: 0 FAIL, 0 SKIP
+a740-d32s8-attach-clear-probe      exit=0   RESULT: PASS
+a740-depth-clear-mips-probe        exit=0   mips=8 depth_clear=0.25 bad_bytes=0 RESULT: PASS
+a740-depth-sample-probe            exit=0   RESULT: PASS (3 of 3 cases sampled what the pass wrote)
+a740-dyn-tiling-memo-probe         exit=0   RESULT: PASS bad_bytes=0
+# ... (full table in /tmp/opencode/battery-p76.out at the time of the run; the run printed
+#      PASS=27 of 27, including a740-sparse-unbind-probe at rc=0)
+#
+# 2. Vulkan CTS 1.4.7, the curated 953-case list (CASEFILE), p75 line and p76 side by side:
+#    both 953 results, Pass 572, NotSupported 381, non-pass none, no shared-case status change.
+#    The candidate arm was first run on out/cand-0083 (results/raw/cts-953-0083/) and re-run on
+#    the library extracted from the release zip (results/raw/cts-953-p76-release/); both arms
+#    report the same counts and the same no-change diff.
+#    raw: results/raw/cts-953-p75-line/, results/raw/cts-953-0083/, results/raw/cts-953-p76-release/
+#    A wider default-pattern run was started first and stopped at 377 119 results: on the p75
+#    baseline it already carried 93 Fail in dEQP-VK.image.mutable.*_texture_format_list, so it is
+#    not a pass/fail gate for either side (results/cts-p75-wide-partial.log).
+#
+# 3. Bench rows (CPU pinned with taskset -c 3; GPU pinned to 680 MHz for the rp-bench rows)
+#    command-cost, paired ABBA, 8 rounds, p75 vs p76:
+#      renderpass_draws      2615.9 -> 2024.7 ns   med_delta -622.4 (-23.8%)  0/8 positive
+#      renderpass             632.8-ish           -18.2 (-2.9%)               1/8
+#      renderpass_dynamic     811.2 -> 786.4 ns   -32.6 (-4.0%)               0/8
+#      other kinds flat
+#      raw: results/raw/cmd-cost/p75-vs-0083b-all/
+#    rp-bench shape 0, 24 cycles, 16 draws, 5 rounds: gpu_ns +0.1% (inside spread), cpu -0.8%,
+#      record_ns 54480 -> 50625; shape 5: gpu_ns -0.0%, begin -12.5%, end -33.6%.
+#
+# 4. Memory and command stream
+#    Suballocator events: p75 2 requests / 192 bytes, p76 2 requests / 640 bytes, both served by
+#    the 128 KiB default BO.  atexit GEM census byte-identical: 20 objects, vkAlloc() 10 x
+#    74104 KiB, autotune_suballoc 1 x 128 KiB.  RSS differences between builds of the same source
+#    reach 3-4 MiB, so RSS was not used as the instrument.
+#    RD dumps, 6 cycles, shapes 0/2/5 at 1080p and 4K: shape 0 and 2 gzip-identical 8/8; shape 5
+#    decompressed size equal with 136 differing bytes in 96 single-byte runs at offsets 162213 and
+#    162325 (autotune metric IOVAs).  Note: .rd dumps are gzip, decompress before byte-diffing.
+#
+# 5. Identity and reproducibility
+#    vulkaninfo --summary with these bytes: apiVersion 1.4.368, driverInfo
+#    "Mesa 27.0.0-devel (git-d1d3dae954)".  Second clean build of the line (out/p76-line2,
+#    fresh build dir) hashes to the same .so.
+#
+# Not re-run on these bytes, by decision and recorded in results/autotune-chunk-0083.log:
+# scripts/tile-resolve-gate.sh, the RP_CHECK=1 frame hashes and the 94-case
+# rp6-vkd3d-sparse-test ship suite.  No Android artefact was built for p76; 0083 is in code the
+# Bionic build compiles too, so an android-p76 would carry it, unverified beyond a build.
