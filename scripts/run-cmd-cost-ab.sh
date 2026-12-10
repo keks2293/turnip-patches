@@ -14,6 +14,9 @@
 #
 # Env: BENCH, BASE_ICD, CAND_ICD, ROUNDS (default 6), CORE (default 3: the bench is pinned so
 # a migration cannot set the number), OUTDIR, and CCB_ITERS / CCB_PER_CB / CCB_REPEATS.
+# BASE_ENV / CAND_ENV add per-arm environment, which is what makes the strongest arm pair - one
+# `.so` on both sides and the only difference a `TU_DEBUG` knob - possible here too.  Set both
+# ICDs to the same library for that.
 #
 # Each row carries the base arm's own min-to-max across rounds.  A delta inside that range is
 # not a result (docs/a740-code-audit-2026-12-01.md 12.6).
@@ -28,6 +31,8 @@ core="${CORE:-3}"
 iters="${CCB_ITERS:-2000}"
 per_cb="${CCB_PER_CB:-20}"
 reps="${CCB_REPEATS:-9}"
+base_env="${BASE_ENV:-}"
+cand_env="${CAND_ENV:-}"
 
 [[ -x "$bin" ]] || { echo "bench binary not found: $bin" >&2; exit 1; }
 [[ -f "$base" && -f "$cand" ]] || { echo "arm ICD missing" >&2; exit 1; }
@@ -35,8 +40,8 @@ reps="${CCB_REPEATS:-9}"
 outdir="${OUTDIR:-/tmp/opencode/cmd-cost-ab}"
 mkdir -p "$outdir"
 
-run() { # icd -> "kind=<name> <median>" lines
-    taskset -c "$core" env VK_DRIVER_FILES="$1" \
+run() { # icd, per-arm env -> "kind=<name> <median>" lines
+    taskset -c "$core" env VK_DRIVER_FILES="$1" ${2:-} \
         CCB_ITERS="$iters" CCB_PER_CB="$per_cb" CCB_REPEATS="$reps" \
         "$bin" | awk '/^kind=/ {name=$1; for (i = 1; i <= NF; i++) if ($i ~ /^median=/) {sub("median=", "", $i); print name, $i}}'
 }
@@ -48,8 +53,9 @@ kinds=""
 for ((r = 1; r <= rounds; r++)); do
     if (( r % 4 == 1 || r % 4 == 2 )); then pair=(base cand); else pair=(cand base); fi
     for arm in "${pair[@]}"; do
-        icd="$base"; [[ "$arm" == cand ]] && icd="$cand"
-        out="$(run "$icd")"
+        icd="$base"; armenv="$base_env"
+        if [[ "$arm" == cand ]]; then icd="$cand"; armenv="$cand_env"; fi
+        out="$(run "$icd" "$armenv")"
         printf '%s\n' "$out" > "$outdir/round${r}-${arm}.txt"
         while read -r kind median; do
             [[ -n "${vals[$kind]:-}" ]] || kinds="$kinds $kind"

@@ -1,0 +1,99 @@
+================================================================================
+Render-pass history in fewer cache lines. Candidate 0085: no price, hypothesis wrong.
+================================================================================
+Date: 2026-12-10.  Machine: A740 (RK, aarch64), Mesa 27.0.0-devel.
+Line: release-27.0.0-p76 (line @ d1d3dae9546).
+Base arm: out/p76-line2, library e49970aa5eff... (the shipped p76 bytes).
+Build under test: trees/cand-0085 @ 216db53c1c9, out/cand-0085, ident
+git-216db53c1c, library 337f85a0c0a0....
+
+--------------------------------------------------------------------------------
+1. The patch
+--------------------------------------------------------------------------------
+`results/autotune-rpstage-p76.log` prices the render-pass history lookup at
+460-530 ns of the ~620 ns one tuned render pass costs, and shows a second
+lock/unlock pair on the same map adds only ~56 ns, so the toll is a first touch
+rather than the atomics.  Three of the lines a walk crosses came from the driver's
+own layout, so 0085 moved them:
+
+  - the history map was `std::unique_ptr<rp_histories_t>` and the `std::shared_mutex`
+    guarding it was a member of `tu_autotune`: now one struct holding both, behind
+    one pointer, so the map header and its lock are the same allocation;
+  - `rp_history` declared `sysmem_rp_average` and `gmem_rp_average` (two
+    `adaptive_average`s, 48 B each, fed only by the TS metric, which the shipped
+    configuration never turns on) ahead of everything else, so the reference count,
+    the last-use timestamp and the bandwidth state the gate and the estimator read
+    sat in the node's second and third 64-byte lines: the two averages are declared
+    after everything a render pass touches.
+
+No condition, no state removed.  `rp_history::duplicates` turned out to be read
+nowhere; it is left alone.
+
+--------------------------------------------------------------------------------
+2. Command stream: byte-identical
+--------------------------------------------------------------------------------
+`scripts/cs-identity-check.sh`, 6 cycles, shapes 0/2/5, 1920x1080:
+
+    shape 0: 8/8 dumps byte-identical
+    shape 2: 8/8 dumps byte-identical
+    shape 5: 9/9 dumps byte-identical
+
+--------------------------------------------------------------------------------
+3. CPU: nothing
+--------------------------------------------------------------------------------
+`scripts/run-cmd-cost-ab.sh`, 8 rounds, ABBA, iters=2000 per_cb=20 repeats=9,
+CPU pinned to core 3.  ns per call, `med_delta` is the median of the per-round
+differences and `base_minmax` the base arm's own spread across rounds:
+
+    kind                 base_ns  cand_ns  med_delta  base_minmax  same-sign
+    renderpass_draws     2043.0   2059.9      +17.0        179.6     6/8 up
+    renderpass            622.4    643.2      +19.6         67.8     6/8 up
+    renderpass_big        627.6    648.5      +24.7         70.2     5/8 up
+    renderpass_dynamic    794.2    845.0      +52.1         41.6     6/8 up
+    draw                  101.5    105.5       +4.0          7.8     5/8 up
+    set_viewport          196.6    204.4       +2.6         10.4     5/8 up
+    push_constants        184.9    188.8        0.0         13.0       -
+    bind_desc_set         184.9    188.8       +3.9         13.0     6/8 up
+    barrier_memory         72.8     74.2       +2.6          7.8     6/8 up
+    barrier_buffer         73.0     75.5       +0.1          7.8       -
+    barrier_image          75.5     78.2        0.0          7.8       -
+    copy_buffer           148.4    149.7       +2.6         15.6     6/8 up
+    clear_color_image     351.6    358.1       +5.3         23.5     6/8 up
+    execute_commands       71.5     72.9       +1.3          2.7     5/8 up
+    dispatch              135.4    139.3       +4.0          5.3     6/8 up
+
+Verdict: not a win.  The kind the patch aims at does not move outside its own
+spread, and the drift is positive across kinds the patch cannot reach at all
+(`set_viewport`, `barrier_*`, `dispatch`), so what is left is a whole-library
+effect of the same size as the effect sought, not a saving in the history walk.
+
+--------------------------------------------------------------------------------
+4. What this refutes
+--------------------------------------------------------------------------------
+The ~500 ns of the history step is not the number of data cache lines the walk
+crosses.  Two independent observations say so:
+
+  - 0085 removes at least one line (map header plus lock became one allocation)
+    and moves the hot fields of the node into its first line, and the lookup does
+    not get faster;
+  - in the ladder, `probe` (lock + the map walk) and `find` (that plus a handle,
+    its reference pair and a clock read) sit within 60 ns of `lock` (lock alone),
+    so the extra data touched inside the region is free.
+
+What has not been priced is the code itself.  `find_rp_history()`, the
+`shared_mutex` and `unordered_map::find` are a stretch of instructions the
+recording path runs once per render pass and evicts between passes; the `key` arm
+of the ladder never enters it at all.  A cold-code-path toll would explain why
+data layout does nothing and why the extra work inside the region is free, and it
+predicts that only not entering the region helps.
+
+So the lever is the one that has worked before on this path (0073's SAMPLES gate,
+the zero-draw fast path): prove the region cannot change the answer and skip it.
+For a render pass whose draws never read the destination, the counter is dropped
+by the 0073 gate, so the identity's `mean_samples` is never fed, so the draw term
+is zero on both sides of the model and the credit is zero: the mode follows from
+the render pass alone.  That is candidate 0086.
+
+Candidate 0085 stays unshipped: correct, byte-identical, and worth nothing on this
+machine.  If the code-path reading is right it is also the wrong shape, which is
+why it is recorded as a null rather than kept as a maybe.

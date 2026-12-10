@@ -1,0 +1,267 @@
+================================================================================
+An unsampled render pass answers from the model, without its history.
+Candidate 0086: -513 ns per render pass that records draws on one library, GPU
+flat, every decision identical.
+================================================================================
+Date: 2026-12-10/11.  Machine: A740 (RK, aarch64), Mesa 27.0.0-devel.
+Line: release-27.0.0-p76 (line @ d1d3dae9546).
+Base arm: out/p76-line2, library e49970aa5eff..., ident git-d1d3dae954 (the
+shipped p76 bytes).
+Build under test: trees/cand-0086 (branch cand-0086), out/cand-0086, ident
+git-7338080d0f, library c1a21585f637....  The branch tip is 1e840f3ee34, which
+differs from 7338080d0f0 in comment lines only (`git diff 7338080d0f0
+1e840f3ee34` rewrites one sentence of the block above the fast path and touches
+no statement), so the measured library is the measured bytes of the patch as it
+ships.  The comment that changed said the skipped entry emits no packets because
+"the gate above" drops SAMPLES; the samples gate is below the fast path and is
+not reached by it, which is why the wording now says what is actually true (see
+section 2).
+Diag arm: out/diag-0086, ident git-86b8b04e22, library 069402c62dbb... - cand-0086
+with TU_AUTOTUNE_DEBUG_LOG_BASE and TU_AUTOTUNE_DEBUG_LOG_BANDWIDTH set to 1, used
+only to make the mode answer readable.
+
+--------------------------------------------------------------------------------
+1. The patch
+--------------------------------------------------------------------------------
+`results/autotune-history-layout-0085.log` closed the data-layout reading of the
+~500 ns a tuned render pass spends in the autotuner: packing the history node
+changed nothing, and in the in-driver ladder the map walk, the handle and a clock
+read sit within 60 ns of the lock alone.  What has not been priced is the code
+itself, and that predicts that only not entering the region helps.  0086 does not
+enter it for the passes whose answer cannot depend on it.
+
+With S and G the attachment traffic, D the draw traffic, R the tile-replay charge
+and C the credit for the destination reads a pass repeats per pixel,
+`rp_history::bandwidth_algo::model()` answers
+
+    sysmem = S + D          gmem = markup * G + D - C + R
+    C = MIN2(2 * (mean_samples - pixels) * rmw_per_sample, D)
+
+so D cancels and C is the only term the samples counter moves.  C is a product of
+`rp_state->drawcall_rmw_bandwidth_per_sample_sum`, and that sum is not a
+measurement: `tu_calc_bandwidth` counts a destination read only for an attachment
+that is blended or read back by a logic op.  For a pass whose recorded draws add
+nothing to it, C is 0 whatever the counter returns, and the one number taken from
+the history, `mean_samples`, is what multiplies the D that cancels.  So the
+lookup, the node and the entry such a pass carries cannot change its answer, and
+the answer is `model()` with `mean_samples` at 0 - the same function, the same
+order, the same `<=` tie-break.  It is not the refusal's SYSMEM: a pass that
+clears and does not store still goes to GMEM.
+
+The condition (`tu_autotune.cc:2453` in the candidate): BANDWIDTH on,
+GMEM_RMW_COALESCE on (the credit arm it replaces does not put D on both sides),
+not PROFILED, not PROFILED_IMM, `!TU_DEBUG(NO_UNSAMPLED_FAST)`, the pass' own
+`drawcall_rmw_bandwidth_per_sample_sum == 0`, and no attachment image of the pass
+carrying the new `tu_image::autotune_draw_reads_dst` - a per-image bool set in
+`tu6_draw_common()` from the same per-draw quantity the samples gate reads.  The
+image flag is what keeps the fast path off an identity that blends in some of its
+instances: an `rp_key` is built out of image ids, so while no attachment image of
+this pass carries the flag, no instance of this identity has ever been sampled.
+Skipping an entry also skips that pass' `mean_samples_passed.update()`, which is a
+different claim from the one above and is not made here.  The key is still
+generated, because instances of one render pass inside one command buffer are
+salted by a per-command-buffer counter and skipping a salt would move the
+identities after it.
+
+What goes away: the `shared_mutex` plus the `unordered_map` walk, the entry, the
+GPU space `rp_entry::allocate()` reserves for it (`tu_autotune::init_renderpass()`
+calls it whatever the config - `tu_autotune.cc:2649`), and the fence CS of a
+batch left with nothing to process.
+
+--------------------------------------------------------------------------------
+2. Gate 1: the answer is the same with and without the history
+--------------------------------------------------------------------------------
+`scripts/rp-unsampled-mode-check.sh`, one library on both arms - the fast path is
+the default, `TU_DEBUG=no_unsampled_fast` (new bit 44) restores the history path.
+diag-0086, cycles=3, draws=8, the probe's six shapes.
+
+    640x360:  shape 0: identical 20 decisions, fast path 20 of them
+              shape 1: identical 20 decisions, fast path 20 of them
+              shape 2: identical  4 decisions, fast path  4 of them
+              shape 3: identical  4 decisions, fast path  0 of them
+              shape 4: identical  4 decisions, fast path  4 of them
+              shape 5: identical 64 decisions, fast path 32 of them
+    1920x1080: the same six lines, the same counts.
+
+Shape 3 (blended) takes the fast path 0 times and shape 5 half the time, which is
+the guard working and not a blanket skip.  Raw:
+`results/raw/gates-0086/mode-640x360.txt`,
+`results/raw/gates-0086/mode-1920x1080.txt`.
+
+This gate is also what makes the price measurable on one `.so`: the two arms of
+section 4 are the same library.
+
+The claim that the skipped entry writes nothing needed checking rather than
+assuming.  `rp_entry::emit_rp_start` and `emit_rp_end` (`tu_autotune.cc:841`,
+`:855`) emit only under `metric_flag::SAMPLES` or `metric_flag::TS`; on the history
+path the 0073 samples gate (`tu_autotune.cc:2527`) turns SAMPLES off for exactly
+these passes and BANDWIDTH sets no other metric on their config.  That gate is not
+on the fast path - reaching it means taking the history this skips - so it is a
+statement about what the skipped entry would have written.
+
+--------------------------------------------------------------------------------
+3. Gate 2: the command stream, decoded, packet by packet
+--------------------------------------------------------------------------------
+`scripts/rp-cs-unsampled-identity.py` against the p76 bytes - two different
+binaries, so anything the fast path does not cause still shows up.  24 cycles,
+1600x900, 26 submits per shape.  The pass' metric packets are removed on both arms
+and every IOVA folded to `<iova>`, because a pass that reserves fewer suballocator
+slots moves every address in the batch.
+
+    shape 0: 26 of 26 submits identical   1054 packets vs 1054, metric 60 vs 59
+    shape 2: 26 of 26 submits identical    408 vs  408, metric 17 vs 16
+    shape 3: 26 of 26 submits identical    394/572 vs same, metric 16/26 vs 16/26
+    shape 5: 27 of 27 submits identical   5059 vs 5059, metric 246 vs 246
+
+    VERDICT: all submits identical once the metric packets of the pass are removed
+
+Raw per submit: `results/raw/gates-0086/cs-identity.txt`; four decoded streams as
+checked (base and candidate, shapes 0/3/5, submit 4) in
+`results/raw/gates-0086/decoded/`.
+
+Two readings that matter more than the verdict.
+
+The count difference on the unsampled shapes is exactly the autotune fence: one
+5-dword `CP_EVENT_WRITE7` with `EVENT = CACHE_FLUSH_TS, WRITE_SRC =
+EV_WRITE_USER_32B, WRITE_DST = EV_DST_RAM` and its IOVA payload, which is
+`write_fence_cs()` (`tu_autotune.cc:519-533`).  The base carries it in its own
+5-dword IB1 - that submit decodes to two command streams on the base arm and one
+on the candidate - so an entry-less submit loses the packet and the IB that
+carries it.
+
+Shape 3 is the blended shape: its metric counts are equal on both arms, 16 and 26
+per submit, which is the other half of the gate - a sampled pass keeps its entry,
+its metric pair and its reservation.  Shape 5, where the mode gate put 32 of its 64
+passes on the fast path, is identical too, and its counts are equal (246 per submit
+on both arms): in the decoded shape-5 submit both arms carry one command stream, so
+that batch's fence block was there on neither arm and there was nothing to lose.
+The packet and IB drop shows up only where the whole batch is unsampled, which is
+what shapes 0 and 2 are.
+
+--------------------------------------------------------------------------------
+4. CPU price: two pairs, and the pair that isolates the knob
+--------------------------------------------------------------------------------
+`tests/a740-cmd-cost-bench.c` through `scripts/run-cmd-cost-ab.sh`, 8 rounds,
+ABBA, iters=2000 per_cb=20 repeats=9, pinned to core 3.  `med_delta` is the median
+of the per-round differences, `base_minmax` the base arm's own spread across
+rounds: a delta inside it is not a result.
+
+Pair A, two builds (`results/raw/cmd-cost-p76-vs-0086/`):
+
+    kind                 base_ns  cand_ns  med_delta  base_minmax  sign
+    renderpass_draws     2187.5   1572.9     -606.8        122.4    8/8 down
+    renderpass            628.9    640.5      +11.7         75.6    2/6
+    renderpass_big        630.2    635.4       +1.3         52.0    4/4
+    renderpass_dynamic    796.9    811.2      +14.3         54.7    2/6
+    draw_bind_pipeline    528.6    541.6      +13.1         46.9    1/7
+    clear_color_image     363.3    378.9      +15.7         49.5    1/7
+    draw                  112.0    109.4       -1.3          7.7    5/1
+    set_viewport          199.2    196.6       -1.3          5.2    4/0
+    push_constants        190.1    190.1       -1.3          5.3    4/1
+    bind_desc_set         190.1    190.1       -1.3         10.4    4/3
+    barrier_memory         70.3     71.6       +1.3          2.7    3/4
+    barrier_buffer         73.0     75.5       +2.5          0.1    0/7
+    barrier_image          76.8     78.1       +1.4          2.7    2/6
+    copy_buffer           153.7    151.1       -2.6         15.6    5/2
+    execute_commands       78.2     78.2       +0.1          2.7    2/4
+    dispatch              138.0    130.2       -2.6         18.2    5/2
+
+`barrier_buffer` is the one row outside its base spread, by 2.5 ns on a 73 ns
+kind.  Every delta printed by this bench is a multiple of 2.6 ns, which is the
+clock's tick, and `barrier_buffer` never enters the render-pass path: that row is
+one tick, not a result.
+
+Pair B, one library, the knob alone (`results/raw/cmd-cost-0086-one-lib/`, both
+ICDs out/cand-0086, base arm `TU_DEBUG=no_unsampled_fast`).  This is the pair to
+read: the only difference between the arms is which branch of `get_optimal_mode`
+runs.
+
+    kind                 base_ns  cand_ns  med_delta  base_minmax  sign
+    renderpass_draws     2061.2   1552.0     -513.0        216.2    8/8 down
+    draw                  109.3     99.0      -10.3         13.0    7/0
+    draw_bind_pipeline    563.8    533.9      -27.3         39.1    8/0
+    push_constants        195.3    184.9      -11.7         13.1    8/0
+    set_viewport          203.1    195.3       -6.5         23.5    8/0
+    bind_desc_set         191.4    184.9       -6.5         13.0    8/0
+    renderpass            627.5    632.8       -1.3         65.1    4/3
+    renderpass_big        630.2    628.9       -3.9         54.8    4/3
+    renderpass_dynamic    807.3    821.6       +1.3         52.2    4/4
+    barrier_memory         70.3     73.0       +2.6          7.8    1/5
+    barrier_buffer         75.5     75.5       -1.2          7.8    4/2
+    barrier_image          78.2     78.2        0.0         10.5    3/2
+    copy_buffer           144.5    143.2        0.0         20.9    3/3
+    clear_color_image     363.3    364.6        0.0         20.9    3/3
+    execute_commands       71.6     70.3        0.0          5.2    3/0
+    dispatch              134.1    134.1       -1.2         26.0    4/4
+
+`renderpass_draws` moves by 2.4 times its own spread, in all 8 rounds, in both
+pairs.  `TU_DEBUG=no_unsampled_fast` cannot make a bare `draw` or a
+`push_constants` faster, and those five rows are all inside their own base
+spreads, so they are a per-arm offset of this pair, not a gain: they are listed
+because the rule says to show them, not because they mean anything.
+
+--------------------------------------------------------------------------------
+5. GPU side: the probe does not resolve the saving, and one pair points the other way
+--------------------------------------------------------------------------------
+`tests/a740-rp-bench` through the ABBA runner, 1600x900, cycles=24.  `*` marks a
+`med_delta` outside the base arm's own spread across rounds.
+
+Pair C, two builds, 3 rounds (`results/raw/rp-bench/p76-vs-0086-s{0,3,5}`):
+
+    shape 0   gpu_ns     +1146  (+0.2%)   record_ns  +9635 (spread 17813)  begin +2971
+              end_ns      +938            bind_ns     +729 *  (spread 728)
+    shape 3   gpu_ns      +156  (+0.0%)   record_ns  +2188 (spread  6250)
+    shape 5   gpu_ns      +625  (+0.0%)   record_ns  +9793 (spread  9999)  begin +4842
+              end_ns     +4377 * (spread 3284)        bind_ns +782 * (spread 259), 3/3 rounds up
+
+Pair D, one library (`TU_DEBUG=no_unsampled_fast` on the baseline arm), 7 and 11
+rounds (`results/raw/rp-bench/0086-fast-vs-history-s{0,5}`,
+`0086-fast-vs-history-r11-s{0,5}`):
+
+    shape 0, 7 rounds   gpu_ns +625 (+0.1%)   record_ns -15574 (-31.0%, spread 16354, 5/2 down)
+                        end_ns -4583 (spread 4843, 6/1 down)   bind_ns -624 (spread 677)
+    shape 5, 7 rounds   gpu_ns -1770 (-0.0%)  record_ns -3853 (spread 35260, 4/3 down)
+    shape 0, 11 rounds  gpu_ns -521 (-0.1%)   record_ns -1093 (-2.7%, spread 32552, 6/5 down)
+                        end_ns -1409 (spread 6198, 6/5 down)
+    shape 5, 11 rounds  gpu_ns +886 (+0.0%)   record_ns -8281 (-5.4%, spread 23697, 10/11 down)
+                        begin_ns -2817 (9/2)  end_ns -2656 (11/0 down)   bind_ns -107
+
+GPU time is flat in every pair: 690-691 us at shape 0, 387 us at shape 3, 5.60 ms
+at shape 5.  The probe's own record time does move the expected way on the
+isolated knob - `end_ns` is negative in 11 of 11 rounds at shape 5, `record_ns` in
+10 of 11 - but every one of those deltas sits inside the base's own spread, so the
+probe does not resolve it.  Expected size and observed size agree: shape 0 records
+5 render passes per cycle, 5 x 513 ns is 2565 ns against a measured -1093 ns with
+a 32552 ns spread.
+
+Pair C points the other way on `record_ns` (+9793 ns at shape 5, 3 of 3 rounds up)
+and pair D points down on the same shape with the same probe.  Only pair D changes
+one thing, so the sign in pair C belongs to the pair of binaries, not to the fast
+path: two `.so` files differ in code layout and in everything the linker did, and
+`record_ns` at 135 us per cycle is not tight enough to carry a 1% claim across
+them.  It is the reason this record quotes the one-library pair.
+
+--------------------------------------------------------------------------------
+6. Verdict
+--------------------------------------------------------------------------------
+The decision is neutral: identical mode for identical pass at both resolutions,
+with the guard skipping only the passes that cannot feed the counter, and the
+command stream identical packet-for-packet once the pass' metric packets are
+removed, with the blended shape keeping its entry and an entry-less submit losing
+the 5-dword fence IB as well as the fence packet.
+
+The CPU price is resolved in the pair that isolates the change: -513.0 ns on a
+render pass that records draws (-24.9%, 8/8 rounds, spread 216.2), and -606.8 ns
+against the shipped bytes.  The GPU is flat.  On the probe the saving is real in
+sign and smaller than the probe's resolution.
+
+Kept a candidate, not shipped: no CTS run over the render-pass subset has been made
+for 0086, and the release line's rule is a correctness gate before a patch joins
+the stack.  The next step for it is that gate (`scripts/run-cts*.sh`, the 953-case
+targeted subset used by the 0030 line), then a decision about shipping with a
+per-render-pass CPU saving of ~500 ns and a flat GPU.
+
+Side effect of the same measurement line: `scripts/run-cmd-cost-ab.sh` now takes
+`BASE_ENV`/`CAND_ENV`, which is what made pair B possible;
+`scripts/rp-cs-unsampled-identity.py` reuses a decoded stream with `REUSE_TXT=1`,
+because a decode pass of this gate costs about as much as the capture.

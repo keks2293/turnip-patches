@@ -1771,3 +1771,77 @@ Open, in the order the numbers suggest:
    recorded with `VkCommandBufferInheritanceRenderingInfo` therefore has no `generic_clear`, no gmem
    config, no bandwidth config and no ib2-skip decision.  Item 1 of that list is stale (see the note
    there).
+
+## 0085, the render-pass history in fewer cache lines: a null (A740, 2026-12-10)
+
+Built (`cand-0085` @ `216db53c1c9`, `turnip: reach the render-pass history in fewer cache
+lines`), correct, byte-identical, worth nothing.  The 0083 record left ~450 ns of entry
+machinery per tuned render pass, of which the history step - `find_or_create_rp_history()`,
+its `shared_mutex`, the `unordered_map` probe and the handle - was the part that looked
+like data: the node's hot fields sat on a second cache line and the lock and the map
+header were two allocations.  0085 packs them and moves the decision's fields into the
+node's first line.  Nothing moved: the lookup did not get faster, and the drift the run
+did show is positive in kinds the patch cannot reach at all (`set_viewport`, `barrier_*`,
+`dispatch`), which is what makes it a null rather than a maybe.  Record:
+`results/autotune-history-layout-0085.log`.
+
+What it refutes is the reading, not just the patch.  Two observations say the ~500 ns is
+not the number of lines the walk crosses: removing at least one line changes nothing, and
+in the in-driver ladder `probe` (lock plus the map walk) and `find` (that plus a handle,
+its reference pair and a clock read) sit within 60 ns of `lock` alone, so the extra data
+touched inside the region is free.  What has not been priced is the code itself - a cold
+instruction stretch the recording path runs once per render pass and evicts between
+passes.  That predicts that only not entering the region helps, which is the shape of the
+lever that has worked here before (0073's SAMPLES gate, the zero-draw fast path).
+
+## 0084, the entry an unsampled render pass cannot read: built, never measured
+
+`cand-0084` @ `09005a9f933`, `turnip: do not make an autotune render-pass entry it cannot
+read`, skips attaching the entry when no metric flag is on for the pass, keeping the key,
+the history lookup and the note that some instance reads the destination.  It is correct
+and it removes the reservation, but it was never measured and it stays out of `patches/`:
+the mode answer still came out of the history, so there is no pair of arms in which a
+saving can be told apart from a different mode.  A second version was started and not
+committed (`cand-0084b` sits at the 0083 base).  0086 is the form that can be gated - it
+answers such a pass from the model itself and restores the history path through
+`TU_DEBUG=no_unsampled_fast`, so one `.so` carries both arms.
+
+## 0086, the unsampled render pass: the region is skipped, and the skip is priced
+
+`cand-0086`, `turnip: answer an unsampled render pass without its history`, built on
+release-27.0.0-p76 and exported as
+`patches/candidate/0086-turnip-unsampled-rp-no-history.patch`.  It is the lever the 0085
+record predicts: prove the history region cannot change the answer and do not enter it.
+For a pass whose recorded draws add nothing to `drawcall_rmw_bandwidth_per_sample_sum`, the
+read-modify-write credit is zero whatever the samples counter says, and `mean_samples` - the
+one number the history supplies - multiplies the draw term that cancels, so the mode follows
+from the render pass, its framebuffer, its render areas and its tile count.  The patch answers
+such a pass with `bandwidth_algo::model()` at `mean_samples` 0 and skips the lookup, the node
+and the entry.  A new per-image `autotune_draw_reads_dst`, set from the same per-draw quantity
+the samples gate reads, is what keeps it off identities that blend in some of their instances;
+`TU_DEBUG=no_unsampled_fast` puts the history path back, so one `.so` carries both arms.
+
+Gates, both of them answered before the price was read.  Decisions: identical mode for mode
+for all six probe shapes at 640x360 and 1920x1080, with the guard taking the fast path for
+20/20 of shape 0 and 0/4 of the blended shape 3.  Command stream: identical packet-for-packet
+against the shipped p76 bytes once the pass' metric packets are removed and IOVAs folded, 26
+submits per shape, and the blended shape keeps its entry and its metric counts.  The one
+packet-class the candidate drops on an unsampled submit is the 5-dword `write_fence_cs()`
+block, which on the base rides its own 5-dword IB1: a submit with no entry has one command
+stream instead of two.
+
+Price: `-513.0 ns` on `renderpass_draws` (a command buffer of 20 passes with 9 draws each) in
+the pair that isolates the change - same library, the knob on one arm - with 8/8 rounds down
+against a base spread of 216.2 ns, and `-606.8 ns` against the shipped bytes.  Every other
+command kind stays inside its own base spread.  `gpu_ns` is flat at three shapes in both
+pairs.  On the probe the saving keeps the expected sign (`end_ns` down in 11 of 11 rounds at
+shape 5, `record_ns` in 10 of 11) and stays inside the probe's spread, which is what the
+arithmetic predicts: 5 passes per cycle x 513 ns against a 32 552 ns spread.  The two-build
+probe pair points the other way on `record_ns` and is not attributable to this change; that
+is why the record reads the one-library pair.
+
+Record: `results/autotune-unsampled-0086.log`.  Kept a candidate: no CTS correctness run for
+it yet, and the release line's rule is a gate before a patch joins the stack.  Two scripts
+came out of the line and stay: `scripts/rp-cs-unsampled-identity.py` (compare decoded streams
+with the pass' metric packets removed, `REUSE_TXT=1` to re-use a decode) and `BASE_ENV` /
+`CAND_ENV` in `scripts/run-cmd-cost-ab.sh`.

@@ -1,0 +1,271 @@
+An unsampled render pass answers from the model, without its history
+
+The samples counter the render-mode autotuner programs per render pass reaches the answer through
+one term: with S and G the attachment traffic, D the draw traffic, R the tile-replay charge and C the
+credit for the destination reads a pass repeats per pixel, `bandwidth_algo::model()` answers
+sysmem = S + D and gmem = markup * G + D - C + R, so D cancels and C is the only term the counter
+moves.  C is a product of `drawcall_rmw_bandwidth_per_sample_sum`, and that sum is not a measurement:
+`tu_calc_bandwidth` counts a destination read only for an attachment that is blended or read back by
+a logic op.  A pass whose recorded draws add nothing to it cannot be answered differently by the
+counter, nor by the history that would have fed it, because the one number taken from that history,
+`mean_samples`, is what multiplies the D that cancels.  So the lookup, the node and the entry such a
+pass carries are work that cannot change its answer: skip them and answer with `model()` at
+`mean_samples` 0, the same function, the same order, the same `<=` tie-break.  What goes away is a
+`shared_mutex` plus an `unordered_map` walk, the entry, the GPU space `rp_entry::allocate()` reserves
+for it whatever the config, and the fence CS of a batch left with nothing to process.
+
+The condition keeps out everything that can blend: BANDWIDTH on, GMEM_RMW_COALESCE on (the credit arm
+it replaces does not put D on both sides), not PROFILED, the pass' own per-sample rmw sum zero, and no
+attachment image of the pass carrying the new `tu_image::autotune_draw_reads_dst` - a per-image bool
+set in `tu6_draw_common()` from the same per-draw quantity the samples gate reads.  It is what keeps
+the fast path off an identity that blends in some of its instances, since an `rp_key` is built out of
+image ids, and skipping an entry also skips that pass' `mean_samples_passed.update()`.  The key is
+still generated: instances of one pass inside one command buffer are salted by a per-command-buffer
+counter, and skipping a salt would move the identities after it.  `TU_DEBUG=no_unsampled_fast` (bit
+44) restores the history path, so one `.so` carries both arms.
+
+Gate 1, decision neutrality on one library (`scripts/rp-unsampled-mode-check.sh`, diag-0086, probe
+shapes 0-5, 640x360 and 1920x1080): every shape answers the same mode for mode with and without the
+history - shape 0 20 of 20 decisions on the fast path, shape 3 0 of 4, shape 5 32 of 64.  Gate 2, the
+command stream against the shipped p76 bytes (`scripts/rp-cs-unsampled-identity.py`, 24 cycles, 26
+submits per shape, the pass' metric packets removed on both arms and IOVAs folded): all 105 submits
+of the four shapes (0, 2, 3, 5) identical packet-for-packet, with one metric-class packet fewer on the
+candidate where the whole batch is unsampled - the 5-dword `write_fence_cs()` block, which on the base
+rides its own 5-dword IB1, so an entry-less submit loses that IB too - and the blended shape 3 keeping
+its counts, 16 and 26 metric packets per submit on both arms.
+
+Price, in-driver per command (`tests/a740-cmd-cost-bench.c`, 8 ABBA rounds, iters=2000 per_cb=20
+repeats=9, pinned to core 3; `med_delta` against the base arm's own spread across rounds).  Against
+the shipped bytes: `renderpass_draws` 2187.5 -> 1572.9 ns, med_delta -606.8 ns (-27.7%), 8/8 rounds
+down, base spread 122.4 ns.  One library with the knob alone (`TU_DEBUG=no_unsampled_fast` on the
+base arm): 2061.2 -> 1552.0 ns, -513.0 ns (-24.9%), 8/8 down, base spread 216.2 ns.  Every other
+command kind stays inside its own base spread in both pairs.  GPU time flat in every pair (690-691 us
+at shape 0, 387 us at shape 3, 5.60 ms at shape 5); on the probe the saving keeps the expected sign
+(`end_ns` down 11/11 rounds and `record_ns` 10/11 at shape 5, 11 rounds) but stays inside the probe's
+own spread, and the two-build probe pair, which differs in more than this change, points up on
+`record_ns` and is not attributable.
+
+Kept a candidate: the per-command price is resolved and the decision is neutral by gate, but no CTS
+correctness run has been made for it, which is what the release line requires before a patch joins
+the stack.
+
+Evidence: results/autotune-unsampled-0086.log
+Source base: d1d3dae9546 (release-27.0.0-p76).  Built as git-7338080d0f; the branch tip 1e840f3ee3
+differs from that commit in comment lines only.
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index 695ea1e4fc0..e93c4717db8 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -1272,6 +1272,26 @@ struct tu_autotune::rp_history {
+                                    uint32_t vsc_tile_count,
+                                    bool charge_tile_replay,
+                                    bool credit_rmw)
++      {
++         return model(history.hash, mean_samples_passed.get(), cmd_state, pass, framebuffer, rp_state,
++                      vsc_tile_count, charge_tile_replay, credit_rmw);
++      }
++
++      /* The model with the two things it takes out of the history handed to it instead: `hash`,
++       * which it only logs, and `mean_samples`, this render pass' mean samples per draw, which is
++       * 0 for a render pass whose samples counter was never programmed.  Everything else comes
++       * from the render pass and the draws recorded against it, so a pass that cannot earn the
++       * credit is answered here with no history in hand.
++       */
++      static render_mode
++      model(uint64_t hash, uint64_t mean_samples,
++            const struct tu_cmd_state *cmd_state,
++            const struct tu_render_pass *pass,
++            const struct tu_framebuffer *framebuffer,
++            const struct tu_render_pass_state *rp_state,
++            uint32_t vsc_tile_count,
++            bool charge_tile_replay,
++            bool credit_rmw)
+       {
+          uint32_t pass_pixel_count = 0;
+          if (cmd_state->per_layer_render_area) {
+@@ -1289,7 +1309,6 @@ struct tu_autotune::rp_history {
+          uint64_t gmem_bandwidth = static_cast<uint64_t>(pass->gmem_bandwidth_per_pixel) * pass_pixel_count;
+ 
+          uint64_t total_draw_call_bandwidth = 0;
+-         uint64_t mean_samples = mean_samples_passed.get();
+          if (rp_state->drawcall_count && mean_samples > 0.0) {
+             /* The total draw call bandwidth is estimated as the average samples (collected via tracking samples passed
+              * within the CS) multiplied by the drawcall bandwidth per sample, divided by the amount of draw calls.
+@@ -1430,7 +1449,7 @@ struct tu_autotune::rp_history {
+             ", gmem_bandwidth_per_pixel=%" PRIu32 ", sysmem_bandwidth=%" PRIu64 ", gmem_bandwidth=%" PRIu64
+             ", vsc_tile_count=%" PRIu32 ", tile_replay_bandwidth=%" PRIu64
+             ", coalesced_rmw_bandwidth=%" PRIu64 ", rmw_bandwidth_per_sample=%" PRIu32,
+-            history.hash, rp_state->drawcall_count, render_mode_str(mode), mean_samples,
++            hash, rp_state->drawcall_count, render_mode_str(mode), mean_samples,
+             static_cast<float>(rp_state->drawcall_bandwidth_per_sample_sum) / rp_state->drawcall_count,
+             total_draw_call_bandwidth,
+             extent.width, extent.height, pass->sysmem_bandwidth_per_pixel, pass->gmem_bandwidth_per_pixel,
+@@ -2158,6 +2177,23 @@ tu_autotune::cmd_buf_ctx::generate_rp_key(const struct tu_render_pass *pass,
+    return key;
+ }
+ 
++/* Whether any image reaching this render pass has had a draw read the attachment it writes.  A
++ * coarser copy of the per-identity flag the samples gate below keeps: an identity is a framebuffer
++ * size plus the image ids and load/store flags of its attachments (rp_key), so the images of a
++ * pass that has blended are part of every later instance of that identity, and an image shared by
++ * two identities only costs the second one its fast path, never a decision.  Relaxed: the value
++ * only decides whether to measure, and a race costs one extra measured render pass.
++ */
++static bool
++rp_attachments_draw_reads_dst(const struct tu_cmd_state *cmd_state, const struct tu_render_pass *pass)
++{
++   for (unsigned i = 0; i < pass->attachment_count; i++) {
++      if (__atomic_load_n(&cmd_state->attachments[i]->image->autotune_draw_reads_dst, __ATOMIC_RELAXED))
++         return true;
++   }
++   return false;
++}
++
+ tu_autotune::render_mode
+ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx,
+                               rp_key_opt key_opt, uint32_t vsc_tile_count)
+@@ -2367,6 +2403,71 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+    else
+       key = cb_ctx.generate_rp_key(pass, framebuffer, cmd_buffer);
+ 
++   /* A render pass that cannot feed the samples counter has no history worth reading.  With S and
++    * G the attachment traffic, D the draw traffic, R the tile-replay charge and C the credit for
++    * the destination reads the pass repeats per pixel, the model answers
++
++    *    sysmem = S + D          gmem = markup * G + D - C + R
++    *    C = MIN2(2 * (mean_samples - pixels) * rmw_per_sample, D)
++
++    * and here the pass' recorded draws add nothing to rmw_per_sample, which is not a measurement:
++    * tu_calc_bandwidth counts a destination read only for an attachment that is blended or read
++    * back by a logic op.  So C is 0 whatever the counter returns, and D sits on both sides at the
++    * same weight and cancels - which leaves the arithmetic a function of the render pass, its
++    * framebuffer, its render areas and its tile count, all of them in front of the driver before
++    * any history is read.  The history is worth nothing to this pass either: the counter is what
++    * it would have measured, and the one number taken from it, mean_samples, is what multiplies D.
++    *
++    * So the lookup, the history node and the entry this pass would carry are work that cannot
++    * change its answer, and the answer is model() with mean_samples at 0 - the same function, the
++    * same order, the same `<=` tie-break.  It is not the refusal's SYSMEM: a pass that clears and
++    * does not store goes to GMEM, where that clear never reaches memory.  The entry it replaces
++    * emits no packets either: `rp_entry::emit_rp_start` and `emit_rp_end` write only under a metric
++    * flag, and the samples gate below turns SAMPLES off for exactly these passes while BANDWIDTH
++    * sets no other metric on their config.  That gate is not on this path: reaching it means
++    * taking the history this skips, so the claim is about what the skipped entry would have
++    * written, not about code that runs here.  What does go away is the entry itself, the GPU space
++    * (`tu_autotune::init_renderpass()` calls `rp_entry::allocate()` whatever the config), and the
++    * submit-time fence of a command buffer left with nothing to process.
++    *
++    * Two things the argument needs, and the two things the condition tests:
++    *
++    *  - the credit arm.  In the arm GMEM_RMW_COALESCE replaces, gmem = (markup * G + D) / 10, D is
++    *    not on both sides, and the counter decides passes again, so the fast path keeps out of it.
++    *    PROFILED reads the history directly and is kept out the same way.
++    *
++    *  - the images.  Skipping the entry also skips the pass' update of its identity's
++    *    mean_samples, and for an identity that blends in only some of its instances that would
++    *    change the average a later blending instance computes its credit from - a different claim
++    *    from the one above and not made here.  `autotune_draw_reads_dst` is what holds the
++    *    distinction: it is set on the images of any pass that recorded a destination read, by the
++    *    same per-draw quantity the gate above reads, and an identity is built out of image ids
++    *    (rp_key), so while no attachment image of this pass carries it, no instance of this
++    *    identity has ever been sampled, its mean_samples is 0, and the entry that is skipped is
++    *    the one that would have measured nothing.
++    *
++    * The key is still generated: instances of the same render pass inside one command buffer are
++    * salted by a per-command-buffer counter (cmd_buf_ctx::generate_rp_key), and skipping a
++    * pass' salt would change the identity of the instances after it.
++    *
++    * TU_DEBUG=no_unsampled_fast takes the history path for these passes as before, and is also
++    * what an arm needs to compare the two on one library.
++    */
++   if (can_early_return && config.is_enabled(algorithm::BANDWIDTH) &&
++       config.test(mod_flag::GMEM_RMW_COALESCE) && !config.is_enabled(algorithm::PROFILED) &&
++       !config.is_enabled(algorithm::PROFILED_IMM) && !TU_DEBUG(NO_UNSAMPLED_FAST) &&
++       rp_state->drawcall_rmw_bandwidth_per_sample_sum == 0 &&
++       !rp_attachments_draw_reads_dst(cmd_state, pass)) {
++      const render_mode mode = rp_history::bandwidth_algo::model(
++         key.hash, 0, cmd_state, pass, framebuffer, rp_state, vsc_tile_count,
++         config.test(mod_flag::GMEM_TILE_REPLAY), true);
++
++      at_log_base_h("no destination read: using %s, %" PRIu32 " draw calls, %" PRIu32 " tiles",
++                    key.hash, render_mode_str(mode), rp_state->drawcall_count, vsc_tile_count);
++
++      return forced("No draw of this render pass reads the destination", mode);
++   }
++
+    rp_history_handle history_handle = find_or_create_rp_history(key);
+    rp_history &history = *history_handle;
+    if (config.test(mod_flag::PREEMPT_OPTIMIZE)) {
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 034abfca498..c54e027c584 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -8892,6 +8892,19 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+       cmd->state.bandwidth.color_bandwidth_per_sample;
+    rp->drawcall_rmw_bandwidth_per_sample_sum +=
+       cmd->state.bandwidth.color_rmw_bandwidth_per_sample;
++   if (cmd->state.bandwidth.color_rmw_bandwidth_per_sample) {
++      /* The quantity the render-mode estimator's credit is built from, remembered per image so
++       * that a render pass which has never had a destination read is recognised without looking
++       * anything up; see tu_autotune.cc.  Marking the pass's attachments rather than only the
++       * blended one is deliberate: every one of them is part of this pass' identity, so an
++       * identity that blends marks what its later instances check.
++       */
++      for (unsigned i = 0; i < cmd->state.pass->attachment_count; i++) {
++         struct tu_image *image = cmd->state.attachments[i]->image;
++         if (!__atomic_load_n(&image->autotune_draw_reads_dst, __ATOMIC_RELAXED))
++            __atomic_store_n(&image->autotune_draw_reads_dst, true, __ATOMIC_RELAXED);
++      }
++   }
+ 
+    /* add depth memory bandwidth cost */
+    const uint32_t depth_bandwidth = cmd->state.bandwidth.depth_cpp_per_sample;
+diff --git a/src/freedreno/vulkan/tu_image.h b/src/freedreno/vulkan/tu_image.h
+index 4da4df177d2..33b2ed42b94 100644
+--- a/src/freedreno/vulkan/tu_image.h
++++ b/src/freedreno/vulkan/tu_image.h
+@@ -49,6 +49,16 @@ struct tu_image
+     */
+    bool lrz_memory_initialised;
+ 
++   /* Some draw against this image has read the attachment it writes: blending on that
++    * attachment, or a logic op that reads it (tu_calc_bandwidth).  Sticky, and the same fact the
++    * samples-counter gate in tu_autotune.cc reads per render-pass identity, held here because a
++    * render-pass identity is a framebuffer size plus the image ids and load/store flags of its
++    * attachments (rp_key), so an image is what a pass that has blended and every later instance
++    * of it have in common.  Zero-initialized by vk_image_create(), which is the safe value;
++    * relaxed access, see tu_autotune.cc.
++    */
++   bool autotune_draw_reads_dst;
++
+    /* Maximum width/height of tiles for use with this image, or ~0 if no constraints. */
+    uint32_t max_tile_w_constraint_fdm;
+    uint32_t max_tile_h_constraint_fdm;
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 7bc6388559a..c2c10814d54 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -62,6 +62,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "no_eocb_clean", TU_DEBUG_NO_EOCB_CLEAN },
+    { "no_zero_draw_fast", TU_DEBUG_NO_ZERO_DRAW_FAST },
+    { "no_samples_skip", TU_DEBUG_NO_SAMPLES_SKIP },
++   { "no_unsampled_fast", TU_DEBUG_NO_UNSAMPLED_FAST },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index 4597b5d9dbb..cf087de9be7 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -90,6 +90,11 @@ enum tu_debug_flags : uint64_t
+     * the gate in tu_autotune.cc.
+     */
+    TU_DEBUG_NO_SAMPLES_SKIP           = BITFIELD64_BIT(43),
++   /* Decide the render mode of a render pass that cannot feed the samples counter, without
++    * looking up its history or attaching an entry to it.  The way back from the fast path in
++    * tu_autotune.cc.
++    */
++   TU_DEBUG_NO_UNSAMPLED_FAST         = BITFIELD64_BIT(44),
+ };
+ 
+ struct tu_env {
