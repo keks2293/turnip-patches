@@ -1734,24 +1734,32 @@ rounds R12 and R13 of `docs/a740-code-sweep-2026-12-09.md`.
   (`trees/diag-p75-suballoc`, prints every reservation): 0 B in four of eight workloads, 864 B and
   4608 B in the two that pick GMEM.  The 65 KiB a 32x16 tile grid suggests is wrong; `tile_count`
   is not the number of hardware tiles.  CPU flat over 17 kinds, 8 rounds.
+- **0083, one chunk of reservations per command buffer: shipped in `27.0.0-devel-p76`.**  The
+  per-pass `tu_suballoc_bo_alloc`/`_free` pair under two mutexes is replaced by a slot from a chunk
+  the batch owns (512 B growing to 32 KiB); the batch releases the chunks in `process_entries()`,
+  where the per-pass reservations used to be released.  Paired `renderpass_draws`: 2615.9 ->
+  2024.7 ns, median of deltas -622.4 (-23.8%), 0/8 rounds positive; a pre-fix pair of the same
+  patch reads -628.9 (-21.6%), 0/8.  No memory spend: the suballocator makes the same two 128 KiB
+  BOs and the atexit GEM census is byte-identical (20 objects, `autotune_suballoc` 1 x 128 KiB) -
+  the +10 MiB RSS reading that first blocked the patch is build-to-build noise, 3-4 MiB between two
+  builds of the same source `[measured]`.  Command stream identical but for the autotune metric
+  IOVAs.  `results/autotune-chunk-0083.log`.  What generalises: RSS is not an allocator instrument
+  at MiB scale - count BO events or census object kinds; and an in-driver per-pass cost map
+  (`results/autotune-pass-map-p75.log`) prices a piece that ABBA cannot see.
 
 Open, in the order the numbers suggest:
 
-1. **~670 ns of entry machinery per tuned render pass** (`tu_autotune.cc:2071`): one
-   `std::make_unique<rp_entry>` in a `std::vector<std::unique_ptr<rp_entry>>`, one
-   `find_or_create_rp_history()` (shared lock, `unordered_map` probe, two atomics), one reservation
-   from a 128 KiB autotune suballocator BO, all freed when the batch is processed.  Duplicating the
-   whole thing is +673.25 ns per call on the new `renderpass_draws` bench kind (11 calls, 8/8
-   rounds positive, p75's own min-to-max 447.9) - about a quarter of that pass's record cost, and
-   the only autotune row that clears its noise.  Duplicating one part at a time reads inside the
-   noise (history +238.3, reservation +57.35, `rp_key` rebuild +89.85, node -149.75), so the split
-   is unknown.  First step is an in-driver map of `get_optimal_mode` inside one binary (the way
-   `trees/diag-p75-bindmap` mapped one bind), not another ABBA pair.  Two shapes worth knowing
-   before that: the per-instance salt in `generate_rp_key` (`batch->all_renderpasses`,
-   `:2092-2100`) gives every repeat of the same pass inside one command buffer its own key and so a
-   fresh `rp_history` node, in a table capped at 1024 and reaped every 10 s; and any candidate that
-   changes how much is reserved per pass also changes 128 KiB BO churn, which is GEM objects, not
-   CPU.
+1. **~450 ns of entry machinery per tuned render pass** (`tu_autotune.cc:2071`): one
+   `std::make_unique<rp_entry>` in a `std::vector<std::unique_ptr<rp_entry>>` (~25-35 ns), one
+   `find_or_create_rp_history()` (shared lock, `unordered_map` probe, two atomics, 50-90 ns), the
+   `rp_key` rebuild (130-160 ns) and the estimator call itself (~20 ns).  The per-pass reservation
+   (200-240 ns) is gone with 0083.  The split comes from the in-driver map of
+   `results/autotune-pass-map-p75.log`, not from ABBA: duplicating the whole thing is +673 ns on
+   `renderpass_draws` (8/8 rounds) while no single part clears its noise.  Two shapes worth knowing:
+   the per-instance salt in `generate_rp_key` (`batch->all_renderpasses`, `:2092-2100`) gives every
+   repeat of the same pass inside one command buffer its own key and so a fresh `rp_history` node,
+   in a table capped at 1024 and reaped every 10 s; and any candidate that changes how much is
+   reserved per pass also changes 128 KiB BO churn, which is GEM objects, not CPU.
 2. **A per-pipeline precomputed CP_SET_DRAW_STATE packet** (`tu_cmd_buffer.cc:1269` again): the
    block that dominates a bind in the p75 map is the emits themselves, 440-850 ns of the ~530 ns a
    bind-and-draw pair records.  A precomputed packet per graphics pipeline would replace ~21 emit

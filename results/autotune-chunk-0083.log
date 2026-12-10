@@ -1,0 +1,133 @@
+================================================================================
+Autotune render-pass reservations, one chunk per command buffer. Candidate 0083.
+================================================================================
+Date: 2026-12-10. Machine: A740 (RK, aarch64), Mesa 27.0.0-devel.
+Line under test: release-27.0.0-p75 (line release-27.0.0-p75 @ 5bb35d34cd5a,
+library f042d92fc090...).  Build under test: trees/cand-0083 @ 37b612a5281,
+out/cand-0083, ident git-37b612a528.
+
+--------------------------------------------------------------------------------
+1. The patch
+--------------------------------------------------------------------------------
+Every render pass of a tunable render pass took its own reservation from the
+autotune suballocator: one `tu_suballoc_bo_alloc` plus one `tu_suballoc_bo_free`,
+each under two mutexes, 64 bytes at a time.  `results/autotune-pass-map-p75.log`
+prices that reservation at 200-240 ns of the ~650-700 ns one tuned pass costs.
+
+0083 makes the batch (`rp_entry_batch`, one per command buffer) own a vector of
+chunks from the same suballocator and hand out 16-byte-aligned slots from the chunk
+it has open.  Chunks start at 512 B and grow geometrically to 32 KiB, because the
+number of render passes in a command buffer is not known when the first is recorded
+and a fixed chunk size would waste the tail of every 128 KiB suballocator BO.
+`rp_entry` keeps `map`/`iova`/`batch` instead of its own `tu_suballoc_bo`; the batch
+releases the chunks in `process_entries()`, before `mark_inactive()`, i.e. at the
+point where the per-pass reservations used to be released.
+
+--------------------------------------------------------------------------------
+2. CPU price: `renderpass_draws`, paired, 8 rounds, ABBA, taskset -c 3
+--------------------------------------------------------------------------------
+`renderpass_draws` is the only bench kind that reaches the render-mode estimator
+since 0073: begin a pass, record viewport, scissor, pipeline, descriptor set, push
+constants, 4 draws, end - 11 Vulkan calls in the timed region.
+
+    base 2615.9 -> cand 2024.7 ns   median of the 8 per-round deltas -622.4 (-23.8%)
+                                    0/8 rounds positive, base min-to-max 516.3
+                                    raw: results/raw/cmd-cost/p75-vs-0083b-all/
+
+An earlier, pre-fix pair of the same patch measured 2907.6 -> 2279.9,
+median of deltas -628.9 (-21.6%), 0/8 positive, base min-to-max 961.5
+(raw: results/raw/cmd-cost/p75-vs-0083-all/).  The two runs differ in absolute
+value, as `renderpass_draws` does between days; the paired delta agrees to 6 ns.
+
+Neighbour kinds, same paired run: `renderpass` -18.2 ns (-2.9%, 1/8 positive),
+`renderpass_dynamic` -32.6 ns (-4.0%, 0/8), `nothing`, `draw`, `draw_bind_pipeline`
+and the rest of the census flat.  The saving is where the work was: per render pass.
+
+--------------------------------------------------------------------------------
+3. Memory: none, and why the earlier +10 MiB number was not real
+--------------------------------------------------------------------------------
+The first RSS read of 0083 showed +9.97 MiB at shape 0 (30 cycles) and +3.2 MiB at
+shape 5, which was treated as a spend until it was traced:
+
+  a) Suballocator events.  `trees/diag-0083-suballoc` / `trees/diag-p75-suballoc`
+     print every new-BO request (p75: 2 requests, 192 bytes total, both served by
+     the default 128 KiB BO; 0083: 2 requests, 640 bytes, same 128 KiB BOs).
+     Identical BO count, identical BO size.
+  b) GEM census at atexit (`BO_CENSUS_DUMP=1`, census patch from trees/diag-bo
+     applied to both diag trees): tables are byte-identical - 20 objects, of which
+     `vkAlloc()` 10 x 74104 KiB (the bench's own images) and `autotune_suballoc`
+     1 x 128 KiB.  No object kind appears or grows.
+  c) RSS is not resolvable at this granularity.  p75 rebuilt from the same source
+     into a different build directory reads 15948/17480 (p75) vs 19020/19120
+     (p75-rebuild); the two diag builds - different source trees - both read
+     27008/27108 and 27392/26992, i.e. the same.  The step also persists with
+     TU_AUTOTUNE_ALGO=prefer_gmem, where 0083's code never runs (p75 17536 vs
+     cand 21032).  Build-to-build spread is 3-4 MiB, above the observed step.
+
+Verdict: 0083 spends no memory.  Its price is the 128 KiB autotune arena BO that
+p75 also has, and the command stream does not grow (section 4).
+
+--------------------------------------------------------------------------------
+4. Command stream: RD dumps
+--------------------------------------------------------------------------------
+`FD_RD_DUMP=enable`, 6 cycles, shapes 0/2/5, 1920x1080 and 3840x2160.
+
+    shape 0, both resolutions: 8/8 dumps gzip-identical
+    shape 2, both resolutions: 8/8 dumps gzip-identical
+    shape 5, 1080p: 9/9 files, 3 gzip-identical, decompressed size equal,
+                    136 differing bytes in 96 single-byte runs at offsets
+                    162213 and 162325 - the autotune metric IOVAs
+    shape 5, 2160p: same 136 bytes, same offsets
+
+Note for future diffs: `.rd` dumps are gzip-compressed.  Hash/equality comparison is
+fine on the file, but a byte diff must `gzip.decompress` first, otherwise the whole
+file "differs" (a 26107-byte "difference" in shape 5 was a compression artifact).
+
+--------------------------------------------------------------------------------
+5. GPU and CPU on the rp-bench vehicle (clock pinned at 680 MHz)
+--------------------------------------------------------------------------------
+5 rounds, RP_CYCLES=24, RP_DRAWS=16, 1920x1080:
+
+    shape 0: gpu_ns 1105104 -> 1106614  +0.1% (inside the same-driver spread)
+             cpu_ns 1277343 -> 1267500  -0.8%
+             record_ns 54480 -> 50625   -7.1%
+             begin_ns -11.7%, end_ns -14.2%
+    shape 5: gpu_ns 5600520 -> 5599895  -0.0%
+             begin_ns -12.5%, end_ns -33.6%
+
+The vehicle submits and waits, so its CPU number is dominated by the wait; the
+win shows in record time and in the paired `renderpass_draws` census, not here.
+
+--------------------------------------------------------------------------------
+6. Correctness
+--------------------------------------------------------------------------------
+Probe battery, out/cand-0083: 27/27 PASS.  First run read 26/27 because
+`a740-sparse-unbind-probe` returned VK_INCOMPLETE from
+vkEnumeratePhysicalDevices; re-run 3/3 passes, and the same transient was seen
+before on other builds (checkpoint note: not attributed to 0083).
+
+CTS, 953 smoke cases (`CASEFILE`, extracted from the p74-line baseline qpa so the case
+set is the one the ship lines were gated on), p75 line vs 0083:
+
+    0083: total 953, Pass 572, NotSupported 381, non-pass none
+    diff vs p75: no shared-case status changes
+    raw: results/raw/cts-953-0083/ and results/raw/cts-953-p75-line/
+
+Note on the wider set: the script's default patterns (api.command_buffers,
+api.copy_and_blit, image, synchronization) expand to ~1.1M results and were stopped
+at 377 119 results after 33 minutes; that partial run already carried 93 Fail in
+`dEQP-VK.image.mutable.*_texture_format_list` on the p75 baseline, so it is not a
+gate either side can pass as-is (`results/cts-p75-wide-partial.log`).  The smoke
+subset is the comparable set.
+
+--------------------------------------------------------------------------------
+7. Price
+--------------------------------------------------------------------------------
+    CPU: -622 ns per tuned render pass on `renderpass_draws` (-23.8%, 8/8 rounds).
+    GPU: unchanged (rp-bench gpu_ns within spread).
+    Memory: unchanged (same 128 KiB autotune arena BO, same GEM census).
+    Command stream: unchanged (RD dumps identical but for metric IOVAs).
+    Risk: the chunk lifetime is the batch's, and the batch releases in
+    `process_entries()`; a batch destroyed without processing releases in
+    `~rp_entry_batch()`.  A leaked chunk would show up as a suballocator new-BO
+    event, and the census above says there are none beyond p75's.

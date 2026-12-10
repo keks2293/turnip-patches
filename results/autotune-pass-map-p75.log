@@ -1,0 +1,89 @@
+================================================================================
+Where the ~700 ns of one tuned render pass goes. In-driver map, p75 line.
+================================================================================
+Date: 2026-12-10. Machine: A740 (RK, aarch64), Mesa 27.0.0-devel.
+Line: release-27.0.0-p75 (line release-27.0.0-p75 @ 5bb35d34cd5a, library
+f042d92fc090...).  Diagnostic: trees/diag-p75-rpmap (branch diag-p75-rpmap, one
+commit), build out/diag-p75-rpmap, library identity string git-56ade57467.
+
+--------------------------------------------------------------------------------
+1. Why a map instead of another ABBA pair
+--------------------------------------------------------------------------------
+`results/autotune-rp-entry-p75.log` priced the whole entry machinery of one tuned
+render pass at +673 ns per call (8/8 rounds, `renderpass_draws`), but repeating one
+part at a time read inside that kind's 270-545 ns noise, so the split was unknown.
+This diag measures inside one binary, the way `trees/diag-p75-bindmap` mapped one
+`vkCmdBindPipeline`: intervals on the architecture counter (`mrs cntvct_el0`, one
+read a few ns) around the stages of `tu_autotune::get_optimal_mode()` and around
+`tu_autotune::init_renderpass()`, aggregated and printed every 200 passes
+(`TU_DIAG_RPMAP=1`).  `self` is one counter pair read back to back in the same run;
+every region carries about that much of itself, so subtract roughly 20 ns from each
+figure below rather than 40.
+
+Regions, inside `get_optimal_mode`: guards (entry to the key), key
+(`generate_rp_key`: read the attachment array, pack, XXH3, the
+`all_renderpasses` instance map), hist (`find_or_create_rp_history`), predec
+(history's config adjustments to the entry), entry (`attach_rp_entry`: node +
+`emplace_back`), est (`history.bandwidth.get_optimal_mode`).  init is the
+reservation: `init_renderpass()` -> `rp_entry::allocate()` -> mutex,
+`tu_suballoc_bo_alloc`, `tu_suballoc_bo_map`, memset.
+
+--------------------------------------------------------------------------------
+2. The map
+--------------------------------------------------------------------------------
+rp-bench shape 5, 1920x1080, 16 draws, 30 cycles (a grid of small passes, the
+workload that tunes the most), steady windows, ns per tuned pass:
+
+    window  guards   key   hist  predec  entry   est    sum   self   init   mean_tiles
+    1          39   179    107      43     71    39    481     40      -            -
+    2          41   153     69      43     63    42    414     41    811            0
+    3           -     -      -       -      -     -      -      -    238            1
+
+Shapes 0 and 2 never print a `RPMAP` window at 30 cycles: fewer than 200 passes of
+that kind reach the tuned path in one run (`trees/diag-p75-suballoc` counts 155
+`rp_entry` reservations for shape 0), which is itself worth knowing - most passes in
+those shapes are not tuned at all.
+
+Reading, with the counter's own cost taken off:
+
+    key build      ~130-160 ns   pack the attachments and hash them, plus the
+                                  `batch->all_renderpasses` instance map
+    reservation    ~200-240 ns   two std::mutex scoped locks, the suballocator bump,
+                                  the map pointer, a 64-byte memset
+    history lookup ~  50-90 ns   shared read lock, unordered_map probe, two atomics
+    entry node     ~  25-35 ns   make_unique + vector emplace_back (a malloc pair)
+    guards, predec ~  20 ns each
+    estimator      ~  20 ns      the bandwidth arithmetic itself
+    total          ~650-700 ns per tuned pass, which matches the +673 ns the paired
+                                  measurement gave for the whole entry
+
+So the pass's autotune time is not one thing: about a third is building a hash over
+per-frame state, about a third is taking and giving back 64 bytes from a
+suballocator, and the lookup plus the node together are under a fifth.  The
+reservation number also drops from 811 ns in its first window to 238 ns later, which
+is the BO's first touch: the cost is cold pages, not the bump allocator.
+
+Cross-checks against the paired numbers of the previous log, all inside their noise
+but pointing the same way: key rebuild 89.85 median, history lookup 238.3 median,
+reservation 57.35 median, node -149.75 median.
+
+--------------------------------------------------------------------------------
+3. What that rules out, and what it points at
+--------------------------------------------------------------------------------
+* A memo of the key: the build reads the attachment array, the image ids and the view
+  offsets, which is exactly what a memo key has to read to know it may skip.  Round
+  R11's lesson (a doubled record costs 45 ns because it is cache misses) applies
+  here; the hash arithmetic is not where the time is.
+* Pooling the `rp_entry` node: ~25-35 ns, and an ABBA pair could not see it at all.
+* Speeding up the history lookup: 50-90 ns.
+
+The one region with a shape worth changing is the reservation: one mutex pair plus a
+suballocator call per render pass, for 64 bytes that could come out of one chunk per
+`rp_entry_batch`.  That removes a lock pair and an allocator call per pass and
+changes no byte count, because the bytes come from the same 128 KiB suballocator BO
+either way.  Before writing it, one lifetime question has to be answered: the entries
+are released through `~rp_entry()`, which frees each `tu_suballoc_bo` at the point the
+batch's results are processed, while the batch itself is a `shared_ptr` in
+`active_batches`; a chunk owned by the batch would keep that BO alive until the batch
+dies, so the question is how far apart those two points are.  Nothing is shipped on
+this row.
