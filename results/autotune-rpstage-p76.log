@@ -1,0 +1,162 @@
+================================================================================
+One tuned render pass, taken apart inside one library. Diag diag-p76-rpstage.
+================================================================================
+Date: 2026-12-10.  Machine: A740 (RK, aarch64), Mesa 27.0.0-devel.
+Line: release-27.0.0-p76 (line @ d1d3dae9546, stack sha 70f64555eedf...).
+Diag builds: trees/diag-p76-rpall @ 0b5e8ac910c (out/diag-p76-rpall), trees/
+diag-p76-rpstage @ f6a32a31b5e (out/diag-p76-rpstage, library d0a28675acee...)
+and the same tree at 7fe9ec266d5 (rebuilt, same library name).
+Candidate: trees/cand-0084 @ 09005a9f933, out/cand-0084, ident git-09005a9f93.
+
+Nothing is submitted, so no GPU clock label is needed: the instrument is
+`tests/a740-cmd-cost-bench.c` kind `renderpass_draws` (11 Vulkan calls: begin,
+viewport, scissor, pipeline, descriptor set, push constants, 4 draws, end), CPU
+pinned with `taskset -c 3`, iters=2000 per_cb=20 repeats=9.
+
+--------------------------------------------------------------------------------
+1. The instrument, and why the earlier numbers on this path were wrong
+--------------------------------------------------------------------------------
+Two older instruments measured this path and both overstate:
+
+  - `results/autotune-pass-map-p75.log` summed cntvct reads per code region on a
+    diag library.  On this machine a region sum can exceed the cost of the whole
+    path, and the `self` pair of a region is not a bound on what removing it saves.
+  - `results/autotune-rp-entry-p75.log` doubled a piece of work (ran a second
+    `rp_entry` + reservation after the real one) and priced the doubling.  The
+    entry doubling said +673 ns; removing the entry (candidate 0084) moves the
+    same kind by -43 ns.  A doubling pays the cold lines twice and pays allocator
+    work the first copy would not have needed, so it is not a price.
+
+What does resolve: one library, arms selected by the environment, neighbours
+differing by one part of the path, run in a rotating order so each round pairs
+every arm with every other.  Same binary, same pages, same identity set, so what
+is left between neighbours is the part the gate turns off.  `scripts/
+run-env-ladder.py` runs such a ladder; `ROUNDS=8` gave a same-side round spread of
+40-260 ns and every 8/8-sign delta below sat outside it.
+
+--------------------------------------------------------------------------------
+2. The ceiling: everything the autotuner does for one pass
+--------------------------------------------------------------------------------
+`trees/diag-p76-rpall` answers SYSMEM at the top of `get_optimal_mode()`, so the
+pass pays the render pass recording and nothing of the estimator.  Paired against
+p76 (8 rounds, ABBA):
+
+    renderpass_draws  p76 2175.8 -> diag 1552.0, median of per-round deltas
+                      -618.5, 8/8 negative
+
+The mode answer is not what that patch costs: on p76-line2, `TU_DEBUG=SYSMEM`
+(which forces SYSMEM before the estimator and leaves the machinery running) moves
+the same kind by +3.8 ns with 5/8 rounds positive, i.e. for this workload the
+estimator already answers SYSMEM.  So ~620 ns per tuned pass is bookkeeping, not
+a mode decision.
+
+--------------------------------------------------------------------------------
+3. The ladder: which part of the ~620 ns
+--------------------------------------------------------------------------------
+`trees/diag-p76-rpstage` gates the path with `TU_DIAG_RPSTAGE`, every arm
+returning SYSMEM at its own point so no downstream work leaks in:
+
+    all      nothing of the autotuner runs
+    key      the key is built, no history lookup
+    lock     the key, then the shared lock only
+    probe    the key, the lock, and the map probe
+    find     the key, then find_rp_history() (lock + probe + handle pair)
+    nots     `find`, with TU_DIAG_NO_TS=1 skipping the clock read of the handle
+    history  the key, then find_or_create_rp_history()
+    model    that plus the SAMPLES gate and the model
+    full     the whole path, including the entry and its reservation
+
+First run, 8 rounds (library git-f6a32a31b5), medians in ns per call:
+
+    full 2177.1 (minmax 138.0)   model 2082.1 (265.5)   history 2063.8 (104.1)
+    find 1994.8 (46.8)           key   1535.1 (127.6)   all   1497.4 (78.1)
+
+    full    -> model    -45.6   6/8 same sign
+    model   -> history  -22.1   5/8
+    history -> find     -72.9   8/8
+    find    -> key     -459.6   8/8
+    key     -> all      -30.0   8/8
+
+Second run, 6 rounds, with the three lookup arms added (library git-7fe9ec266d):
+
+    full 2175.8 (158.9)  model 2152.3 (213.6)  history 2106.8 (41.8)
+    find 2041.6 (260.5)  nots  2009.1 (83.3)   probe   2049.5 (101.6)
+    lock 2075.6 (197.9)  key   1561.2 (127.7)  all     1589.8 (158.9)
+
+    full    -> model    -39.1   4/6      model   -> history  -31.2   4/6
+    history -> find     -65.2   5/6      find    -> nots     -23.4   4/6
+    nots    -> probe    +41.6   5/6      probe   -> lock     +14.3   3/6
+    lock    -> key     -528.6   6/6      key     -> all       +6.5   3/6
+
+The two runs agree on what is priced and what is noise:
+
+    the entry and its reservation            -45.6 / -39.1   (6/8, 4/6)
+    the model arithmetic + SAMPLES gate      -22.1 / -31.2   (5/8, 4/6)
+    create vs find (unique_lock, node ctor)  -72.9 / -65.2   (8/8, 5/6)
+    the history lookup itself               -459.6 / -528.6  (8/8, 6/6)
+    the key build                            -30.0 / +6.5    (noise)
+    the clock read in ~rp_history_handle      -23.4          (noise)
+
+So of ~620 ns, ~460-530 ns is the render-pass history table and ~110-150 ns is
+everything else.  Inside the lookup, the map probe is free: `probe` and `lock`
+differ by +14.3 (3/6), i.e. walking the bucket and comparing the key costs nothing
+once the lines are touched.  `unordered_map` is not the problem, nor is the hash.
+
+--------------------------------------------------------------------------------
+4. Why the lookup costs that much, from the source
+--------------------------------------------------------------------------------
+A lookup touches four allocations that nothing else in the recording path warms:
+
+  - `rp_mutex`, a `std::shared_mutex` (40 B) in `tu_autotune`;
+  - `rp_histories`, held through a `std::unique_ptr` because `rp_history` is
+    incomplete in the header - one pointer hop to the map header (56 B);
+  - the bucket array, its own allocation;
+  - the node, `unordered_map`'s per-element allocation.
+
+The node is the part the driver controls.  `rp_history` declares its members in
+this order: `sysmem_rp_average`, `gmem_rp_average` (two `adaptive_average`s, 48 B
+each, read only with the TS metric, which the shipped config never turns on), then
+`hash`, `duplicates`, `refcount`, `last_use_ts`, then `bandwidth`, `profiled`,
+`preempt_optimize`.  With the `unordered_map` node header and the key in front,
+the fields a pass actually touches - `refcount` (handle ctor and dtor),
+`last_use_ts` (dtor), `bandwidth.mean_samples_passed` and
+`bandwidth.any_draw_reads_dst` (the gate and the model) - land in the second and
+third 64-byte lines of a ~300-byte node, behind 96 bytes that the shipped config
+never reads.
+
+The identity salt makes the node cold on every pass, in this bench and in a game:
+`cmd_buf_ctx::generate_rp_key()` salts the hash with how many times the same render
+pass has appeared in the command buffer (`batch->all_renderpasses`), so the 20
+identical passes of `renderpass_draws` are 20 distinct identities, and the node of
+a pass was last touched 19 passes earlier.  A frame's worth of identities cycles
+the same way in a real workload.
+
+--------------------------------------------------------------------------------
+5. Candidate 0084: an entry the autotune never reads
+--------------------------------------------------------------------------------
+0084 keeps `attach_rp_entry()` for a pass whose config has no metric left (the
+`rp_gpu_data` and the counter pair of a pass nothing samples), behind
+`config.any_metric()`.  Paired against out/p76-line2, 8 rounds:
+
+    renderpass_draws  2152.3 -> 2105.5, median of per-round deltas -42.95,
+                      base min-to-max 99.0, 6/8 rounds negative
+    neighbours: renderpass +9.15, renderpass_big -1.3, renderpass_dynamic +13.05
+
+-43 ns sits inside the base arm's own 99 ns spread and 2 of 8 rounds went the
+other way, so this is not a shipped win.  It stays a candidate; the ladder prices
+the same piece at -45.6/-39.1 (6/8 and 4/6), which is the same number, so the
+patch is real but small.  It is also the smallest of the three pieces, which is
+why the layout of the history table is worked on first.
+
+--------------------------------------------------------------------------------
+6. What generalises
+--------------------------------------------------------------------------------
+  - One library with environment-gated arms resolves ~150 ns on this kind; a
+    second build of the same source, or a counter read inside the region, does
+    not.  New instruments on this path should be same-binary pairs.
+  - A doubling arm is not a price: +673 ns (entry) against -43 ns (removing it).
+  - Per-identity salt plus a big per-identity node means every render pass pays
+    the cache misses of its own history node.  Packing what the shipped config
+    reads into the first line of the node, and dropping the `unique_ptr` hop to
+    the map, is the next candidate; both are layout-only, so the decisions stay
+    bit-identical.
