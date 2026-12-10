@@ -286,6 +286,8 @@ kind_calls_per_iter(const char *kind)
    if (strcmp(kind, "renderpass") == 0 || strcmp(kind, "renderpass_big") == 0 ||
        strcmp(kind, "renderpass_dynamic") == 0)
       return 2;
+   if (strcmp(kind, "renderpass_draws") == 0)
+      return 11;
    if (strcmp(kind, "nothing") == 0)
       return 0;
    return 1;
@@ -753,6 +755,35 @@ record_cb(const char *kind, uint32_t per_cb)
                               VK_SUBPASS_CONTENTS_INLINE);
          vkCmdEndRenderPass(cb);
       }
+   } else if (strcmp(kind, "renderpass_draws") == 0) {
+      /* A pass that records draws.  The render-mode estimator is not consulted for a
+       * draw-free pass (patch 0073), so this is the only kind that prices a whole
+       * autotune pass cycle - the renderpass key, the history lookup, the mode answer -
+       * at no clock.  BeginRenderPass resets the dynamic state, so the state a draw
+       * needs is recorded inside the pass and inside the timed region; the per-iteration
+       * cost is a fixed baseline a diagnostic's delta sits on top of.
+       */
+      for (uint32_t i = 0; i < per_cb; i++) {
+         vkCmdBeginRenderPass(cb,
+                              &(VkRenderPassBeginInfo){
+                                 .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                                 .renderPass = rp,
+                                 .framebuffer = fb,
+                                 .renderArea = { { 0, 0 }, { W, H } } },
+                              VK_SUBPASS_CONTENTS_INLINE);
+         const VkViewport vp = { .width = W, .height = H, .maxDepth = 1.0f };
+         const VkRect2D sc = { .extent = { W, H } };
+         vkCmdSetViewport(cb, 0, 1, &vp);
+         vkCmdSetScissor(cb, 0, 1, &sc);
+         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_a);
+         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, gfx_pl, 0, 1, &set0, 0,
+                                 NULL);
+         push_seed = 0;
+         vkCmdPushConstants(cb, gfx_pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4, &push_seed);
+         for (uint32_t d = 0; d < 4; d++)
+            vkCmdDraw(cb, 3, 1, 0, 0);
+         vkCmdEndRenderPass(cb);
+      }
    } else if (strcmp(kind, "renderpass_big") == 0) {
       for (uint32_t i = 0; i < per_cb; i++) {
          vkCmdBeginRenderPass(cb,
@@ -844,7 +875,7 @@ main(void)
                                   "barrier_memory",    "barrier_buffer",
                                   "barrier_image",     "copy_buffer",
                                   "clear_color_image", "renderpass",
-                                  "renderpass_big",    "renderpass_dynamic",
+                                  "renderpass_draws", "renderpass_big",  "renderpass_dynamic",
                                   "execute_commands",  "dispatch" };
    const uint32_t nkinds = sizeof(kinds) / sizeof(kinds[0]);
 

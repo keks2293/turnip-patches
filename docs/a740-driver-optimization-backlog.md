@@ -1449,6 +1449,14 @@ Collected while writing probes for the confirmed findings of
 code or measured, so the next reader knows what still has to be priced.
 
 1. **The generic clear is never decided for a dynamic render pass - the vkd3d-proton path.**
+   **Stale as written (checked 2026-12-10 on the p75 line):** `tu_pass.cc:1919` is *inside*
+   `tu_setup_dynamic_render_pass()`, which runs from `:1463` to the closing `}` at `:1923`, and the
+   five configuration calls sit at `:1918-1922` - `check_ib2_skip`, `cond_config`, `gmem_config`,
+   `bandwidth_config`, `calc_views`.  So a dynamic pass built by `vkCmdBeginRendering` does get
+   `generic_clear` decided.  The `grep -c generic_clear` that seemed to prove otherwise only missed
+   the call, because the assignment happens inside `tu_render_pass_cond_config()`.  What is still
+   open is item 2, whose function really does call only `tu_render_pass_calc_views()`
+   (`:2000`).  Everything below is kept as written for the record.
    *Read from the code, verified.*  `info->props.has_generic_clear` has exactly two consumers in
    the tree (`grep` over `src/freedreno/vulkan`): `tu_render_pass_cond_config()` (tu_pass.cc:596),
    which stores it into `pass->generic_clear`, and `use_generic_clear_for_image_clear()`
@@ -1703,3 +1711,55 @@ every layer" (the spec treats the layers of an attachment as one image, and `num
 `util_last_bit(view_mask)`, 0 here), what a static two-layer render pass does for comparison, and
 whether a client reaches this shape.  Needs a small probe of dynamic versus static with the same
 two-layer attachment before any driver change is proposed.
+
+## Two CPU candidates closed by their own price, and what the autotune census leaves open (A740, 2026-12-10)
+
+Both were built and measured on the p75 line; neither ships.  Evidence:
+`results/draw-state-enable-mask-0081.log`, `results/autotune-rp-entry-p75.log`,
+rounds R12 and R13 of `docs/a740-code-sweep-2026-12-09.md`.
+
+- **0081, a table for the draw-state group mask: no win.**  `tu_cs_emit_draw_state()`
+  (`tu_cmd_buffer.cc:1269`) decides the CP_SET_DRAW_STATE group mask from the id on every emit.
+  Running that decision twice costs +173.1 ns per `vkCmdBindPipeline` (8/8) and +9.1 ns per draw
+  (8/8), about 8 ns per emit over ~21 emits per bind.  Replacing the switch with a process-global
+  rodata table keeps RD dumps byte-identical (shapes 0 and 2, 1080p and 4K, both forced render
+  modes) and moves no command: `draw_bind_pipeline` 528.6 -> 532.6 (+4.0, 6/8 rounds slower).
+  GCC already lowers the switch to a jump table with the masks as immediates, so the single
+  existing copy is a predicted branch and there is nothing to take back.  **A doubled block prices
+  its size, never whether the first copy was already free.**
+- **0082, skip the autotune per-tile array when nothing reads it: nothing to take back.**  The
+  array is dead reservation with `PREEMPT_OPTIMIZE` off - all three uses are guarded by
+  `metric_flag::TS_TILE` (`tu_autotune.cc:820-823`, `:880-891`, `:1662`) - but it is
+  `tile_count * 16` bytes and the measured `tile_count` in rp-bench shapes 0-5 is 0 or 3
+  (`trees/diag-p75-suballoc`, prints every reservation): 0 B in four of eight workloads, 864 B and
+  4608 B in the two that pick GMEM.  The 65 KiB a 32x16 tile grid suggests is wrong; `tile_count`
+  is not the number of hardware tiles.  CPU flat over 17 kinds, 8 rounds.
+
+Open, in the order the numbers suggest:
+
+1. **~670 ns of entry machinery per tuned render pass** (`tu_autotune.cc:2071`): one
+   `std::make_unique<rp_entry>` in a `std::vector<std::unique_ptr<rp_entry>>`, one
+   `find_or_create_rp_history()` (shared lock, `unordered_map` probe, two atomics), one reservation
+   from a 128 KiB autotune suballocator BO, all freed when the batch is processed.  Duplicating the
+   whole thing is +673.25 ns per call on the new `renderpass_draws` bench kind (11 calls, 8/8
+   rounds positive, p75's own min-to-max 447.9) - about a quarter of that pass's record cost, and
+   the only autotune row that clears its noise.  Duplicating one part at a time reads inside the
+   noise (history +238.3, reservation +57.35, `rp_key` rebuild +89.85, node -149.75), so the split
+   is unknown.  First step is an in-driver map of `get_optimal_mode` inside one binary (the way
+   `trees/diag-p75-bindmap` mapped one bind), not another ABBA pair.  Two shapes worth knowing
+   before that: the per-instance salt in `generate_rp_key` (`batch->all_renderpasses`,
+   `:2092-2100`) gives every repeat of the same pass inside one command buffer its own key and so a
+   fresh `rp_history` node, in a table capped at 1024 and reaped every 10 s; and any candidate that
+   changes how much is reserved per pass also changes 128 KiB BO churn, which is GEM objects, not
+   CPU.
+2. **A per-pipeline precomputed CP_SET_DRAW_STATE packet** (`tu_cmd_buffer.cc:1269` again): the
+   block that dominates a bind in the p75 map is the emits themselves, 440-850 ns of the ~530 ns a
+   bind-and-draw pair records.  A precomputed packet per graphics pipeline would replace ~21 emit
+   sequences at bind with copies.  Unpriced.  The spend is memory - a few hundred bytes per graphics
+   pipeline times the pipeline count of a title - so price both sides before writing it.
+3. **Item 2 of the 2026-12-07 FPS-lever list, still live**: `tu_setup_dynamic_inheritance()`
+   (`tu_pass.cc:1926-2001`) calls only `tu_render_pass_calc_views()` at `:2000`, where
+   `tu_setup_dynamic_render_pass()` calls five configuration helpers at `:1918-1922`.  A secondary
+   recorded with `VkCommandBufferInheritanceRenderingInfo` therefore has no `generic_clear`, no gmem
+   config, no bandwidth config and no ib2-skip decision.  Item 1 of that list is stale (see the note
+   there).

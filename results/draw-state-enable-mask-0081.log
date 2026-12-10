@@ -1,0 +1,101 @@
+================================================================================
+Candidate 0081 - keep the draw-state group mask in a table. CLOSED: no win.
+================================================================================
+Date: 2026-12-10. Machine: A740 (RK, aarch64), Mesa 27.0.0-devel.
+Line under test: release-27.0.0-p75 (tree trees/release-27.0.0-p75,
+line release-27.0.0-p75 @ 5bb35d34cd5a, library f042d92fc090...).
+Candidate: trees/cand-0081 (branch cand-0081, one commit on the p75 line),
+build out/cand-0081, library identity string git-6c47cae77a.
+Command-cost runs: CPU pinned with taskset -c 3 (scripts/run-cmd-cost-ab.sh),
+GPU clock not involved - this census records command buffers only.
+
+--------------------------------------------------------------------------------
+1. Why it was written
+--------------------------------------------------------------------------------
+`tu_cs_emit_draw_state()` (src/freedreno/vulkan/tu_cmd_buffer.cc:1269) recomputes
+the CP_SET_DRAW_STATE__0 group mask (GMEM / SYSMEM / BINNING) from the draw-state
+id on every emit, through a switch with 12 labelled cases plus two cases that read
+`device->physical_device->info->props.has_coherent_ubwc_flag_caches`.
+
+The diagnostic `trees/diag-p75-dsmask2` (out/diag-p75-dsmask2, git-143350c6d02,
+`results/` rows in `docs/a740-code-sweep-2026-12-09.md` round R9 note) runs that
+switch a second time per emit and changes nothing else.  It cost:
+
+    vkCmdBindPipeline (pair): +173.1 ns, 8/8 rounds positive, same-side spread 80.7
+    vkCmdDraw:                 +9.1 ns, 8/8 rounds positive, same-side spread 7.8
+
+With ~21 draw-state emits per bind that reads as ~8 ns per one evaluation.  Only two
+draw-state ids are device dependent, so the plan was to keep a process-global
+constant table (`std::array<uint32_t, TU_DRAW_STATE_AT_WRITE_RP_HASH + 1>`, rodata,
+no per-device and no per-pipeline memory) and read the mask instead of deciding it.
+
+--------------------------------------------------------------------------------
+2. What the candidate does
+--------------------------------------------------------------------------------
+One commit on the p75 line: `turnip: keep the draw-state group mask in a table`.
+The switch is replaced by a table lookup; the CP_SET_DRAW_STATE__0_DIRTY bit that
+the switch set for the shader and descriptor-load ids is folded into the table; the
+two device-dependent ids (`TU_DRAW_STATE_PRIM_MODE_GMEM`,
+`TU_DRAW_STATE_DYNAMIC + TU_DYNAMIC_STATE_PRIM_MODE_SYSMEM`) keep their props check
+and are left at zero in the table so it is never read for them; `state.writeable`
+still ORs DIRTY at the bottom of the function.  No header change, no new memory.
+
+--------------------------------------------------------------------------------
+3. Command stream: identical
+--------------------------------------------------------------------------------
+RD dumps byte-identical to p75, 8/8 cases (5 dumps each), `FD_RD_DUMP=enable` in
+a740-rp-bench: shapes 0 and 2 x {1920x1080, 3840x2160} x {TU_AUTOTUNE_ALGO=
+prefer_gmem, prefer_sysmem}.  sha256 prefixes per case match p75 exactly, e.g.
+1080p shape 2 default `52bf7df8dba181a1 225a423d23767080 e9772f7db4b69b95` and 4K
+`e6c9b2c858b5e50b 948edc565eea5bbc 1799f0e1e74ca8fb`.
+
+--------------------------------------------------------------------------------
+4. CPU: no win, some signs of a small loss
+--------------------------------------------------------------------------------
+`scripts/run-cmd-cost-ab.sh` base=p75 cand=cand-0081, 8 rounds, order ABBA,
+CPU pinned to core 3, iters=2000 per_cb=20 repeats=9.  Medians of the 8 paired
+rounds, ns per command, plus how many rounds the candidate was the slower side.
+Raw: results/raw/cmd-cost/p75-vs-0081-all/round{1..8}-{base,cand}.txt.
+
+kind                  p75    cand-0081   delta   cand slower  spread base  spread cand
+nothing                0.0        0.0     +0.0      1/8           2.6        0.1
+draw                 110.7      110.7     +0.0      4/8           5.3        2.7
+draw_bind_pipeline   528.6      532.6     +4.0      6/8          13.1       49.5
+set_viewport         195.3      199.2     +3.9      6/8           7.8       18.3
+push_constants       190.1      192.8     +2.7      7/8           7.8        7.8
+bind_desc_set        192.8      190.1     -2.7      3/8          10.3       20.8
+barrier_memory        70.3       73.0     +2.7      6/8           2.6        5.2
+barrier_buffer        75.5       75.5     +0.0      2/8           2.5        2.5
+barrier_image         75.5       78.2     +2.7      7/8           5.3        0.1
+copy_buffer          152.3      147.1     -5.2      2/8           5.1       20.9
+clear_color_image    368.5      380.2    +11.7      6/8          20.9      101.5
+renderpass           635.4      640.6     +5.2      5/8          52.0      114.6
+renderpass_big       631.5      639.3     +7.8      4/8          41.6       39.1
+renderpass_dynamic   819.1      839.9    +20.8      6/8          18.3       57.3
+execute_commands      78.2       78.1     -0.1      3/8           5.2        5.2
+dispatch             130.2      132.8     +2.6      4/8          10.4       13.1
+
+No kind improves outside its own spread.  `vkCmdBindPipeline` - the command the
+patch was written for - is +4.0 ns (0.8%), with 6 of 8 rounds slower and the
+candidate's own round-to-round spread (49.5) several times the delta: that is not
+a measured regression, it is a measured absence of a win.  Several other kinds
+lean the same way (+2.7 to +11.7), which is what a change that buys nothing and
+adds an array load looks like.
+
+--------------------------------------------------------------------------------
+5. What the two measurements together mean
+--------------------------------------------------------------------------------
+The switch costs ~8 ns per emit when it is run twice, and removing it saves nothing.
+GCC already lowers the switch to a jump table with the masks as immediates, so one
+evaluation is a predicted branch and no memory traffic; the table version replaces
+that with an indexed load from rodata plus two id comparisons for the device-
+dependent ids.  Same cost, one extra dependency.
+
+So the diagnostic prices *size*, not *redundancy*.  Doubling a block says how big
+it is; whether a memo can win depends on what the block is made of (round R11) and
+on whether the existing single copy already costs anything (this row).  A block can
+be big enough to double into +173 ns per bind and still be free to compute once.
+
+The bigger form of the same idea - precomputing the whole CP_SET_DRAW_STATE packet
+per pipeline and memcpy-ing it at bind - is not measured by this row: it removes the
+emits, not the mask decision.  It stays a backlog item with its memory cost to price.

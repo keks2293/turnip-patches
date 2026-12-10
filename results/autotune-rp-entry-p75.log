@@ -1,0 +1,168 @@
+================================================================================
+Autotune render-pass bookkeeping, priced on the p75 line. Candidate 0082 CLOSED.
+================================================================================
+Date: 2026-12-10. Machine: A740 (RK, aarch64), Mesa 27.0.0-devel.
+Line under test: release-27.0.0-p75 (line release-27.0.0-p75 @ 5bb35d34cd5a,
+library f042d92fc090...).  All builds are that line plus one commit.
+Command-cost runs: CPU pinned with taskset -c 3; recording only, no GPU clock label
+needed because nothing is submitted.
+
+--------------------------------------------------------------------------------
+1. A new bench kind: `renderpass_draws`
+--------------------------------------------------------------------------------
+`tests/a740-cmd-cost-bench.c` gained the kind `renderpass_draws`: begin a render
+pass, record the state a draw needs (viewport, scissor, pipeline, descriptor set,
+push constants), 4 draws, end the pass - 11 Vulkan calls inside the timed region.
+Patch 0073 means a draw-free pass never consults the render-mode estimator, so the
+existing `renderpass` kind prices a tuned pass at no cost; `renderpass_draws` is the
+kind that prices one whole autotune cycle.
+
+Absolute values (p75, 8 rounds, iters=2000 per_cb=20 repeats=9): 2630-2850 ns per
+call, so 239-259 ns per Vulkan call and a same-side round spread of 280-540 ns.
+That spread is the resolution limit of everything below: a delta under ~250 ns per
+call is not separable from noise in this kind, which is why the parts add up to less
+than the whole (section 4).
+
+--------------------------------------------------------------------------------
+2. What one whole entry costs (diag-p75-rpentry2)
+--------------------------------------------------------------------------------
+`trees/diag-p75-rpentry2` (out/diag-p75-rpentry2, git-5248168469) repeats, after the
+real one, `std::make_unique<rp_entry>(...)` plus `allocate()` and lets the copy die:
+the heap node, the second history lookup, and the reservation from the autotune
+suballocator with both mutexes.  Nothing is handed to the command stream.
+
+RD dumps byte-identical to p75 at shape 0 and shape 2, 1920x1080:
+`52bf7df8dba181a1 225a423d23767080 cdc8ba6af5fb4836 f7e9e1630e585a15 1ef7043f581fce34`
+and `52bf7df8dba181a1 225a423d23767080 a08ea897a4221bdf f7638e2e127bd14d 78d679b870730b38`.
+
+    renderpass_draws  p75 2848.9 -> diag 3481.8   delta of medians +632.9 (+22.2%),
+                      median of per-round deltas +673.25, p75's own min-to-max 447.9,
+                      per-round deltas 656.3 690.2 346.4 593.8 786.5 588.5 757.9 692.6 (8/8 positive)
+                      raw: results/raw/cmd-cost/p75-vs-rpentry2-draws/
+
+One tuned render pass, entry machinery and all, therefore costs on the order of
+600 ns of record time.  What is inside is decomposed next.
+
+--------------------------------------------------------------------------------
+3. The parts (diag-p75-rphash2, diag-p75-rpsub2, diag-p75-rpheap2)
+--------------------------------------------------------------------------------
+Each repeats one part after the real one and changes no decision.
+
+For each row: delta of medians, then the median of the 8 per-round deltas (the number
+to read), then p75's own min-to-max across rounds - a delta inside that is not a result.
+
+diag-p75-rphash2 (git-57f982856e): one more `find_rp_history(key)` - the shared
+read lock, the `unordered_map<rp_key, rp_history>` probe and the refcount pair.
+    renderpass_draws  p75 2630.2 -> diag 2864.6   medians +234.4, median of deltas
+                      +238.3, p75 min-to-max 484.4 (inside it), 7/8 rounds positive,
+                      per-round deltas 125.0 91.2 369.8 401.0 226.6 599.0 -88.5 250.0
+                      raw: results/raw/cmd-cost/p75-vs-rphash2-draws/
+
+diag-p75-rpsub2 (git-c254529df6): one more reservation of `sizeof(rp_gpu_data)` from
+`device->autotune->suballoc` plus the map, the memset and the free - both mutexes.
+    renderpass_draws  p75 2748.7 -> diag 2790.3   medians +41.7, median of deltas
+                      +57.35, p75 min-to-max 502.6 (inside it), 5/8 rounds positive,
+                      per-round deltas -252.6 -46.9 91.0 -132.8 41.7 231.7 73.0 114.7
+                      raw: results/raw/cmd-cost/p75-vs-rpsub2-draws/
+
+diag-p75-rpheap2 (git-589b7ac789): one more `rp_entry` node with no history and no
+reservation - malloc, constructor, destructor, free.
+    renderpass_draws  p75 2835.9 -> diag 2726.6   medians -109.4, median of deltas
+                      -149.75, p75 min-to-max 544.2 (inside it), 3/8 rounds positive,
+                      per-round deltas 2.6 -67.7 -500.0 46.9 93.7 -276.1 -231.8 -289.1
+                      raw: results/raw/cmd-cost/p75-vs-rpheap2-draws/
+
+diag-p75-rpkey2 (git-8686002f0f6), for the same kind of accounting: one more
+`rp_key(pass, framebuffer, cmd)` - read the attachment array, pack it, XXH3 it.
+    renderpass_draws  p75 2789.1 -> diag 2821.6   medians +32.5, median of deltas
+                      +89.85, p75 min-to-max 273.5 (inside it), 5/8 rounds positive,
+                      per-round deltas -112.0 109.3 70.4 145.8 177.1 -161.5 221.3 -2.6
+                      raw: results/raw/cmd-cost/p75-vs-rpkey2-draws/
+
+Reading: the heap node is free, the suballocator round trip and the key build are a
+few tens of ns, the history lookup is the largest of the three but still inside its
+own noise.  The parts (238 + 57 + ~0) do not add up to the whole (673), and the
+honest conclusion is that this kind cannot resolve ~200 ns steps: p75's own min-to-max
+is 270-545 ns.  The
+combination being bigger than the parts also fits one mechanism worth knowing about:
+a second reservation per pass doubles the suballocator's consumption, and its BOs are
+128 KiB each (`tu_autotune.cc:1986`), so a diag like rpentry2 can pay for extra GEM
+objects that the real code does not need.  Any candidate that changes how much is
+reserved per pass has to be read as changing BO churn, not only CPU.
+
+--------------------------------------------------------------------------------
+4. Candidate 0082 - skip the autotune per-tile array when nothing reads it. CLOSED.
+--------------------------------------------------------------------------------
+`trees/cand-0082` (git-e192f39427b), one commit: `rp_entry::allocate()` reserves
+`sizeof(rp_gpu_data) + tile_count * sizeof(tile_gpu_data)`, and the per-tile array is
+read and written only through `emit_tile_start()`, `emit_tile_end()` and
+`get_max_tile_duration()`, every one guarded by `metric_flag::TS_TILE`, which
+`config_t` sets only when `mod_flag::PREEMPT_OPTIMIZE` is on
+(`tu_autotune.cc:142-143`, uses at `:820-823`, `:880-891`, `:1662`).  With the
+default configuration the array is reserved for every GMEM pass and never touched, so
+the patch reserves it only when `TS_TILE` is set.
+
+The size question, measured rather than assumed (`trees/diag-p75-suballoc`,
+out/diag-p75-suballoc, git-083216d097, prints every `rp_entry` reservation):
+
+    workload                                  entries  entries with tiles  max tile_count  bytes
+    rp-bench shape 0, 1920x1080, 30 cycles         155              0               0        0
+    rp-bench shape 0, 3840x2160, 30 cycles         155              0               0        0
+    rp-bench shape 2, 1920x1080, 30 cycles          31              0               0        0
+    rp-bench shape 2, 3840x2160, 30 cycles          31              0               0        0
+    rp-bench shape 1, 1920x1080, 20 cycles         105              0               0        0
+    rp-bench shape 3, 1920x1080, 20 cycles          21             18               3      864
+    rp-bench shape 4, 1920x1080, 20 cycles          21              0               0        0
+    rp-bench shape 5, 1920x1080, 20 cycles         336            144               3     4608
+
+`tile_count` for these passes is 0 or at most 3, so the array is 0 to 48 bytes per
+pass - not the 65 KiB (1080p) / 259 KiB (4K) the first draft of the comment guessed
+from a 32x16 tile grid.  The guess was wrong: `tile_count` here is not the number of
+hardware tiles in the render area.  Whole-run saving: 0 B in four of eight cases,
+864 B and 4608 B in the two GMEM cases.
+
+CPU is flat, as expected for a change of that size.  8 rounds, ABBA, pinned core 3,
+iters=2000 per_cb=20 repeats=9, raw results/raw/cmd-cost/p75-vs-0082-all/:
+
+kind                  p75    cand-0082   delta   cand slower  spread base  spread cand
+nothing                0.0        0.0     +0.0      3/8           2.7        2.7
+draw                 109.4      110.7     +1.3      3/8           7.8        7.8
+draw_bind_pipeline   528.6      526.0     -2.6      3/8          13.0       15.6
+set_viewport         194.1      192.7     -1.4      2/8           5.1        7.8
+push_constants       187.5      188.8     +1.3      3/8           7.8        5.2
+bind_desc_set        191.4      187.4     -3.9      1/8          15.6        5.2
+barrier_memory        70.3       70.3     +0.0      3/8           2.7        2.6
+barrier_buffer        75.5       72.9     -2.6      1/8           2.7        2.6
+barrier_image         75.5       75.5     +0.0      1/8           2.5        2.5
+copy_buffer          151.1      151.1     +0.0      3/8          18.3       10.4
+clear_color_image    361.9      367.2     +5.2      4/8          39.0       26.0
+renderpass           645.9      642.0     -3.9      2/8         112.0       49.5
+renderpass_draws    2850.3     2809.9    -40.4      4/8         281.4      156.2
+renderpass_big       647.1      644.5     -2.6      3/8          49.3       36.5
+renderpass_dynamic   819.0      803.5    -15.5      4/8          39.1       39.0
+execute_commands      78.2       76.8     -1.3      3/8           5.2        2.7
+dispatch             127.7      130.2     +2.5      4/8          13.0       10.6
+
+Verdict: nothing is spent, but nothing is bought either - the memory the patch frees
+is tens of bytes per render pass.  It does not meet the bar of a price worth a patch,
+so it is not shipped.  The safety half of the finding stands on its own and is worth
+keeping: with `PREEMPT_OPTIMIZE` off, the per-tile array is dead reservation, and the
+code path that would read it is guarded by `TS_TILE` at every one of its three uses.
+
+--------------------------------------------------------------------------------
+5. What to do with this area next
+--------------------------------------------------------------------------------
+The per-pass number that survives is `~670 ns` for the entry machinery as a whole -
+the only row whose delta clears p75's own min-to-max.  Every single part reads smaller
+than the noise floor, so nothing here is settled about *which* part to attack.  Before
+any patch, the region needs an in-driver map (a diag that times key generation, the
+history lookup, the decision and the entry creation inside `get_optimal_mode` and
+prints medians at exit) the way `trees/diag-p75-bindmap` mapped one
+`vkCmdBindPipeline`: inside one binary, no ABBA noise.
+
+Two shapes a patch could take, neither written:
+  * the per-instance salt (`generate_rp_key`, `batch->all_renderpasses`) gives every
+    repeat of the same render pass inside one command buffer its own key, and with it
+    a fresh `rp_history` node in a table capped at 1024 and reaped every 10 s;
+  * `rp_entry_batch::entries` is a `std::vector<std::unique_ptr<rp_entry>>`, one node
+    per pass, freed when the batch is processed.
