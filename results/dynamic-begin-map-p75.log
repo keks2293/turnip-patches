@@ -1,0 +1,104 @@
+What is left in vkCmdBeginRendering after 0080 (a740, Mesa 27.0.0-devel adb5358d556, p75 line)
+
+Two diagnostic builds over the p75 line (5bb35d34cd5a), each adding only `clock_gettime` pairs and
+an fprintf every 200 calls, so no command can change.  Both print accumulated nanoseconds per call,
+and each region's interval contains one `clock_gettime`, priced in the same run as `cal`.
+
+1. trees/diag-p75-beginmap, commit 35475fdb9e9 (out/diag-p75-beginmap, git-35475fdb9e)
+   Wraps the five parts of tu_CmdBeginRendering: the dynamic render pass record (pass), the dynamic
+   framebuffer (fb), the attachment and clear-value wiring including tu_setup_dynamic_msrtss
+   (state), tu_choose_gmem_layout (choose), tu_renderpass_begin (rpbegin).
+
+   a740-rp-bench, shape 2, 1920x1080, RP_DRAWS=16, RP_CYCLES=400, two windows of 200 begins, ns:
+     pass=628 fb=107 state=159 choose=165 rpbegin=94  cal=85
+     pass=706 fb=98  state=164 choose=152 rpbegin=104 cal=90
+   A second run at RP_DRAWS=16, RP_CYCLES=200:
+     pass=618 fb=96  state=132 choose=171 rpbegin=86  cal=75
+
+   One begin per rp-bench cycle, so these are per vkCmdBeginRendering.  Taking `cal` off each region:
+     the render pass record   ~540 ns
+     the framebuffer           ~20 ns   (0080: the search is gone; this is the key comparison)
+     the attachment wiring     ~60 ns
+     tu_choose_gmem_layout     ~85 ns
+     tu_renderpass_begin       ~15 ns
+
+   fb at ~20 ns against the ~575 ns the search used to cost is the direct confirmation that 0080
+   hits on this workload: rp-bench keeps the same attachment extent from cycle to cycle.
+
+2. trees/diag-p75-passmap, commit 2ed4b7c311d (out/diag-p75-passmap, git-2ed4b7c311)
+   Splits tu_setup_dynamic_render_pass into build = clearing the record, filling the subpass fields
+   and the attachment scan that fills pass->attachments from the image views; analyse = the five
+   configuration calls (check_ib2_skip, cond_config, gmem_config, bandwidth_config, calc_views).
+
+     1920x1080, 16 draws, 200 cycles:  build=315 analyse=273 cal=85
+     320x256 shape 0, 8 draws, 400:    build=189 analyse=202 cal=68
+                                      build=200 analyse=214 cal=75
+                                      build=203 analyse=215 cal=72
+     3840x2160: no window reached 200 begins in the run (RP_CYCLES=120), so nothing printed.
+
+   With `cal` removed: about 230 ns of record building and 190 ns of analysis at 1080p, 120 and
+   135 ns at 320x256.  The remainder between this and the 540 ns above is the function's own
+   prologue and the two extra clock reads this build adds inside it.  The five analysis calls were
+   not split further; `gmem_config` loops every gmem layout (three on a7xx_gen2) and
+   `bandwidth_config` walks the attachments, so the split inside `analyse` is not known.
+
+Reading
+-------
+The tile search was the biggest single item in a dynamic begin and 0080 removed it.  What is left is
+now dominated by rebuilding the dynamic render pass record itself: ~540 ns of the ~900 ns this map
+accounts for at 1080p, split between the attachment scan (~230 ns, which resolves every
+VkRenderingAttachmentInfo's image view into a pass attachment) and the five configuration passes
+(~190 ns, not split further).
+
+A memo there is a bigger question than the tile memo.  The record is derived from the whole
+VkRenderingInfo, not from a dozen scalars: colour attachment count, each attachment's image view,
+image layout, load/store/clear ops, the resolve view and layout, the depth/stencil pair, viewMask,
+layerCount, flags, the MSRTSS struct and the custom-resolve flag.  An identity key over that is
+possible - the image view handle carries format, samples and image - but the clear values must be
+excluded (they are copied into cmd->state.clear_values, not into the record), and the memo has to
+keep cmd->dynamic_rp_attachments, cmd->dynamic_attachments and the subpass attachment indices, which
+the record points into rather than owns.
+
+Measured before building the memo, and it closes the direction
+--------------------------------------------------------------
+trees/diag-p75-pass2, commit fc4417a53e5 (out/diag-p75-pass2, git-fc4417a53e) calls
+`tu_setup_dynamic_render_pass()` twice in `tu_CmdBeginRendering`.  The function opens with
+`*pass = {}` and `*subpass = {}` and refills them from `pRenderingInfo`, so the second call writes
+the same values the first one did.  Checked rather than trusted: with `RP_SHAPE=2 RP_DRAWS=16
+RP_CYCLES=3`, `TU_AUTOTUNE_ALGO=prefer_gmem`, every RD dump hashes the same as p74/p75 at both
+resolutions (`52bf7df8dba181a1 225a423d23767080 e9772f7db4b69b95` x3 at 1080p,
+`e6c9b2c858b5e50b 948edc565eea5bbc 1799f0e1e74ca8fb` x3 at 4K).  So the second call really is a
+rebuild of something already built, and its cost is the algorithmic price of one record build.
+
+  results/raw/cmd-cost/p75-vs-pass2-dyn, kind=renderpass_dynamic, 8 paired rounds:
+    822.9 -> 868.5 ns per call pair, +45.6 ns, same-side spread 91.2 ns, 6 of 8 rounds positive.
+
+That is the whole difference, and it is inside the noise: a second complete record build costs about
+45 ns warm.  Against the ~540 ns the same function takes as the first call of a begin, that says the
+rebuild is memory traffic, not arithmetic - the pass record, the attachment array, the two subpass
+arrays and the image views behind each attachment handle, all touched once per begin and evicted
+between begins by everything else the command buffer does.  A memo cannot remove that traffic: to
+decide whether it may skip the rebuild it has to read the same `VkRenderingInfo` array and
+dereference the same image view handles, which is where the time goes.  The tile search 0080 removed
+was the opposite shape - about 128 candidate widths times five divisions per gmem layout, arithmetic
+a key comparison does not reproduce - which is why that memo paid and this one would not.
+
+The five analysis calls contain no cached decision that the second call could skip: `cond_config`
+walks the attachments and may return early on a generic clear, `gmem_config` loops the three gmem
+layouts, `bandwidth_config` and `calc_views` walk the attachments again.  So the +45 ns is not an
+under-count of that part.
+
+Verdict: not built, direction closed.  What is left per begin after 0080 is the attachment wiring
+(~60 ns), `tu_choose_gmem_layout` (~85 ns) and `tu_renderpass_begin` (~15 ns), on top of a record
+rebuild whose warm price is ~45 ns; the dynamic begin has no arithmetic of 0080's size left in it.
+The two remaining items are listed as unfixed rather than dismissed, because each is small and both
+are pure CPU: `tu_choose_gmem_layout` (tu_clear_blit.cc:7201) has no cache at all - it re-walks the
+attachments and subpasses and calls `tu_attachment_store_unaligned` and
+`tu_attachment_store_mismatched_mutability` per begin - and its last line is
+`tu_framebuffer_get_tiling_config()`, which is where the lazy tile-divisor levels get filled and why
+0080 deliberately left that watermark alone.  `tu_renderpass_begin` at ~15 ns is nothing.
+`tu_choose_gmem_layout` (tu_clear_blit.cc:7201, ~85 ns) has no cache at all - it re-walks the
+attachments and subpasses and calls `tu_attachment_store_unaligned` and
+`tu_attachment_store_mismatched_mutability` per begin - and its last line is
+`tu_framebuffer_get_tiling_config()`, which is where the lazy tile-divisor levels get filled and why
+0080 deliberately left that watermark alone.  `tu_renderpass_begin` at ~15 ns is nothing.

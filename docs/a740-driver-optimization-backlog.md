@@ -1682,9 +1682,13 @@ dynamic passes, six images, every byte read back) passes on both arms and is in 
 
 Limits: one entry per command buffer, so alternating extents pay the search every time; multiview,
 FDM constraints and suspend/resume are in the key but not exercised by the probe.  What this leaves
-in the same area: `tu_setup_dynamic_render_pass()` (`tu_pass.cc:1463`) still re-runs the five pass
-analysis passes per begin, and `tu_cmd_buffer.cc:4570-4590` still rebuilds MSRTSS temporaries per
-dynamic pass.
+in the same area was measured rather than guessed, and it closes that area:
+`results/dynamic-begin-map-p75.log` maps one begin on the p75 line (record ~540 ns, framebuffer
+~20 ns, attachment wiring ~60 ns, `tu_choose_gmem_layout` ~85 ns, `tu_renderpass_begin` ~15 ns) and
+then prices a second identical record build at +45.6 ns inside a 91.2 ns same-side spread.  A warm
+rebuild is 45 ns, so the record's ~540 ns is memory traffic and a memo would pay the same reads to
+decide whether it may skip: not built.  Still unmeasured there: `tu_cmd_buffer.cc:4570-4590` rebuilds
+the MSRTSS temporaries of every dynamic MSAA pass.
 
 ## A dynamic render pass with a multi-layer colour attachment draws into layer 0 only (A740, 2026-12-10) - open
 
