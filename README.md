@@ -79,7 +79,7 @@ patch set: `patches/RELEASE-STACK.txt` minus the patches newer than it.
 | [`docs/`](docs/README.md) | the documents, split into live and archived; [`docs/measurements.md`](docs/measurements.md) is the index of every measurement |
 | [`docs/build.md`](docs/build.md) | how a driver and a probe are built here, and the traps: `/tmp` for caches, `-j2`, one GPU workload at a time, the ninja build that silently does nothing |
 | `container/`, `image-build/` | the toolchain image (there is no compiler on the device) and the copy of the mesa package recipe |
-| `results/` | the filtered logs the docs cite by name; `results/raw/` holds full run output and is gitignored |
+| `results/` | the filtered logs the docs cite by name; `results/raw/` holds full run output and is gitignored, so it is a working area and not the record - it gets pruned when the disk needs it, and the citation stays the filtered log. Pruned so far: the 6 728 879 689-byte `results/raw/cts-0030-full/cts-0030-full.qpa` of the 0030 full-CTS run, removed 2026-12-10 (a `.qpa` carries per-case result images; the arm it records predates the line reset). Its case lists and summaries stay: `results/cts-0030-full-fail-cases.txt`, `results/cts-0030-full-summary.log`, `results/cts-0030-fullfail-summary.log`, and the per-case text log stays in `results/raw/cts-0030-full/` |
 
 ## How to check a claim
 
