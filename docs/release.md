@@ -1206,3 +1206,70 @@ that the release points at a commit that exists on the remote.
 | `27.0.0-devel-p73` | 09.12.2026 | published: the p72 stack plus `0077` (a legal `vkBindImageMemory2` to `VK_NULL_HANDLE` fell into the swapchain branch and dereferenced a NULL swapchain; probe 139 -> 0 in both modes, no packets, no GPU work): 45 files on `adb5358d556`, `.so` `f0bca7357cec`, battery 26/26 with the new `a740-sparse-unbind-probe`, CTS `sparse_resources` + `memory.binding` 6444 Pass / 0 Fail unchanged, second clean build byte-identical, assets re-downloaded and checked. `results/test-p73-ship.log` |
 | `27.0.0-devel-android-p68` | 08.12.2026 | Android/Bionic build of the p68 line: the 40 release patches of that tag + `android/0902`, `.so` `70030d62d7d0`, KGSL, api 35, built from a worktree of this repository at the p68 tag. Its driver code equals the published `android-p67` (same 40 files in the same order, `0008` byte-identical, `0061` moved in comments only) minus the withdrawn gralloc import `0901` - two fewer imports, `dlopen` and `dlsym`. Not executed on a device; the notes say so and list the four class checks - `results/android-p68.log`. |
 | `27.0.0-devel-android-p71` | 08.12.2026 | Android/Bionic build of the current line: 43 release patches + `android/0902`, `.so` `77310c968ee0`, KGSL, api 35, tree `90ee0958f21`. Against `android-p68`: `0071`, `0072`, `0073`, with their Linux prices quoted as Linux measurements and their three `TU_DEBUG` escapes named. `meta.json` of both new zips says Bionic/KGSL - `scripts/make-release.sh` grew `--android` because the `android-p67` zip says the opposite on a Bionic library. Not executed on a device - `results/android-p71.log`. |
+
+## Provenance of `27.0.0-devel-p76` (published 2026-12-10)
+
+https://github.com/keks2293/turnip-patches/releases/tag/27.0.0-devel-p76
+
+The p75 stack plus exactly one patch, `0083`: every render pass the autotuner tunes took its own
+64-byte reservation from the autotune suballocator - one `tu_suballoc_bo_alloc` and one
+`tu_suballoc_bo_free`, each under two mutexes. An in-driver map of the region prices that pair at
+200-240 ns of the ~670 ns the autotune machinery adds to one tuned pass
+(`results/autotune-pass-map-p75.log`). The batch that already groups a command buffer's entries now
+owns chunks of that space (512 B, doubling to 32 KiB) and hands each entry a 16-byte-aligned slot;
+the chunks go back in `process_entries()`, where the per-pass reservations used to be released.
+Grounds: `results/autotune-chunk-0083.log`.
+
+| field | value |
+|---|---|
+| library | `e49970aa5eff9f079a07f81d3cd9a35d968c68f9d196b64186efb8829a0228e6`, 11 228 416 bytes |
+| identity | Mesa `27.0.0-devel (git-d1d3dae954)`, base `adb5358d556`, aarch64 + MSM KMD |
+| line | `release-27.0.0-p76` @ `d1d3dae9546`, tree `fee4182accc87fbcbf9c546adaf66f3acac69f99` |
+| stack | 48 files, sha256 `70f64555eedfaf0764106bfbb9d4a57fd439108aed4296ab2313273328d68c1f` |
+| applied diff | `69a788c8594538b993919ea16263ed3d92bd8304dd452ba9348ade34a3022cf5`, 24 files, 3296 insertions, 607 deletions |
+| assets | zip `31a85348366cf890ac736b78b3aa4e4b0bd6bba90536d9fef5fdf0e452a33bcc`, source bundle `3e045fcb651781773de1018068b9f5c6a9bb6b47a28d31ebd2795bc86f3c0cdc` |
+
+`0083` is appended at the end of `patches/RELEASE-STACK.txt`, which stays sorted, so the recorded
+order and the sorted loop of `HOW-TO-APPLY.txt` are the same sequence. It edits `tu_autotune.cc` and
+`tu_autotune.h`, which no other patch in the line touches.
+
+What was run on these bytes (`results/test-p76-ship.log`): the probe battery, 27 of 27, against the
+library extracted from the zip; the curated 953-case CTS list on both lines, 572 Pass / 0 Fail / 381
+NotSupported with no shared-case status change, the p76 arm being the extracted release library; and
+a second clean build (`out/p76-line2`, fresh build dir) hashing to the same `.so`.
+
+One build-identity trap was found while gating this release and is worth carrying forward: a build of
+`trees/cand-0083` bakes that tree's commit into `MESA_GIT_SHA1_OVERRIDE`, so the `.so` reports
+`git-37b612a528` and hashes differently from a build of the line branch. The release artefact is the
+one built from `release-27.0.0-p76`, which reports `git-d1d3dae954`; the candidate build was gated
+first and re-gated from the zip.
+
+The timing claim, and it is a CPU claim: `a740-cmd-cost-bench` kind `renderpass_draws` (begin a pass,
+record viewport, scissor, pipeline, descriptor set, push constants, 4 draws, end = 11 calls), pinned
+to one CPU core, 8 paired rounds, p75 against p76 - **2615.9 -> 2024.7 ns, median of the paired
+deltas -622.4 ns (-23.8%), 8 of 8 rounds negative**, base-side spread 516 ns. An earlier pair of the
+same patch read -628.9 ns (-21.6%), 8 of 8. The neighbours stay inside their own spread:
+`renderpass` -18.2 ns, `renderpass_dynamic` -32.6 ns, and the remaining kinds flat to a few ns.
+
+No memory, no commands. The suballocator makes the same two 128 KiB BOs (2 requests, 192 bytes on p75
+against 640 bytes on p76, both served by the default BO), and the atexit census of GEM objects is
+identical row for row: 20 objects, `vkAlloc()` 10 x 74104 KiB, `autotune_suballoc` 1 x 128 KiB. RD
+dumps of `a740-rp-bench` at shapes 0/2/5, 1080p and 4K: shapes 0 and 2 gzip-identical 8/8; shape 5
+decompressed size equal with 136 differing bytes in 96 single-byte runs at offsets 162213 and 162325,
+which are the autotune metric IOVAs. Recorded in the log because it cost a day: the first RSS reading
+of this patch was +9.97 MiB, and it was not the patch - two builds of the same p75 source differ by
+3-4 MiB of RSS, and the step survives `TU_AUTOTUNE_ALGO=prefer_gmem`, where the new code never runs.
+
+What was **not** re-run on these bytes, by decision of 2026-12-10: `scripts/tile-resolve-gate.sh`, the
+`a740-rp-bench RP_CHECK=1` frame hashes and the 94-case ship suite. No Android artefact was built for
+p76: the patch is in code the Bionic build compiles, so an `android-p76` would carry it with only a
+build behind it.
+
+Both assets were re-downloaded after publishing and checked: the zip hashes to the `31a85348366c...`
+above and the source bundle to `3e045fcb6517...`, `sha256sum -c SHA256SUMS-patches` inside the bundle
+passes on all 51 staged entries with no failure, the sorted loop in `HOW-TO-APPLY.txt` takes all 48
+patches with plain `git apply` (no `--3way`, no fuzz) and gives the `69a788c85945...` diff with
+`git diff release-27.0.0-p76` empty, the `libvulkan_freedreno.so` extracted from the zip hashes to the
+`e49970aa5eff...` of the built library, and that extracted library reports `deviceName = Turnip Adreno
+(TM) 740`, `apiVersion = 1.4.368`, `driverVersion = 26.99.99`, `driverInfo = Mesa 27.0.0-devel
+(git-d1d3dae954)` and passes the 27-probe battery.
