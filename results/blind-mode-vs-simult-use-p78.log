@@ -1,0 +1,131 @@
+Can a render mode be answered from statics alone?  The blind model says SYSMEM everywhere (p78, 2026-12-11)
+
+`results/simult-use-mode-p78.log` priced the refusal at `tu_autotune.cc:2305` (+1 374 869 ns, +24.58%, on
+rp-bench shape 5) and attributed 72% of it to the mode the refusal fixes at SYSMEM.  The candidate that
+followed from it - answer a `VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT` command buffer from
+`bandwidth_algo::model()` with `mean_samples` at 0, the way the no-draws path and 0086's unsampled path
+already do - was checked before being built, and it cannot change a single answer.  This log is that check:
+no patch, no A/B, one driver, its decision log read out.
+
+Vehicle.  `out/diag-autotune-log`, `git-24b60d473e`, which is the shipped p78 tip `fc650e50e8b` plus four
+diagnostic commits, the last of them `24b60d473e4` "diag: turn on the autotune decision and bandwidth-term
+logs" (`TU_AUTOTUNE_DEBUG_LOG_BASE`, `_LOG_BANDWIDTH`).  `git diff fc650e50e8b 24b60d473e4 --
+tu_autotune.cc` contains no line of the estimator - no `model`, no `sysmem_bandwidth`, no `total_draw`, no
+`coalesced`, no `tile_replay`, no `select` - so the decisions this build prints are the decisions p78 makes.
+Raw: `results/raw/blind-mode-p78/s<shape>-f<flag>.{out,err}`, `RP_CYCLES=4`, one run per cell, no clocks
+pinned because nothing here is timed.
+
+## 1. Arithmetic: with `mean_samples` at 0 the comparison has no draw term in it
+
+`tu_autotune.cc:1312-1321` computes the draw traffic as
+`total_draw_call_bandwidth = mean_samples * drawcall_bandwidth_per_sample_sum / drawcall_count`, under
+`rp_state->drawcall_count && mean_samples > 0.0`, and `tu_autotune.cc:1376-1390` computes the read-modify-
+write credit `coalesced_rmw_bandwidth` under `mean_samples > pass_pixel_count`.  So `mean_samples = 0` sets
+both to zero and the comparison left standing is
+
+    sysmem = sysmem_pp * pixels
+    gmem   = 11/10 * gmem_pp * pixels + tile_replay            select SYSMEM iff sysmem <= gmem
+
+with no term that any draw does.  `sysmem_pp` and `gmem_pp` are properties of the render pass alone
+(`tu_render_pass_bandwidth_config`, `tu_pass.cc:921-946`: `gmem_pp` is each gmem attachment's cpp counted
+once for its load and once for its store, `sysmem_pp` is each non-gmem attachment's clear plus its resolve),
+and `tile_replay = (vsc_tile_count - 1) * drawcall_count * 2 MiB` (`:1435`) only ever pushes the answer
+*towards* SYSMEM.  So the blind model can differ from the refusal only where `sysmem_pp > 1.1 * gmem_pp`,
+and it can never be a GMEM answer that the refusal did not already give.
+
+## 2. Census: every blind record says SYSMEM
+
+Each cell is one run of `tests/a740-rp-bench` with `TU_DEBUG=autotune` on the logging build.  A record is
+blind when its `mean_samples` field is 0, which is what the candidate would pass for a simultaneous-use
+command buffer.
+
+| shape | records | blind (`mean_samples=0`) | measured (`mean_samples>0`) | `(sysmem_pp, gmem_pp)` seen |
+|---|---|---|---|---|
+| 0 | 25 | 25 -> SYSMEM | 0 | (0,8) (4,4) (4,8) (20,20) |
+| 1 | 25 | 25 -> SYSMEM | 0 | (0,8) (4,4) (4,12) (20,20) |
+| 2 | 5 | 5 -> SYSMEM | 0 | (8,8) |
+| 3 | 5 | 3 -> SYSMEM | 2 -> GMEM | (0,8) |
+| 4 | 5 | 5 -> SYSMEM | 0 | (4,4) |
+| 5 | 80 | 64 -> SYSMEM | 16 -> GMEM | (0,8) (8,8) |
+
+145 records: 127 blind, all SYSMEM, and 18 measured, all GMEM.  Every `(sysmem_pp, gmem_pp)` pair the six shapes produce satisfies
+`sysmem_pp <= 1.1 * gmem_pp` - 8 <= 8.8, 0 <= 8.8, 4 <= 4.4, 20 <= 22 - so the arithmetic of section 1
+answers SYSMEM in all of them, and the answer is the same answer `tu_autotune.cc:2305` gives without
+consulting the algorithm at all.
+
+The flag arm of the same table confirms where the refusal sits: with `RP_SIMULT_USE=1`, all six shapes print
+**zero** `autotune-bw` records (`s*-f1.err` are 0 bytes, `cb_begin_flags=4 simult_use=1` on stdout), i.e. the
+return at `:2305` runs before `model()` is ever entered.
+
+## 3. Same identity, same process: blind answer on the wrong side
+
+The census would be weak if blind and measured records came from different passes.  They do not.  Shape 5
+holds sixteen render-pass identities; eight of them blend (`sysmem_pp=0, gmem_pp=8`,
+`rmw_bandwidth_per_sample=4`) and eight are depth-tested (`8,8`, `rmw_bandwidth_per_sample=0`).  The blended
+eight print both kinds of record - before their history has a sample count, and after:
+
+| identity | tiles | blind records | measured records |
+|---|---|---|---|
+| `2a2b179e3828` | 1 | 3 x SYSMEM | 2 x GMEM |
+| `78f1264022b9` | 2 | 3 x SYSMEM | 2 x GMEM |
+| `c5a4903b65be` | 1 | 3 x SYSMEM | 2 x GMEM |
+| `c9b92b61fa9f` | 2 | 3 x SYSMEM | 2 x GMEM |
+| `d1cad5d1f2f6` | 2 | 3 x SYSMEM | 2 x GMEM |
+| `d57d8de65bd2` | 2 | 3 x SYSMEM | 2 x GMEM |
+| `d904ab7ba192` | 3 | 3 x SYSMEM | 2 x GMEM |
+| `dc46f9d6da80` | 3 | 3 x SYSMEM | 2 x GMEM |
+
+24 blind records SYSMEM against 16 measured records GMEM, one hash, one framebuffer, one pipeline in each
+row.  The eight depth-tested identities print five blind records each and never a measured one - the shipped
+driver already answers those from the model with `mean_samples` at 0, which is 0086's unsampled fast path -
+and SYSMEM is the side `results/rp-mode-map.log` measures faster for a depth-tested pass.
+
+So the population a blind answer could help is empty, and the population it gets wrong is exactly the
+blended one, in both shapes and in the frame shape that carried the 24%.
+
+## 4. What this settles
+
+* Candidate 0091 as scoped (model with `mean_samples = 0` for simultaneous-use command buffers) is worth
+  0 ns.  It changes the cost of deciding, not the answer, and the deciding cost was already priced free:
+  the mode-pinned pair of `results/simult-use-mode-p78.log` sec. 2 moved -9 245 ns inside a 312 917 ns
+  spread with SYSMEM on both arms, and 0086 priced the key/history/entry saving on its own shape.
+* The 24.58% is not reachable from statics.  The only term that separates SYSMEM from GMEM for a blended
+  pass is the number of samples that pass - the same conclusion 0057/0058 reached from the other direction,
+  and the reason 0086's fast path is gated on a pass that cannot feed the counter.
+* The ceiling for a fix that *keeps* measuring, on shape 5, is the mode-only pair: 990 103 ns
+  (+16.90% of the SYSMEM frame), 72% of the flag's price.  That is what a simultaneous-use command buffer
+  gives up on this shape, and it is a shape number, not a constant.
+
+## 5. What keeping the measurement would take
+
+`rp_entry::allocate()` (`tu_autotune.cc:702-716`) takes the result block from `batch->reserve()`, and
+`emit_metric_samples_start`/`emit_metric_samples_end` (`:741`, `:767`) bake `start_iova` and `end_iova` into
+`CP_EVENT_WRITE7` as literal qwords at record time.  A command buffer recorded once and submitted twice
+would run those two packets against one block twice, which is what the refusal's comment names.
+
+The same problem shape is already solved in this driver for the visibility stream, in the same file that
+submits: `tu_queue.cc:90-98` says the direct CPU patch "doesn't work with SIMULTANEOUS_USE command buffers,
+where the same buffer may be in flight more than once", and `get_vis_stream_patchpoint_cs` (`:101`) keeps a
+pool of per-instance patch CS's - a suballocated CS plus a 4-byte fence per in-flight instance, reused when
+the fence says finished - and writes each patchpoint's final IOVA on the GPU with `CP_MEM_WRITE`
+(`tu_queue.cc:256-262`).  Because the CP may have prefetched the IB holding the packets, the writes go
+through an IB2 (`tu_cmd_buffer.cc:310-330`).  A counter for a simultaneous-use command buffer would need
+that shape of solution plus per-submission result memory, i.e. `rp_gpu_data` and the tile array allocated
+per in-flight instance instead of per render pass, and the entry processed against the instance that
+finished.  That is a feature, not a micro-optimisation, and nothing here prices it.
+
+Who pays today is also unproven: the refusal's own comment claims native games, Zink and DXVK do not set
+the bit, and D3D12 has no such concept.  Every number in these two logs comes from a bench that sets it
+deliberately (`RP_SIMULT_USE`); no client of this driver measured in this repository is known to set it.
+That, not the mechanism, is the reason this line is parked rather than built.
+
+## 6. Reproduce
+
+    out/diag-autotune-log: git-24b60d473e (p78 + 24b60d473e4, logging only)
+    for s in 0 1 2 3 4 5; do for f in 0 1; do
+      env -u VK_DRIVER_FILES VK_DRIVER_FILES=out/diag-autotune-log/freedreno_icd.hostout.json \
+          TU_DEBUG=autotune RP_SHAPE=$s RP_CYCLES=4 RP_SIMULT_USE=$f build/a740-rp-bench
+    done; done
+
+The per-record fields are the second line of each `autotune-bw` print in the `.err` files.  Nothing in this
+file is a timing claim: the only priced numbers quoted here live in `results/simult-use-mode-p78.log`.

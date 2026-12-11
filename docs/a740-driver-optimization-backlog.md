@@ -2205,10 +2205,29 @@ fence.  `bandwidth_algo::model()` (`:1287`) touches none of it, and two neighbou
 it without a history - the no-draws path (`:2368`) and 0086's unsampled path (`:2455`), both calling
 `model()` with `mean_samples` at 0.
 
-What is not settled, and it is the whole candidate: with `mean_samples` at 0 the read-modify-write credit
-`C = MIN2(2 * (mean_samples - pixels) * rmw_per_sample, D)` is 0, and that credit is what 0057/0058 made
-the tiled path win for a blended pass.  A model without the counter is a tuner that cannot see overdraw, so
-answering a simultaneous-use buffer from it may be a second wrong answer instead of a 24% win.  The test is
-scored, not guessed: what the model answers for the sixteen shape-5 identities against the measured optima
-of `results/rp-mode-map.log`, and a pinned-clock A/B on one library through a knob.  Not started; the next
-free candidate number is 0091.
+The obvious candidate - answer a simultaneous-use buffer through that same `model()` with `mean_samples` at
+0, as the two neighbours do - is checked and closed without being built: `results/blind-mode-vs-simult-use-p78.log`.
+With `mean_samples = 0` the draw traffic `D` and the read-modify-write credit
+`C = MIN2(2 * (mean_samples - pixels) * rmw_per_sample, D)` are both zero, so the comparison left standing is
+`sysmem_pp * pixels` against `11/10 * gmem_pp * pixels + tile_replay` - no draw term at all, and the tile
+charge only pushes towards SYSMEM.  Read out of the shipped decisions (the p78 stack plus the logging-only
+commit `24b60d473e4`): 127 blind records across rp-bench shapes 0-5, all 127 SYSMEM (18 measured records in
+the same runs, all GMEM), and every
+`(sysmem_pp, gmem_pp)` the shapes produce satisfies `sysmem_pp <= 1.1 * gmem_pp` (8/8, 0/8, 4/4, 20/20).
+Shape 5's eight blended identities print both kinds of record in one process - 3 x SYSMEM while their
+history has no sample count, 2 x GMEM once it has - so the blind answer is the refusal's answer, and it is
+on the wrong side for exactly the passes that carry the 24%.  The candidate is worth 0 ns: the deciding work
+it would skip is already priced free (-9 245 inside 312 917, `results/simult-use-mode-p78.log` sec. 2).
+
+What the 24% would actually take is keeping the counter, and that is the thing the refusal exists to avoid:
+`rp_entry::allocate` takes the result block from `batch->reserve()` and `emit_metric_samples_start/end`
+(`tu_autotune.cc:741`, `:767`) bake `start_iova`/`end_iova` as literal qwords at record time, so a buffer
+submitted twice measures into one block twice.  The in-tree precedent for that problem shape is the
+visibility stream: `tu_queue.cc:90-98` states it, `get_vis_stream_patchpoint_cs` (`:101`) keeps a pool of
+per-instance patch CS's with a 4-byte fence each, `tu_queue.cc:256` writes the final IOVA on the GPU with
+`CP_MEM_WRITE`, and `tu_cmd_buffer.cc:310-330` routes the writes through an IB2 because the CP may have
+prefetched the IB.  A counter that survives resubmission needs that shape plus per-in-flight-instance result
+memory, i.e. a feature, and nothing here prices it.  Parked for a second reason: no client of this driver
+measured in this repository is known to set the bit - every number above comes from a bench that sets it on
+purpose (`RP_SIMULT_USE`), and the refusal's comment claims games, Zink and DXVK do not.  The next free
+candidate number is 0091 and it is not spent on this.
