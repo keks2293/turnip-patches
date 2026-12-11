@@ -1,0 +1,245 @@
+A graphics pipeline packs the draw-state block its bind emits
+
+A graphics bind builds a CP_SET_DRAW_STATE packet entry by entry: a header, then the ten
+program-owned groups, then one entry for every dynamic group `pipeline->set_state_mask`
+names - 21 entries for a bench pipeline.  Each entry runs
+`tu_cs_emit_draw_state()`, which switches on the group id to derive the enable mask,
+ORs in DIRTY and DISABLE, and emits three dwords.  Every one of those values depends only
+on the pipeline and the device, so compute them once at pipeline creation, with the same
+emitter, and store the dwords in the pipeline.  A bind whose computed mask still equals
+`pipeline->set_state_mask` copies them with one `tu_cs_emit_array()`.  A bind that has to
+drop a bit - depth or stencil test enabled with no such attachment in the pass, or bound
+outside one - emits through the same helper that built the block, entry by entry, as before.
+`TU_DEBUG=no_pipeline_draw_state` (bit 45) forces that path, so one `.so` carries both arms.
+
+The share of binds that can reach it is not the whole.  The emit sits behind
+`!(cmd->state.dirty & TU_CMD_DIRTY_DRAW_STATE)` and `tu6_draw_common()` clears that bit at
+its end, so a bind after a pass' first draw emits and a bind between `vkCmdBeginRenderPass`
+and that draw emits nothing: counted on an instrumented build, 171 of 198 binds of the
+bind-and-draw kind, 0 of 20, 4 and 64 binds of the render-pass vehicle at shapes 0, 2 and 5.
+Price there: -62.5 and -66.4
+ns per command in two independent 8-round runs against the same library with the flag set
+(16 of 16 rounds negative, base arm's own min-to-max 26.1 and 31.2 ns, null control of two
+identical flag-on arms -1.25 ns), i.e. on the order of 140 ns per bind that emits.
+Command streams byte-identical against p77 on shapes 0, 2 and 5 at two draw counts.
+No GPU claim: the packets do not move, and the render-pass vehicle never reaches the path.
+Cost: one allocation of `1 + 3 * (10 + bitcount(set_state_mask))` dwords per graphics
+pipeline (94 dwords for a bench pipeline) and one `tu_cs` init/finish at creation.
+
+Relations: 0078 and 0079 change how many entries that packet carries; 0081 priced a table
+for its enable mask and found the switch was already a jump table.  This patch changes who
+computes the entries, not how many, and it sits under both.
+Evidence: results/pipeline-draw-state-block-0087.log
+Source base: 38f33f321a (ship line through 0086, release-27.0.0-p77).  Built as git-ae726d2831.
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index c54e027c584..988a2332456 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -1369,6 +1369,73 @@ tu_cs_emit_draw_state(struct tu_cs *cs, uint32_t id, struct tu_draw_state state)
+    tu_cs_emit_qw(cs, state.iova);
+ }
+ 
++/**
++ * The whole draw-state block for one mask: the packet header, the ten fixed groups and
++ * every dynamic group the mask names.  Both the bind's entry-by-entry path and the
++ * precomputed block of 0087 go through here, which is what keeps their bytes identical.
++ */
++static void
++tu_emit_draw_state_block(struct tu_cs *cs, const struct tu_pipeline *pipeline,
++                         uint32_t set_state_mask)
++{
++   tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE, 3 * (10 + util_bitcount(set_state_mask)));
++   tu_cs_emit_draw_state(cs, TU_DRAW_STATE_PROGRAM_CONFIG, pipeline->program.config_state);
++   tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS, pipeline->program.vs_state);
++   tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS_BINNING, pipeline->program.vs_binning_state);
++   tu_cs_emit_draw_state(cs, TU_DRAW_STATE_HS, pipeline->program.hs_state);
++   tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DS, pipeline->program.ds_state);
++   tu_cs_emit_draw_state(cs, TU_DRAW_STATE_GS, pipeline->program.gs_state);
++   tu_cs_emit_draw_state(cs, TU_DRAW_STATE_GS_BINNING, pipeline->program.gs_binning_state);
++   tu_cs_emit_draw_state(cs, TU_DRAW_STATE_FS, pipeline->program.fs_state);
++   tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VPC, pipeline->program.vpc_state);
++   tu_cs_emit_draw_state(cs, TU_DRAW_STATE_PRIM_MODE_GMEM, pipeline->prim_order.state_gmem);
++
++   u_foreach_bit (i, set_state_mask)
++      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DYNAMIC + i, pipeline->dynamic_state[i]);
++}
++
++/**
++ * 0087: build, once, the CP_SET_DRAW_STATE block that binding this pipeline emits, so a
++ * bind whose mask is still the pipeline's full set_state_mask copies dwords instead of
++ * running the id-to-enable-mask switch and the packet builder for every entry.
++ *
++ * Returns the dword count and stores the allocation in *block_out; 0 means the bind keeps
++ * the entry-by-entry path (allocation failure).
++ */
++uint32_t
++tu_build_pipeline_draw_state_block(struct tu_device *device,
++                                   const struct tu_pipeline *pipeline,
++                                   const VkAllocationCallbacks *alloc,
++                                   uint32_t **block_out)
++{
++   /* header + 10 fixed entries + one entry per dynamic bit, 3 dwords per entry */
++   const uint32_t bound = 1 + 3 * (10 + util_bitcount(pipeline->set_state_mask));
++   struct tu_cs cs;
++   uint32_t dwords = 0;
++
++   tu_cs_init(&cs, device, TU_CS_MODE_GROW, bound, "pipeline_draw_state_block");
++   tu_emit_draw_state_block(&cs, pipeline, pipeline->set_state_mask);
++
++   if (tu_cs_get_status(&cs) == VK_SUCCESS) {
++      dwords = cs.cur - cs.start;
++      assert(dwords <= bound);
++
++      uint32_t *block =
++         static_cast<uint32_t *>(vk_alloc2(&device->vk.alloc, alloc,
++                                           dwords * sizeof(uint32_t), 8,
++                                           VK_SYSTEM_ALLOCATION_SCOPE_OBJECT));
++      if (block) {
++         memcpy(block, cs.start, dwords * sizeof(uint32_t));
++         *block_out = block;
++      } else {
++         dwords = 0;
++      }
++   }
++
++   tu_cs_finish(&cs);
++   return dwords;
++}
++
+ template <chip CHIP>
+ void
+ tu6_emit_msaa(struct tu_cs *cs, VkSampleCountFlagBits vk_samples,
+@@ -5900,20 +5967,19 @@ tu_CmdBindPipeline(VkCommandBuffer commandBuffer,
+    if (!(cmd->state.dirty & TU_CMD_DIRTY_DRAW_STATE)) {
+       struct tu_cs *cs = &cmd->draw_cs;
+ 
+-      tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE, 3 * (10 + util_bitcount(set_state_mask)));
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_PROGRAM_CONFIG, pipeline->program.config_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS, pipeline->program.vs_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS_BINNING, pipeline->program.vs_binning_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_HS, pipeline->program.hs_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DS, pipeline->program.ds_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_GS, pipeline->program.gs_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_GS_BINNING, pipeline->program.gs_binning_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_FS, pipeline->program.fs_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VPC, pipeline->program.vpc_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_PRIM_MODE_GMEM, pipeline->prim_order.state_gmem);
+-
+-      u_foreach_bit(i, set_state_mask)
+-         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DYNAMIC + i, pipeline->dynamic_state[i]);
++      /* 0087: the common bind emits exactly the block the pipeline packed at creation.
++       * A mask the runtime reduced (depth/stencil test on without the attachment) still
++       * takes the entry-by-entry path, which produces the same bytes as before.
++       */
++      if (set_state_mask == pipeline->set_state_mask &&
++          gfx_pipeline->draw_state_dwords &&
++          !TU_DEBUG(NO_PIPELINE_DRAW_STATE)) {
++         tu_cs_reserve(cs, gfx_pipeline->draw_state_dwords);
++         tu_cs_emit_array(cs, gfx_pipeline->draw_state_block,
++                          gfx_pipeline->draw_state_dwords);
++      } else {
++         tu_emit_draw_state_block(cs, pipeline, set_state_mask);
++      }
+    }
+ 
+    cmd->state.pipeline_draw_states = set_state_mask;
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index e72cd70b74c..daecbdd11dd 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -973,6 +973,12 @@ void tu6_apply_depth_bounds_workaround(struct tu_device *device,
+ void
+ tu_cs_emit_draw_state(struct tu_cs *cs, uint32_t id, struct tu_draw_state state);
+ 
++uint32_t
++tu_build_pipeline_draw_state_block(struct tu_device *device,
++                                   const struct tu_pipeline *pipeline,
++                                   const VkAllocationCallbacks *alloc,
++                                   uint32_t **block_out);
++
+ bool tu_enable_fdm_offset(struct tu_cmd_buffer *cmd);
+ 
+ typedef void (*tu_fdm_bin_apply_t)(struct tu_cmd_buffer *cmd,
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+index bd633a67075..bda22b5a147 100644
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -4552,6 +4552,13 @@ tu_pipeline_finish(struct tu_pipeline *pipeline,
+       vk_free2(&dev->vk.alloc, alloc, library->state_data);
+    }
+ 
++   if (pipeline->type == TU_PIPELINE_GRAPHICS) {
++      struct tu_graphics_pipeline *gfx_pipeline =
++         tu_pipeline_to_graphics(pipeline);
++
++      vk_free2(&dev->vk.alloc, alloc, gfx_pipeline->draw_state_block);
++   }
++
+    for (unsigned i = 0; i < ARRAY_SIZE(pipeline->shaders); i++) {
+       if (pipeline->shaders[i])
+          vk_pipeline_cache_object_unref(&dev->vk,
+@@ -4678,6 +4685,17 @@ tu_pipeline_builder_build(struct tu_pipeline_builder *builder,
+ 
+    tu_pipeline_builder_emit_state<CHIP>(builder, *pipeline);
+ 
++   if ((*pipeline)->type == TU_PIPELINE_GRAPHICS) {
++      struct tu_graphics_pipeline *gfx_pipeline =
++         tu_pipeline_to_graphics(*pipeline);
++
++      /* 0087: pack the block the bind emits, once, now that every group is final. */
++      gfx_pipeline->draw_state_dwords =
++         tu_build_pipeline_draw_state_block(builder->device, *pipeline,
++                                            builder->alloc,
++                                            &gfx_pipeline->draw_state_block);
++   }
++
+    if ((*pipeline)->type == TU_PIPELINE_GRAPHICS_LIB) {
+       struct tu_graphics_lib_pipeline *library =
+          tu_pipeline_to_graphics_lib(*pipeline);
+diff --git a/src/freedreno/vulkan/tu_pipeline.h b/src/freedreno/vulkan/tu_pipeline.h
+index 5be75ebe3e1..f6159685087 100644
+--- a/src/freedreno/vulkan/tu_pipeline.h
++++ b/src/freedreno/vulkan/tu_pipeline.h
+@@ -277,6 +277,14 @@ struct tu_graphics_pipeline {
+ 
+    VkImageAspectFlags feedback_loops;
+    bool feedback_loop_may_involve_textures;
++
++   /* The CP_SET_DRAW_STATE block a bind of this pipeline emits, built once at creation
++    * (0087).  draw_state_dwords counts the packet header and every 3-dword entry, and 0
++    * means the bind keeps using the entry-by-entry path.  The block caches the pipeline's
++    * full set_state_mask; a bind that has to drop a bit still builds its own.
++    */
++   uint32_t *draw_state_block;
++   uint32_t draw_state_dwords;
+ };
+ 
+ struct tu_compute_pipeline {
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index c2c10814d54..3001d7093ad 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -63,6 +63,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "no_zero_draw_fast", TU_DEBUG_NO_ZERO_DRAW_FAST },
+    { "no_samples_skip", TU_DEBUG_NO_SAMPLES_SKIP },
+    { "no_unsampled_fast", TU_DEBUG_NO_UNSAMPLED_FAST },
++   { "no_pipeline_draw_state", TU_DEBUG_NO_PIPELINE_DRAW_STATE },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index cf087de9be7..0c5f83f149f 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -95,6 +95,10 @@ enum tu_debug_flags : uint64_t
+     * tu_autotune.cc.
+     */
+    TU_DEBUG_NO_UNSAMPLED_FAST         = BITFIELD64_BIT(44),
++   /* Emit a graphics pipeline's draw-state block entry by entry, the way the bind did before
++    * 0087 packed it into the pipeline.  The way back from the packed block in tu_cmd_buffer.cc.
++    */
++   TU_DEBUG_NO_PIPELINE_DRAW_STATE     = BITFIELD64_BIT(45),
+ };
+ 
+ struct tu_env {

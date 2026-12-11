@@ -1,0 +1,160 @@
+================================================================================
+Candidate 0087: a graphics pipeline packs the CP_SET_DRAW_STATE block its bind emits
+================================================================================
+Date: 2026-12-11. Machine: A740 (RK, aarch64), Mesa 27.0.0-devel.
+Line under test: release-27.0.0-p77 (line `release-27.0.0-p77` @ 38f33f321a3f...,
+library a991650eddc2d392...).  Candidate tree `trees/cand-0087` (branch `cand-0087`)
+@ ae726d2831af, built as git-ae726d2831, library 80d24c155727281704df0346f819a21f43ac46bd1a90c0ab7c3611afd8f38587.
+Instrumented tree `trees/diag-0087-count` (same commit + three counters), library
+5f43e65ac0dadc65c0d6385d2fd12dfdce8b33db9f94c852568a5a4ff0adf885.
+
+What the patch does, in one line: at pipeline creation, run the ten fixed
+`tu_cs_emit_draw_state()` calls plus one per dynamic group through the same emitter the
+bind uses, keep the resulting dwords in `struct tu_graphics_pipeline`, and let a bind
+whose computed mask still equals `pipeline->set_state_mask` copy them with one
+`tu_cs_emit_array()`.  A bind that has to drop a bit - depth or stencil test enabled with
+no such attachment in the pass, or bound outside a pass - takes the entry-by-entry path
+through the same helper, so its bytes are unchanged.  `TU_DEBUG=no_pipeline_draw_state`
+(bit 45) forces that path, which makes one `.so` carry both arms.
+
+--------------------------------------------------------------------------------
+1. Hit count first: which binds emit the packet at all
+--------------------------------------------------------------------------------
+The counters in `trees/diag-0087-count` count, per process, graphics binds, binds that
+took the packed block, and binds that took the entry-by-entry path.  They exist because
+the price below means nothing without the share of binds that can reach it.
+
+The guard is `!(cmd->state.dirty & TU_CMD_DIRTY_DRAW_STATE)` at `tu_cmd_buffer.cc:5967`.
+`tu6_draw_common()` (from 8920; the block at 9155-9230) is the per-draw emitter, and it
+ends with `cmd->state.dirty &= TU_CMD_DIRTY_COMPUTE_DESC_SETS` - so a bind after a draw
+finds the bit clear and emits, while a bind between `vkCmdBeginRenderPass` and the pass'
+first draw finds it set and emits nothing.
+
+    vehicle                       binds   block   entry
+    a740-rp-bench shape 0           20       0       0
+    a740-rp-bench shape 2            4       0       0
+    a740-rp-bench shape 5           64       0       0
+    cmd-cost kind=draw              18       0       0
+    cmd-cost kind=set_viewport      18       0       0
+    cmd-cost kind=bind_desc_set     18       0       0
+    cmd-cost kind=renderpass_draws 180       0       0
+    cmd-cost kind=draw_bind_pipeline 198    171       0
+
+`a740-cmd-cost-bench` records `CCB_REPEATS` command-buffer lifetimes per kind, each with
+`CCB_PER_CB` commands, so `draw_bind_pipeline` at iters=2000 per_cb=20 repeats=9 does 198
+binds, of which 171 (86%) emit the packet.  `renderpass_draws` binds only in its preamble,
+before the first draw: 180 binds, 0 emissions.
+
+Two earlier statements in the backlog are therefore wrong as general statements and are
+corrected in `docs/a740-driver-optimization-backlog.md`:
+
+  * "~21 emits per bind" holds only for a bind after the pass' first draw.  On the
+    render-pass vehicle the bind emits nothing at all: the pass' first draw emits the full
+    reload (9155-9190) and clears the bit.
+  * the p75 map's "440-850 ns of the ~530 ns" attributed to bind emits was never logged;
+    on this line the bind's emit path is 21 entries (10 fixed + 11 dynamic for the
+    bench's pipelines), and only some binds run it.
+
+What the counters also correct, in this session: my first reading said "38 emissions of
+4000 binds", which came from assuming one lifetime per `CCB_ITERS` iteration.  It is one
+per `CCB_REPEATS`; the emission rate is 86%, not 1%.
+
+--------------------------------------------------------------------------------
+2. Price: one `.so`, the only difference the flag
+--------------------------------------------------------------------------------
+`BASE_ENV=TU_DEBUG=no_pipeline_draw_state` on both ICD paths pointing at
+`out/cand-0087`, so both arms are the same library and the packed block is the only
+difference.  Pinned to cpu 3 with `taskset`, ABBA per round, raw under
+`results/raw/cmd-cost/0087-self-flag/`, `results/raw/cmd-cost/0087-kind-r1/`,
+`results/raw/cmd-cost/0087-kind-r2/` and `results/raw/cmd-cost/0087-null/`.
+
+All kinds, 8 rounds, iters=2000 per_cb=20 repeats=9 (delta = cand - base, `med_delta` is
+the median of the per-round differences):
+
+    kind                 base_ns   cand_ns  med_delta  base_minmax  rounds negative
+    draw                 117.2     112.0        -5.2        5.2      6/8
+    draw_bind_pipeline   552.1     492.2       -63.8       72.9      8/8
+    set_viewport         200.6     192.7      -10.5       13.0      8/8
+    push_constants       196.6     190.1        -6.4       20.8      8/8
+    bind_desc_set        195.3     190.1        -7.8       15.5      8/8
+    barrier_memory        70.3      70.3         0.0        5.2      2/8
+    barrier_buffer        73.0      72.9        -0.1        7.8      5/8
+    barrier_image         73.0      73.0         0.0        7.9      3/8
+    copy_buffer          147.1     147.1        -3.9       18.2      6/8
+    renderpass           634.0     626.3       -15.6       62.4      6/8
+    renderpass_draws    1635.4    1565.2       -75.5      117.1      7/8
+    renderpass_big       643.2     631.5       -18.3       70.3      6/8
+    renderpass_dynamic   828.1     799.5       -22.2      111.9      6/8
+    dispatch             141.9     143.2        +1.3       18.3      3/8
+
+Only one row is reachable by this patch: `draw_bind_pipeline`, the only kind whose binds
+emit the packet.  The others (including `renderpass_draws` at -75.5, which the counters
+show emits nothing) are inside their base arm's own spread and are not results; they also
+all sit near -5 ns, which is the residual the harness warns about.
+
+The reachable kind, isolated with `CCB_KIND=draw_bind_pipeline`, two independent 8-round
+runs:
+
+    run 1  base 548.2 -> cand 485.6   med_delta -66.4   base_minmax 26.1   8/8 negative
+    run 2  base 550.8 -> cand 490.9   med_delta -62.5   base_minmax 31.2   8/8 negative
+
+Both deltas are outside the base arm's min-to-max and both runs are negative in every
+round, so this is a result by the rule in docs/a740-code-audit-2026-12-01.md 12.6.  The
+kind's unit is one command of a bind+draw pair (`calls_per_iter=2`), and 171 of its 198
+binds emit, so per bind that emits the saving is on the order of 130-150 ns for 21
+entries, about 6-7 ns per entry - a call, a switch over the group id and two reserve
+steps taken back.
+
+Null control, both arms with the flag set (identical arms, same harness path):
+
+    draw_bind_pipeline  553.4 -> 550.8   med_delta -1.25   base_minmax 36.4   signs mixed
+
+So the harness has no order bias at this size, and the -62..-66 ns above is not that.
+
+--------------------------------------------------------------------------------
+3. The packets do not move
+--------------------------------------------------------------------------------
+`scripts/cs-identity-check.sh`, base `out/p77`, candidate `out/cand-0087`, 1920x1080:
+
+    shapes 0 2 5, default draws:        8/8, 8/8, 9/9 dumps byte-identical
+    shapes 0 2 5, RP_DRAWS=16:          8/8, 8/8, 9/9 dumps byte-identical
+
+raw: `results/raw/cs-id-0087/`, `results/raw/cs-id-0087-dr16/`.  The bind's draw-state
+packet is in those dumps, so the packed block and the entry-by-entry path agree byte for
+byte, including the dynamic groups a pipeline sets but the render pass has no attachment
+for (those binds take the fallback, which is the same helper).
+
+A GPU A/B (`scripts/run-ab-bench.sh`, shapes 0, 4 rounds) could not be completed under
+the clock rule: `results/raw/bench/0087-s0/` and `results/raw/bench/0087-s0b/` - the
+candidate arm reached no run at the top pstate (680 MHz) in either attempt, so the script
+refused to score it.  It is not needed for the verdict: the command streams are
+byte-identical, so the GPU work is identical, and the patch changes only host code.
+`a740-rp-bench`'s binds emit no draw-state packet at all (section 1), so that vehicle
+cannot price this patch in either direction.
+
+--------------------------------------------------------------------------------
+4. Gates
+--------------------------------------------------------------------------------
+Probe battery on `out/cand-0087`: `results/raw/probe-battery-cand-0087.log`, PASS 27 of
+28.  The one exit=1 is `a740-sparse-unbind-probe` failing inside
+`vkEnumeratePhysicalDevices` (result 5), which is the same transient the 0079 record
+notes; run against both arms in this session it passes:
+
+    out/p77        mark=after-image-bind result=0
+    out/cand-0087  mark=after-image-bind result=0
+
+Cost the patch adds, stated rather than measured: one allocation of
+`1 + 3 * (10 + bitcount(set_state_mask))` dwords per graphics pipeline - 94 dwords
+(376 B) for the bench's pipelines, 127 dwords at the mask's 32-bit ceiling - plus one
+`tu_cs` init/finish at pipeline creation.  `TU_PIPELINE_GRAPHICS_LIB` objects get no
+block; the mask they contribute is folded into the linked pipeline before the block is
+built, which is why the build call sits after `tu_pipeline_builder_emit_state()`.
+
+--------------------------------------------------------------------------------
+5. Verdict
+--------------------------------------------------------------------------------
+Ship as 0087.  It is host-side only, the packets are byte-identical on three shapes at
+two draw counts, and the kind that reaches the path is 62-66 ns per command cheaper with
+16 of 16 rounds negative and a clean null control.  The scope is honest: a bind that
+precedes a pass' first draw emits no draw-state packet, so a workload that binds once per
+pass sees nothing, and no GPU gain is claimed anywhere.
