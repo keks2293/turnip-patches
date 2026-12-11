@@ -1,4 +1,4 @@
-diag: two censuses at the render pass boundary and inside the mode model
+diag: census the render pass boundary and two candidate samples estimates
 
 TU_DEBUG=rp_boundary_census counts, for a client that records real frames, what sits at
 the boundary between two render passes: whether the pass that begins loads what the pass
@@ -7,22 +7,33 @@ that image in between, and how many passes one command buffer holds.  It answers
 question a merge candidate needs and no synthetic workload can: how many of a client's
 pass boundaries are chains at all.
 
-TU_DEBUG=samples_prior runs the render-mode model a second time with `pixels *
-drawcall_count` in place of the measured samples counter and counts the disagreement,
-per pass, together with the measured ratio samples/(pixels*draws).  It prices the
-proposal of results/rp-mode-static-prior.log on a client whose draws do not cover the
-whole render area, which is the one case no cell of this project's bench exercises.
+TU_DEBUG=samples_prior runs the render-mode model twice more per decision and compares
+the answers with the one the measured samples counter gives:
 
-Neither knob changes a decision: the second model call is guarded against recursion, and
-the bookkeeping is counters plus one log line per 256 decisions / 512 boundaries.
+  - `pixels * drawcall_count`, the estimate proposed in results/rp-mode-static-prior.log,
+    which assumes every draw covers the whole render area;
+  - the sum over the pass' draws of their scissor clipped to the render area, which is the
+    same quantity and one the driver already holds at record time, so it is the estimate
+    that survives a client whose blended draws are bands rather than full-screen quads.
+
+Both are reported against the measured counter: how often they agree, which way a
+disagreement moves the mode, the histogram of measured/estimate, and which mode each of
+the three would pick, so a cell can be read without the bandwidth log.  `licensed` marks
+the decisions where the proposal's precondition holds at all: the pass has a destination
+read and no draw of it writes depth or stencil.
+
+Nothing here changes a decision: the extra model calls are guarded against recursion, the
+rest is counters, and one line per 256 decisions / 512 boundaries plus a dump at
+vkDestroyDevice and at library unload, because a probe that exits without tearing down the
+device still has to report its totals.
 
 Generated-by: LLM
 
 diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
-index e93c4717db8..3c274261f30 100644
+index e93c4717db8..4d999845461 100644
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
-@@ -1203,6 +1203,115 @@ template <typename T = double> class adaptive_average {
+@@ -1203,6 +1203,187 @@ template <typename T = double> class adaptive_average {
  /* All historical state pertaining to a uniquely identified RP. This integrates data from RP entries, accumulating
   * metrics over the long-term and providing autotune algorithms using the data.
   */
@@ -56,6 +67,28 @@ index e93c4717db8..3c274261f30 100644
 +   uint64_t flip_to_sysmem;
 +   uint64_t ratio_hist[6];  /* measured samples / (pixels * draws): <0.1 <0.5 <1 =1 <4 >=4 */
 +   uint64_t draws_hist[5];  /* draws per pass: 1, 2-4, 5-8, 9-16, >16 */
++
++   /* The second candidate: what a draw can cover is knowable at record time, because the
++    * scissor and the render area are dynamic state the driver holds for every draw.  Summing
++    * that over the pass' draws gives a bound on the samples that reach memory, so it is the
++    * quantity the estimate should be built from if a client's draws are scissored bands.
++    * `cover_eq_area` counts where the two agree, which is where the scissor adds nothing and
++    * the simpler estimate is already right.
++    */
++   uint64_t cover_eq_area;    /* sum of scissor areas == pixels * draws */
++   uint64_t cover_flips;      /* the scissor-based estimate answers a different mode */
++   uint64_t cover_licensed_flips;
++   uint64_t cover_flip_to_gmem;
++   uint64_t cover_flip_to_sysmem;
++   uint64_t cover_hist[6];    /* measured samples / scissor-area sum: <0.1 <0.5 <1 =1 <4 >=4 */
++
++   /* Which mode each of the three answers picks, so a cell can be read without the bandwidth
++    * log: `measured` is what the shipped driver does today, `prior` and `scissor` what the two
++    * computed estimates would do.
++    */
++   uint64_t ans_measured_gmem, ans_measured_sysmem;
++   uint64_t ans_prior_gmem, ans_prior_sysmem;
++   uint64_t ans_cover_gmem, ans_cover_sysmem;
 +} diag_prior;
 +
 +void
@@ -79,18 +112,68 @@ index e93c4717db8..3c274261f30 100644
 +             diag_prior.draws_hist[0], diag_prior.draws_hist[1],
 +             diag_prior.draws_hist[2], diag_prior.draws_hist[3],
 +             diag_prior.draws_hist[4]);
++   mesa_loge("samples-prior scissor: eq_area=%" PRIu64 " flips=%" PRIu64
++             " licensed_flips=%" PRIu64 " to_gmem=%" PRIu64 " to_sysmem=%" PRIu64
++             " ratio=<0.1:%" PRIu64 " <0.5:%" PRIu64 " <1:%" PRIu64 " =1:%" PRIu64
++             " <4:%" PRIu64 " >=4:%" PRIu64,
++             diag_prior.cover_eq_area, diag_prior.cover_flips,
++             diag_prior.cover_licensed_flips, diag_prior.cover_flip_to_gmem,
++             diag_prior.cover_flip_to_sysmem,
++             diag_prior.cover_hist[0], diag_prior.cover_hist[1],
++             diag_prior.cover_hist[2], diag_prior.cover_hist[3],
++             diag_prior.cover_hist[4], diag_prior.cover_hist[5]);
++   mesa_loge("samples-prior answers gmem/sysmem: measured=%" PRIu64 "/%" PRIu64
++             " pixels*draws=%" PRIu64 "/%" PRIu64 " scissor=%" PRIu64 "/%" PRIu64,
++             diag_prior.ans_measured_gmem, diag_prior.ans_measured_sysmem,
++             diag_prior.ans_prior_gmem, diag_prior.ans_prior_sysmem,
++             diag_prior.ans_cover_gmem, diag_prior.ans_cover_sysmem);
++}
++
++/* Which bucket a measured/estimate pair falls into: <1 means the estimate over-credits the
++ * pass, =1 means it is exact, >1 means it under-credits it.
++ */
++static unsigned
++tu_diag_ratio_bucket(uint64_t measured, uint64_t estimate)
++{
++   if (measured == 0 || estimate == 0)
++      return 0;
++   if (measured * 10 < estimate)
++      return 0;
++   if (measured * 2 < estimate)
++      return 1;
++   if (measured < estimate)
++      return 2;
++   if (measured <= estimate * 17 / 16)
++      return 3;
++   if (measured < estimate * 4)
++      return 4;
++   return 5;
 +}
 +
 +static void
 +tu_diag_prior_count(uint64_t mean_samples, uint64_t pixels,
++                    uint64_t cover_area,
 +                    const struct tu_render_pass_state *rp_state,
-+                    bool measured_sysmem, bool prior_sysmem)
++                    bool measured_sysmem, bool prior_sysmem,
++                    bool cover_sysmem)
 +{
 +   const uint32_t draws = rp_state->drawcall_count;
 +   const bool licensed = rp_state->drawcall_rmw_bandwidth_per_sample_sum > 0 &&
 +                         rp_state->diag_ds_write_draws == 0;
 +
 +   diag_prior.decisions++;
++   if (measured_sysmem)
++      diag_prior.ans_measured_sysmem++;
++   else
++      diag_prior.ans_measured_gmem++;
++   if (prior_sysmem)
++      diag_prior.ans_prior_sysmem++;
++   else
++      diag_prior.ans_prior_gmem++;
++   if (cover_sysmem)
++      diag_prior.ans_cover_sysmem++;
++   else
++      diag_prior.ans_cover_gmem++;
 +   if (mean_samples == 0)
 +      diag_prior.cold++;
 +   else
@@ -111,21 +194,21 @@ index e93c4717db8..3c274261f30 100644
 +   }
 +
 +   const uint64_t den = pixels * draws;
-+   if (mean_samples > 0 && den > 0) {
-+      unsigned bucket;
-+      if (mean_samples * 10 < den)
-+         bucket = 0;
-+      else if (mean_samples * 2 < den)
-+         bucket = 1;
-+      else if (mean_samples < den)
-+         bucket = 2;
-+      else if (mean_samples <= den * 17 / 16)
-+         bucket = 3;
-+      else if (mean_samples < den * 4)
-+         bucket = 4;
++   if (mean_samples > 0 && den > 0)
++      diag_prior.ratio_hist[tu_diag_ratio_bucket(mean_samples, den)]++;
++
++   if (cover_area == den)
++      diag_prior.cover_eq_area++;
++   if (mean_samples > 0 && cover_area > 0)
++      diag_prior.cover_hist[tu_diag_ratio_bucket(mean_samples, cover_area)]++;
++   if (measured_sysmem != cover_sysmem) {
++      diag_prior.cover_flips++;
++      if (licensed)
++         diag_prior.cover_licensed_flips++;
++      if (cover_sysmem)
++         diag_prior.cover_flip_to_sysmem++;
 +      else
-+         bucket = 5;
-+      diag_prior.ratio_hist[bucket]++;
++         diag_prior.cover_flip_to_gmem++;
 +   }
 +
 +   const unsigned db = draws == 1 ? 0 : draws <= 4 ? 1 : draws <= 8 ? 2 : draws <= 16 ? 3 : 4;
@@ -138,7 +221,7 @@ index e93c4717db8..3c274261f30 100644
  struct tu_autotune::rp_history {
   private:
     /* Amount of duration samples for profiling before we start averaging. */
-@@ -1457,6 +1566,25 @@ struct tu_autotune::rp_history {
+@@ -1457,6 +1638,30 @@ struct tu_autotune::rp_history {
              coalesced_rmw_bandwidth,
              rp_state->drawcall_rmw_bandwidth_per_sample_sum / MAX2(rp_state->drawcall_count, 1u));
  
@@ -154,10 +237,15 @@ index e93c4717db8..3c274261f30 100644
 +               const render_mode prior_mode =
 +                  model(hash, prior_samples, cmd_state, pass, framebuffer, rp_state,
 +                        vsc_tile_count, charge_tile_replay, credit_rmw);
++               const render_mode cover_mode =
++                  model(hash, rp_state->diag_cover_area, cmd_state, pass, framebuffer,
++                        rp_state, vsc_tile_count, charge_tile_replay, credit_rmw);
 +               nested = false;
-+               tu_diag_prior_count(mean_samples, pass_pixel_count, rp_state,
++               tu_diag_prior_count(mean_samples, pass_pixel_count,
++                                   rp_state->diag_cover_area, rp_state,
 +                                   mode == render_mode::SYSMEM,
-+                                   prior_mode == render_mode::SYSMEM);
++                                   prior_mode == render_mode::SYSMEM,
++                                   cover_mode == render_mode::SYSMEM);
 +            }
 +         }
 +
@@ -239,10 +327,10 @@ index 49b3dc835a6..08b717f8e07 100644
                                           image->vk.format);
  
 diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
-index 258532d460e..a1ce7b5955f 100644
+index 258532d460e..fff6f1430b7 100644
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -4434,10 +4434,204 @@ tu_cmd_render(struct tu_cmd_buffer *cmd_buffer,
+@@ -4434,10 +4434,217 @@ tu_cmd_render(struct tu_cmd_buffer *cmd_buffer,
     tu_autotune::rp_key_opt rp_key = cmd_buffer->device->autotune->emit_preempt_latency_tracking_rp_hash(cmd_buffer);
  
     tu_autotune::rp_ctx_t rp_ctx = NULL;
@@ -324,6 +412,19 @@ index 258532d460e..a1ce7b5955f 100644
 +             diag_rp.per_cb_hist[0], diag_rp.per_cb_hist[1], diag_rp.per_cb_hist[2],
 +             diag_rp.per_cb_hist[3], diag_rp.per_cb_hist[4], diag_rp.per_cb_hist[5],
 +             diag_rp.per_cb_hist[6], diag_rp.per_cb_hist[7]);
++}
++
++/* A probe that exits without vkDestroyDevice still has to report its totals: the census is read
++ * out of the log, so a run that leaves the device standing would otherwise print nothing.
++ */
++__attribute__((destructor))
++static void
++tu_diag_census_fini(void)
++{
++   if (TU_DEBUG(RP_BOUNDARY_CENSUS))
++      tu_diag_rp_dump();
++   if (TU_DEBUG(SAMPLES_PRIOR))
++      tu_diag_prior_dump();
 +}
 +
 +void
@@ -449,7 +550,7 @@ index 258532d460e..a1ce7b5955f 100644
  }
  
  static void tu_reset_render_pass(struct tu_cmd_buffer *cmd_buffer)
-@@ -5713,6 +5907,21 @@ tu_EndCommandBuffer(VkCommandBuffer commandBuffer)
+@@ -5713,6 +5920,21 @@ tu_EndCommandBuffer(VkCommandBuffer commandBuffer)
  {
     VK_FROM_HANDLE(tu_cmd_buffer, cmd_buffer, commandBuffer);
  
@@ -471,7 +572,7 @@ index 258532d460e..a1ce7b5955f 100644
     /* We currently flush CCU at the end of the command buffer, like
      * what the blob does. There's implicit synchronization around every
      * vkQueueSubmit, but the kernel only flushes the UCHE, and we don't
-@@ -7542,6 +7751,9 @@ tu_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
+@@ -7542,6 +7764,9 @@ tu_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
  
     tu_choose_gmem_layout(cmd);
  
@@ -481,7 +582,7 @@ index 258532d460e..a1ce7b5955f 100644
     /* Note: because this is external, any flushes will happen before draw_cs
      * gets called. However deferred flushes could have to happen later as part
      * of the subpass.
-@@ -7762,6 +7974,9 @@ tu_CmdBeginRendering(VkCommandBuffer commandBuffer,
+@@ -7762,6 +7987,9 @@ tu_CmdBeginRendering(VkCommandBuffer commandBuffer,
  
     tu_choose_gmem_layout(cmd);
  
@@ -491,7 +592,7 @@ index 258532d460e..a1ce7b5955f 100644
     cmd->state.renderpass_cache.pending_flush_bits =
        cmd->state.cache.pending_flush_bits;
     cmd->state.renderpass_cache.flush_bits = 0;
-@@ -8970,6 +9185,12 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+@@ -8970,6 +9198,48 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
     /* Fill draw stats for autotuner */
     rp->drawcall_count++;
  
@@ -501,10 +602,46 @@ index 258532d460e..a1ce7b5955f 100644
 +        cmd->vk.dynamic_graphics_state.ds.stencil.front.write_mask))
 +      rp->diag_ds_write_draws++;
 +
++   if (TU_DEBUG(SAMPLES_PRIOR)) {
++      /* What this draw can reach: its scissor, clipped to the render area, per view.  The
++       * estimate `pixels * drawcall_count` assumes every draw covers the whole area; the
++       * scissor is the same quantity and the driver already holds it, so summing it over the
++       * pass' draws is the version of the estimate that survives a client whose blending draws
++       * are bands.  A pass that scissors the full area adds exactly pixels per draw, so the
++       * census can tell the two apart rather than assume one of them.
++       */
++      const struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
++      const VkRect2D *areas = cmd->state.render_areas;
++      const bool per_layer = cmd->state.per_layer_render_area;
++      const unsigned views = per_layer ? cmd->state.pass->num_views : 1u;
++      const unsigned layer_mult =
++         per_layer ? 1u : MAX2(cmd->state.pass->num_views, cmd->state.framebuffer->layers);
++      uint64_t covered = 0;
++      for (unsigned v = 0; v < views; v++) {
++         const VkRect2D a = areas[v];
++         const int32_t ax1 = a.offset.x + (int32_t) a.extent.width;
++         const int32_t ay1 = a.offset.y + (int32_t) a.extent.height;
++         uint64_t view = 0;
++         for (unsigned i = 0; i < dyn->vp.scissor_count; i++) {
++            const VkRect2D s = dyn->vp.scissors[i];
++            const int32_t x0 = MAX2(a.offset.x, s.offset.x);
++            const int32_t y0 = MAX2(a.offset.y, s.offset.y);
++            const int32_t x1 = MIN2(ax1, s.offset.x + (int32_t) s.extent.width);
++            const int32_t y1 = MIN2(ay1, s.offset.y + (int32_t) s.extent.height);
++            if (x1 > x0 && y1 > y0)
++               view += (uint64_t) (x1 - x0) * (uint64_t) (y1 - y0);
++         }
++         if (dyn->vp.scissor_count == 0)
++            view = (uint64_t) a.extent.width * a.extent.height;
++         covered += MIN2(view, (uint64_t) a.extent.width * a.extent.height);
++      }
++      rp->diag_cover_area += covered * layer_mult;
++   }
++
     rp->drawcall_bandwidth_per_sample_sum +=
        cmd->state.bandwidth.color_bandwidth_per_sample;
     rp->drawcall_rmw_bandwidth_per_sample_sum +=
-@@ -10682,6 +10903,13 @@ tu_dispatch(struct tu_cmd_buffer *cmd,
+@@ -10682,6 +10952,13 @@ tu_dispatch(struct tu_cmd_buffer *cmd,
     }
  
     cmd->state.total_dispatches++;
@@ -519,10 +656,10 @@ index 258532d460e..a1ce7b5955f 100644
  
  template <chip CHIP>
 diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
-index daecbdd11dd..a1ff5a096e8 100644
+index daecbdd11dd..cca7aa4556d 100644
 --- a/src/freedreno/vulkan/tu_cmd_buffer.h
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.h
-@@ -361,6 +361,13 @@ struct tu_render_pass_state
+@@ -361,6 +361,21 @@ struct tu_render_pass_state
  
     uint32_t drawcall_count;
  
@@ -533,10 +670,18 @@ index daecbdd11dd..a1ff5a096e8 100644
 +    */
 +   uint32_t diag_ds_write_draws;
 +
++   /* Diag: pixels the draws of this pass instance could rasterise, summed over the draws: each
++    * draw's scissor clipped to the render area, times the number of views.  A candidate that
++    * computes the samples credit instead of measuring it can read this at record time, so the
++    * census compares it against the counter.  Diagnostic only; see
++    * patches/diag/0040-rp-chain-and-samples-census.patch.
++    */
++   uint64_t diag_cover_area;
++
     /* A calculated "draw cost" value for renderpass, which tries to
      * estimate the bandwidth-per-sample of all the draws according
      * to:
-@@ -495,6 +502,35 @@ enum tu_suspend_resume_state
+@@ -495,6 +510,35 @@ enum tu_suspend_resume_state
  
  typedef char tu_blake3_str[BLAKE3_HEX_LEN];
  
@@ -572,7 +717,7 @@ index daecbdd11dd..a1ff5a096e8 100644
  struct tu_cmd_state
  {
     uint32_t dirty;
-@@ -505,6 +541,15 @@ struct tu_cmd_state
+@@ -505,6 +549,15 @@ struct tu_cmd_state
  
     struct tu_render_pass_state rp;
  
@@ -588,7 +733,7 @@ index daecbdd11dd..a1ff5a096e8 100644
     struct vk_render_pass_state vk_rp;
     struct vk_multiview_state vk_mv;
     struct vk_vertex_input_state vi;
-@@ -913,6 +958,15 @@ tu_restore_suspended_pass(struct tu_cmd_buffer *cmd,
+@@ -913,6 +966,15 @@ tu_restore_suspended_pass(struct tu_cmd_buffer *cmd,
  template <chip CHIP>
  void tu_cmd_render(struct tu_cmd_buffer *cmd, const VkOffset2D *fdm_offsets);
  

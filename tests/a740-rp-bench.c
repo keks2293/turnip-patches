@@ -89,6 +89,16 @@
  * census in results/rp-lrz-area.log counts the bin-render starts per pass in the
  * command stream to prove the delta is lost LRZ and not a lost row of tiles.
  *
+ * RP_COVER_H sets the height, in pixels, of the scissor every draw of every pass
+ * gets.  The geometry stays full-screen, so the rasteriser clips the coverage: a
+ * pass' draws then cover cover_h/h of the render area, and the samples that reach
+ * memory are cover_h*w per draw instead of w*h per draw.  That is the shape of a
+ * sprite, particle or decal pass, and it is the case no cell of the mode map
+ * exercised: the estimator's counter sees the coverage, while the estimate
+ * pixels * drawcall_count of results/rp-mode-static-prior.log does not, and
+ * over-crediting a pass is what the p2 cells there price.  0 (the default) keeps
+ * every command stream byte-for-byte what earlier revisions recorded.
+ *
  * RP_SHAPE is the second point on the curve that a mode-selection rule needs.
  * Everything measured so far was the deferred chain (shape 0), where each pass
  * samples what the previous one wrote, so the attachments have to resolve to
@@ -283,6 +293,9 @@ struct Env {
    /* See the RP_AREA block in the header comment: 1 shrinks the renderArea of
     * every pass that clears a depth attachment by one pixel in height. */
    int area;
+   /* See the RP_COVER_H block in the header comment: the scissor height, in
+    * pixels, of every draw.  0 means the whole render area. */
+   int cover_h;
    /* Bisect knob: 0 creates neither the static texture nor the set that points at
     * it and records no setup transition, so shape 0 then records exactly the
     * command stream probe_rev 2 recorded.  Only meaningful with RP_SHAPE=0, which
@@ -342,6 +355,14 @@ struct Ctx {
     * renderArea height of a pass that clears a depth attachment.  0 keeps every
     * command stream exactly as it was. */
    uint32_t area_shrink_h;
+   /* RP_COVER_H: the height in pixels of the scissor every draw gets, so a pass'
+    * draws cover cover_h/w of the render area instead of all of it.  The geometry
+    * stays full-screen, which is what makes this the sprite/particle shape: the
+    * rasteriser clips the coverage, the driver still sees the same draws, and the
+    * samples a pass earns fall below pixels * drawcall_count - the one case the
+    * estimator's measured counter shows and a computed estimate has to not assume.
+    * 0 keeps every command stream exactly as it was. */
+   uint32_t cover_h;
    VkInstance inst;
    VkPhysicalDevice pd;
    VkDevice dev;
@@ -967,6 +988,8 @@ begin_pass_sized(struct Ctx *c, uint32_t w, uint32_t h, uint32_t color_count,
       .maxDepth = 1.0f,
    };
    VkRect2D scissor = { { 0, 0 }, { w, h } };
+   if (c->cover_h)
+      scissor.extent.height = c->cover_h;
 
    /* Only vkCmdBeginRendering is timed; the viewport/scissor are separate
     * commands and their cost is not part of PS-1. */
@@ -1451,6 +1474,7 @@ main(void)
       .shape = (int) env_u32("RP_SHAPE", 0),
       .pipe = (int) env_u32("RP_PIPE", 0),
       .area = (int) env_u32("RP_AREA", 0),
+      .cover_h = (int) env_u32("RP_COVER_H", 0),
       .src = (int) env_u32("RP_SRC", 1),
       .verts = env_u32("RP_VERTS", 786432),
       .mesh_heavy = (int) env_u32("RP_MESH_HEAVY", 0),
@@ -1490,6 +1514,12 @@ main(void)
    c.w = e.w;
    c.h = e.h;
    c.area_shrink_h = e.area > 0 ? (uint32_t) e.area : 0u;
+   if (e.cover_h < 0 || (uint32_t) e.cover_h >= e.h) {
+      fprintf(stderr, "RP_COVER_H=%d must be 0 (no scissor) or below RP_H=%u\n",
+              e.cover_h, e.h);
+      return 1;
+   }
+   c.cover_h = e.cover_h > 0 ? (uint32_t) e.cover_h : 0u;
    if (c.area_shrink_h >= e.h) {
       fprintf(stderr, "RP_AREA=%d must be smaller than RP_H=%u\n", e.area, e.h);
       return 1;

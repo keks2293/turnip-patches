@@ -1,0 +1,126 @@
+What the samples counter is worth: a pass whose draws cover part of the render area, and what a static estimate of it costs (2026-12-12)
+
+Question
+--------------------------------------------------------------------------------
+`results/rp-mode-static-prior.log` scored, offline, the proposal to replace the render-mode estimator's one
+measured input - `mean_samples`, the exponential average of the on-GPU samples counter, which only arrives
+after submit - with the value `pixels * drawcall_count`, which the driver holds at record time.  That score
+read `prior_gated` as better than the shipped behaviour (53/54 cells, 13 541 ns of regret against 5 739 327 ns
+for the cold case) and made the proposal look safe behind one gate: the pass has a destination read and no draw
+of it writes depth or stencil.
+
+The score could not see one axis, because every cell of this project's bench draws full-screen quads: coverage.
+`pixels * drawcall_count` is exact when every draw covers the whole render area and an over-estimate otherwise,
+and the credit it feeds the model (`coalesced_rmw_bandwidth = min(2*(mean_samples - pixels)*rmw_cpp, D)`) grows
+with the samples, so an over-estimate moves a pass toward GMEM.  A client's blended passes - sprites, particles,
+decals - are exactly the passes that read the destination, write no depth, and cover a small part of the area.
+They satisfy the gate and break the estimate.
+
+Two things were unknown: how far a real workload's coverage is from full-area, and what a wrong mode costs when
+coverage is partial.  This record measures both on a synthetic shape that isolates coverage, and states what
+still needs a client.
+
+Instrument
+--------------------------------------------------------------------------------
+1. `tests/a740-rp-bench.c`, new knob `RP_COVER_H`: the height in pixels of the scissor given to every draw of
+   every pass.  The geometry stays full-screen, so the rasteriser clips coverage while the driver sees the same
+   draws, and a pass' samples become `cover_h * w` per draw instead of `w * h` per draw.  `RP_COVER_H=0` (the
+   default) records byte-for-byte what earlier revisions recorded; the render area and therefore the tile grid
+   are unchanged, so the arms differ only in coverage.
+
+2. `patches/diag/0040-rp-chain-and-samples-census.patch`, `TU_DEBUG=samples_prior`.  Built into
+   `out/diag-0040-rpcensus` (tree `trees/diag-0040-rpcensus` @ `fcc63f8b19e`, library sha256 `e4e141c9c3aa`,
+   identity string `git-7850c6c2f1`).  At each decision that reaches the bandwidth model it runs the model two
+   more times: once with `pixels * drawcall_count` in place of the counter, once with the sum over the pass'
+   draws of their scissor clipped to the render area, which is the same quantity the estimate wants and which
+   the driver already holds at record time.  It prints, per cell: how many decisions each answer takes, the
+   disagreement between the three answers and its direction, and the histogram of measured/estimate.  Nothing
+   in it changes a decision.
+
+1. The census: coverage, not the draw count, decides whether a static estimate survives
+--------------------------------------------------------------------------------
+`RP_SHAPE=3` (one blended pass, colour attachment LOAD, no depth attachment, `pipe_blend`, overlapping quads),
+1600x900, 12 cycles, so 13 decisions per cell, of which 3 are cold (no counter value yet) and 10 are sampled.
+Every decision is `licensed`: the pass reads the destination and no draw writes depth or stencil.  Raw lines:
+`results/raw/rp-bench/coverage-census-diag0040/census.txt`.
+
+| cell (cover_h, draws) | measured/`pixels*draws` | measured mode gmem/sysmem | `pixels*draws` gmem/sysmem | scissor-sum gmem/sysmem | measured/scissor | naive flips | scissor flips |
+|---|---|---|---|---|---|---|---|
+| 0 (full), 4    | `=1` x10  | 10/3  | 13/0  | 13/0  | `=1` x10 | 3  | 3  |
+| 0, 16          | `=1` x10  | 10/3  | 13/0  | 13/0  | `=1` x10 | 3  | 3  |
+| 450 (1/2), 4   | `<1` x10  | 0/13  | 13/0  | 0/13  | `=1` x10 | 13 | 0  |
+| 450, 16        | `<1` x10  | 10/3  | 13/0  | 13/0  | `=1` x10 | 3  | 3  |
+| 225 (1/4), 4   | `<0.5` x10| 0/13  | 13/0  | 0/13  | `=1` x10 | 13 | 0  |
+| 225, 16        | `<0.5` x10| 0/13  | 13/0  | 0/13  | `=1` x10 | 13 | 0  |
+| 112, 4 and 16  | `<0.5` x10| 0/13  | 13/0  | 0/13  | `=1` x10 | 13 | 0  |
+| 56 (1/16), 4/16| `<0.1` x10| 0/13  | 13/0  | 0/13  | `=1` x10 | 13 | 0  |
+
+Three readings:
+
+  - The naive input is exactly right at full coverage (ratio `=1` in 10/10 sampled decisions) and over-credits
+    by the coverage factor everywhere else: at `cover_h=56` the measured samples are below one tenth of
+    `pixels * drawcall_count`.
+  - Where it over-credits, it changes the answer in every decision (`flips=13`, all toward GMEM), and the
+    measured counter's answer in those cells is SYSMEM (0/13 GMEM).  The one half-coverage cell with 16 draws
+    is the exception: there both estimates and the counter agree on GMEM, so the error needs both a small
+    coverage and a draw count small enough that the credit is what decides.
+  - The scissor-sum estimate reproduces the counter exactly: measured/scissor is `=1` in 10/10 sampled
+    decisions of every cell, and its answer differs from the counter's only in the cold decisions (3), where
+    the counter has no value to compare against.  It is not a lucky fit: the counter counts the samples that
+    pass the rasteriser, and the scissor is what clips them here.
+
+The correction to `results/rp-mode-static-prior.log` is specific: its `prior_gated` gate (a destination read
+and no depth/stencil write) is satisfied by 13/13 decisions of this shape, and there the gated prior is wrong
+in up to 13/13.  The gate does not cover coverage, so the offline "yes, gated" verdict does not hold for a
+pass whose draws do not fill the render area.
+
+2. The price of the flip the naive estimate makes: +108% of gpu_ns
+--------------------------------------------------------------------------------
+Ship line `out/p79/freedreno_icd.hostout.json` against itself through the environment
+(`scripts/run-rp-bench-ab.sh`, `BASE_ENV`/`CAND_ENV`, ABBA, `ROUNDS=3`), clock pinned with
+`scripts/gpu-clock-pin.sh` (`min_freq` 220000000 -> 680000000, restored after).  Every run reports
+`gpu_clock dominant_mhz=680 top_mhz=680 below_top_pct=0.00`, so all medians below are at the top state.
+`RP_SHAPE=3 RP_W=1600 RP_H=900 RP_DRAWS=8 RP_CYCLES=24`.  Medians of run medians; the spread of the same arm is
+given so a small delta can be dismissed.
+
+  a. `results/raw/rp-bench/cover-p79-s3` - coverage itself, shipped decisions, `cover_h=0` against `cover_h=56`:
+     gpu_ns 387499 (spread 261) -> 41510 (spread 5521), -89.3%; cpu_ns 473334 -> 133229.  Not a driver
+     statement: it says the two cells cost very different amounts, which is why the mode has to be decided from
+     coverage rather than assumed.
+
+  b. `results/raw/rp-bench/cover56-force-gmem-p79-s3` - at `cover_h=56`, shipped (which the census shows
+     choosing SYSMEM) against `TU_AUTOTUNE_ALGO=prefer_gmem`, the mode the naive estimate would choose:
+     gpu_ns 34635 (spread 729) -> 72083 (spread 521), +37448 ns = **+108.1%**.  `end_ns` +58.0%, cpu_ns +10.1%.
+     That is the price of the flip the static input makes on a blended pass with 1/16 coverage.
+
+  c. `results/raw/rp-bench/cover0-force-gmem-p79-s3` - the control, at `cover_h=0` where the shipped driver
+     already chooses GMEM: gpu_ns 387499 (spread 365) -> 387135 (spread 416), -0.1%, inside the spread.  The
+     forcing harness changes nothing when it forces what the driver chose, so (b) is a mode effect and not a
+     side effect of `TU_AUTOTUNE_ALGO`.
+
+Taken with the offline score, the sizes of the two errors are now both measured: using the counter's absence
+(cold) costs the pass its credit, and putting an over-credited estimate in its place costs up to 108% of
+gpu_ns on the shape the estimate is wrong about.
+
+3. What is closed, what survives, what still needs a client
+--------------------------------------------------------------------------------
+Closed: candidate 0092 in the form scored offline - compute `mean_samples` as `pixels * drawcall_count` at
+record time.  The direction of its error is always toward GMEM, and on a pass whose draws cover 1/16 of the
+area that direction costs +108% of gpu_ns.  The same holds if the static value is used only for the cold
+decisions: at `cover_h=56` the three cold decisions would go to GMEM while the counter, once it arrives,
+answers SYSMEM in all 13.
+
+Surviving, and now with a measured basis: the scissor-area sum as the static input.  It matched the counter
+exactly in every sampled decision of eight cells, and where it differs from the shipped answer (the cold
+decisions at full and half coverage) it answers GMEM, which is the mode the crossover map measures as faster
+for this shape by 30-43%.  A candidate would therefore use it only where the counter has no value, keeping the
+counter everywhere else.  Its residual risk is knowable and is not the scissor: the sum bounds coverage by the
+clip, not by the geometry, so a client that blends small quads inside a full-area scissor over-credits exactly
+as the naive input does.  Whether real clients scissor their blended passes is the question the census answers
+- `measured/scissor` in the `>=4` bucket is that case - and that needs the client, which the unmounted games
+drive still withholds.
+
+Conditions a reader should carry: clock-pinned numbers, so a win that exists only at 680 MHz has to be read as
+such; one shape (3, blended, no depth) and one area (1600x900); host GPU, not Android; vkd3d clients run under
+`prefer_sysmem` from `/usr/share/drirc.d/00-turnip-defaults.conf`, so decision quality here is native Vulkan
+and Zink, not RE4.
