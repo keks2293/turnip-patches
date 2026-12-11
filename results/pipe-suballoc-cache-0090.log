@@ -1,0 +1,158 @@
+# Candidate 0090 - the pipeline pool recycles more than one BO (A740, 2026-12-11)
+
+Arms: `out/p78` (the ship line, `fc650e50e8`) against `out/cand-0090` (`trees/cand-0090` @ `3e33565a3c8`,
+built as `git-3e33565a3`, library `871bebf86a82...`).  Patch:
+`patches/candidate/0090-turnip-pipeline-suballoc-wider-recycle.patch`, not in `patches/RELEASE-STACK.txt`.
+Vehicle: `tests/a740-pipe-create-probe.c`, which grew `mem:` lines in this record (sec. 3); counters from
+`out/cand-0090-census` (`trees/cand-0090-census` @ `f221b657eea`, candidate 0090 plus the
+`tu_knl_drm_msm.cc` half of `patches/diag/0036`).  Raw: `results/raw/pipe-suballoc-cache-ab/`,
+`results/raw/rp-ab-0090-pinned/`, `results/raw/cs-id-0090/`, `results/raw/cts-953-cand-0090/`.
+
+This is the candidate that `results/pipe-create-residual-p78.log` sec. 3 sized: the pipeline pool's one
+recycle slot is taken, so an object that reaches its last reference is finished and the next rollover
+pays for a new 128 KiB GEM object.
+
+## 1. Price, paired A/B (ABBA, `scripts/run-cmd-cost-ab.sh` with `BENCH=` on the probe, pinned core 3)
+
+    pipelines per cycle            32        128       1500
+    rounds                         6           6          4
+    p78            create ns    54 624.0   55 977.2   56 226.2
+    cand-0090      create ns    53 750.0   52 140.9   54 495.5
+    median of per-round deltas   -1 169.4   -4 306.1   -1 833.3
+    p78 arm's own minmax           5 162.8    3 209.6    2 017.7
+    verdict                        inside    priced    inside, 4/4 rounds negative
+
+    vkDestroyPipeline, same pairs (ns per pipeline):
+    32:   350.8 -> 352.4, med delta -2.45, minmax 13.0    inside
+    128:  769.5 -> 427.1, med delta -317.55, minmax 165.6 priced, 6/6 rounds negative
+    1500: 844.6 -> 814.8, med delta +20.65, minmax 230.9  inside
+
+At the shape the backlog priced - pipelines created and destroyed in cycles of 128 - the create is
+-4 306 ns of 55 977 ns (-7.7%) and the destroy -318 ns of 770 ns (-41%), both outside the base arm's own
+min-to-max and negative in every round.  At 32 per cycle nothing moves, which is what the counters
+predicted for that shape (`ceiling_of_wider_cache=1`: the one slot the driver already had was enough).
+
+Control, the strongest arm pair there is - one `.so` on both sides, only the environment differs
+(`TU_PIPELINE_SUBALLOC_CACHE_BOS=1` on the candidate arm, 128 x 9, 6 rounds):
+
+    create   57 716.7 -> 56 589.2, med delta -1 141.1, minmax 3 542.1  (signs -,-,-,-,+,+)
+    destroy     775.1 ->    735.2, med delta -24,     minmax 35.8
+
+So the array, the best-fit search and the budget cost nothing; the whole win is holding more objects.
+
+## 2. The count moves as claimed
+
+`out/cand-0090-census`, `PC_PIPELINES=128 PC_REPEATS=9` (1 152 pipelines created and destroyed):
+
+    kind=pipeline_suballoc   BOS=1  new=32  new_KiB=4096      BOS=8  new=7  new_KiB=896
+    all kinds                BOS=1  gem_new=1186              BOS=8  gem_new=1161
+    bo-steps <=256K          BOS=1  n=32 total_us=73.5 (gem_new 5.6, bo_init 66.7, set_name 1.1, map 0.0)
+                             BOS=8  n=7  total_us=74.5 (gem_new 8.2, bo_init 65.0, set_name 1.2, map 0.0)
+
+25 objects removed over 1 152 pipelines at 73.5 us each is 1.59 us per pipeline of counted object cost.
+The measured create win is 4.31 us, so the object allocation is a little more than a third of it.  The
+rest sits with the first write to freshly mapped pages: a recycled 128 KiB object has its 32 pages
+already faulted into this process, a new one does not, and the step census stops at the map ioctl, so it
+cannot see that part.  Named as a mechanism, not measured.
+
+`gem_close` is 0 in both arms: these driver-internal objects are never individually closed, the fd
+teardown does it.  So the census's `close` column says nothing about this family, and no per-destroy
+ioctl saving may be claimed from it - the destroy win (-318 ns) is bookkeeping, which is what
+`finish_suballoc_free` (0.69 us) was in the phase table.
+
+## 3. Memory ledger
+
+The probe grew a `mem:` line in this record: `drm-total-memory` and `drm-resident-memory` from the render
+node's fdinfo, which is the kernel's own account of what this client owns - the same instrument as
+`results/mem-candidates-audit.log`.  That was necessary: RSS (`/proc/self/statm`, the probe's `rss_kib`
+column) moves +52..+212 KiB with no arm structure and does not separate a caching driver from a
+non-caching one, because the pages belong to the GEM object and the process only maps them to write.
+
+KiB, `drm-total-memory` = `drm-resident-memory` in every reading:
+
+    shape 128 x 5            base   after cycle 1   after last cycle
+    p78                                  408                408
+    cand-0090, 1 slot                    408                408
+    cand-0090, 8 slots / 1 MiB           664                920      (+512 = four 128 KiB objects)
+
+    shape 1500 x 3           base   after cycle 1   after last cycle
+    p78                                  408                408
+    cand-0090, 8 / 1 MiB                1304               1304      (+896 = seven objects)
+    cand-0090, 16 / 2 MiB               2328               2328      (+1920 = fifteen objects)
+
+`base` is 152 KiB on every arm.  Retention tracks the budget, and a client that creates pipelines and
+keeps them drains nothing into the cache: an object only enters it when its last CPU reference goes away,
+so for such a client the code is identical to the shipped one.
+
+## 4. The cap decides how much of the churn is recovered
+
+The cache can only return objects that drained while it had room.  Per cycle of 128 pipelines the pool
+needs about 4 objects, so 8 slots recover the whole churn (32 -> 7 allocations for 9 cycles).  Per cycle
+of 1500 pipelines it needs about 44, so 8 slots recover 8 of them and the win falls to 1.8 us, inside the
+floor.  Priced directly on one library (1500 x 3, 4 rounds, same `.so`, budget differs only):
+
+    8 slots / 1 MiB -> 16 slots / 2 MiB:  55 301.6 -> 53 261.3, med delta -1 637.6, minmax 1 491.6
+                                          destroy med delta -85.4, minmax 108.6
+
+The default stays 8 slots / 1 MiB: it already recovers the whole churn at the priced shape and costs
+0.5 MiB there, while the second step buys ~1.6 us only for a client that streams thousands of pipelines
+per cycle and costs 1.9 MiB.  Both bounds are one environment knob each -
+`TU_PIPELINE_SUBALLOC_CACHE_BOS`, `TU_PIPELINE_SUBALLOC_CACHE_KIB` - so a client shape that wants the
+larger budget can be measured without a rebuild.
+
+## 5. Gates
+
+- **Command-stream identity.** `scripts/cs-identity-check.sh`, p78 against cand-0090, rp-bench shapes 0,
+  2, 5 at 1920x1080: 8/8, 8/8, 9/9 dumps byte-identical.  Raw: `results/raw/cs-id-0090/`.
+- **Probe battery.** `scripts/probe-battery.sh` on both arms: PASS=27 of 28 on each, file diff clean.  The
+  one failure is the known `a740-sparse-unbind-probe` flake (`vkEnumeratePhysicalDevices -> 5`), the same
+  one in `results/test-p78-ship.log` and in the 0089 gates.
+  Raw: `results/raw/battery-0090-p78.txt`, `results/raw/battery-0090-cand.txt`.
+- **Vulkan CTS 1.4.7, curated 953-case list** (`/var/home/armada/opencode/cts/caselists/selected-a740.txt`)
+  against the candidate: 572 Pass / 0 Fail / 381 NotSupported, and against `results/raw/cts-953-p78/p78-953.qpa`
+  `scripts/summarize-cts.py --baseline` reports `no shared-case status changes`.
+  Raw: `results/raw/cts-953-cand-0090/`.
+- **No movement on the recording paths.** `scripts/run-cmd-cost-ab.sh` over all 17 kinds of
+  `tests/a740-cmd-cost-bench.c`, p78 vs cand-0090, 6 rounds: every kind's median-of-per-round-deltas sits
+  inside that kind's own base minmax.  Largest: `renderpass_draws` -23.45 against a 91.2 ns floor,
+  `renderpass` +23.45 against 46.8, `renderpass_big` +10.45 against 33.9, `draw_bind_pipeline` +2.65
+  against 23.4.  Raw: `results/raw/pipe-suballoc-cache-ab/ab-cmdcost-family.txt`.
+- **No GPU movement on a frame.** `scripts/run-ab-bench.sh` with the clock pinned
+  (`scripts/gpu-clock-pin.sh on`, restored after), rp-bench 64 cycles, 6 rounds, p78 vs cand-0090:
+  690 104.0 -> 689 999.5 ns (-104 ns, -0.02%) against a 1 927 ns floor, 12 of 12 runs at the top pstate
+  with `below_top_pct=0.0`.  Raw: `results/raw/rp-ab-0090-pinned/`.  Two earlier attempts without the pin
+  are kept and are unusable: they dropped 4 of 6 and 7 of 8 runs as cold, and the unpinned summary
+  "priced" +38% from a single surviving baseline run.  A GPU claim here needs the pin.
+- `git apply --check` of the patch file on `fc650e50e8` is clean.
+
+## 6. What this changes elsewhere
+
+- The candidate is independent of 0089.  0089 deletes a different object (`pipeline_draw_state_block`,
+  allocated by the builder's grow-mode command stream, not carved from `pipeline_suballoc`), so the two
+  should compose; composition on one build is not measured.
+- Backlog P3: the pipeline-pool half of the row is now a priced candidate.  The visibility-stream pool
+  (`tu_queue.cc:128`, two suballocs per entry, pool walk from the start, freed only at command-buffer
+  reset) is untouched and still unmeasured.
+- `tu_bo_suballocator` now has a budget API (`tu_bo_suballocator_set_cache`) and every other pool keeps
+  the single-slot behaviour, so the change is scoped by the call in `tu_CreateDevice`.  The vis pool, if
+  it is ever taken up, has that same knob in place.
+
+## 7. Repro
+
+    # price at the priced shape
+    BENCH=../build/a740-pipe-create-probe BASE_ICD=out/p78/freedreno_icd.hostout.json \
+    CAND_ICD=out/cand-0090/freedreno_icd.hostout.json \
+    BASE_ENV="PC_PIPELINES=128 PC_REPEATS=9" CAND_ENV="PC_PIPELINES=128 PC_REPEATS=9" \
+    ROUNDS=6 scripts/run-cmd-cost-ab.sh
+    # the control: same library, cache back to one slot
+    ... CAND_ENV="PC_PIPELINES=128 PC_REPEATS=9 TU_PIPELINE_SUBALLOC_CACHE_BOS=1" ...
+    # objects and retention
+    taskset -c 3 VK_DRIVER_FILES=out/cand-0090-census/freedreno_icd.hostout.json \
+      PC_PIPELINES=128 PC_REPEATS=9 build/a740-pipe-create-probe
+    taskset -c 3 VK_DRIVER_FILES=out/cand-0090/freedreno_icd.hostout.json \
+      PC_PIPELINES=1500 PC_REPEATS=3 build/a740-pipe-create-probe   # mem: lines
+    # GPU frame, with the clock rule
+    scripts/gpu-clock-pin.sh on
+    BENCH=../build/a740-rp-bench BASE_ICD=out/p78/freedreno_icd.hostout.json \
+    CAND_ICD=out/cand-0090/freedreno_icd.hostout.json RP_CYCLES=64 ROUNDS=6 scripts/run-ab-bench.sh
+    scripts/gpu-clock-pin.sh off

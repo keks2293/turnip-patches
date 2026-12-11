@@ -8,7 +8,7 @@ column: this table is a map, not a summary.
 
 - `patches/*.patch` (50) - the release set, applied in the order of
   `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries.
-- `patches/candidate/` (19) - measured, not shipped, in no release.
+- `patches/candidate/` (20) - measured, not shipped, in no release.
 - `patches/diag/` (34) - instrumented builds that prove a hypothesis or
   price a mechanism. Index and verdicts: `patches/diag/README.md`.
 - `patches/armada/` (4) - device-image patches, substituted into the
@@ -131,6 +131,7 @@ the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 | **0079-turnip-draw-state-shader-groups** | Draw state entries for shader stages a pipeline has no shader for | n/a | `64682bfea6`; — | `results/draw-state-shader-groups-0079.log` |
 | **0088-turnip-rp-identity-hash-memo** | An RP identity hash is memoised per command buffer | n/a | `fc650e50e8`; 0073 and 0086 remove whole calls to this path (a draw-free pass and an unsampled pass never build a key), so they bound what this memo can reach; 0083 sits in… | `results/rp-key-memo-0088.log` |
 | **0089-turnip-pipeline-draw-state-block-no-bo** | The pipeline draw-state block is built in a buffer, not in a command stream | n/a | `fc650e50e8`; this is the second half of 0087 - same builder, only the storage of its output changes, so it is only reachable because 0087 shipped, and it changes nothing… | `results/bo-cache-census.log` `results/pipe-create-no-bo-0089.log` `scripts/bo-census.sh` `scripts/cs-identity-check.sh` |
+| **0090-turnip-pipeline-suballoc-wider-recycle** | candidate: a pipeline pool recycles more than one BO | n/a | `fc650e50e8`; — | `results/pipe-suballoc-cache-0090.log` `tests/a740-cmd-cost-bench.c` `tests/a740-pipe-create-probe.c` |
 
 A candidate that names another line is a file kept as it was measured: that commit is the tree it was written against, so the `applies onto the base` column is the answer to "what has to happen before this can be measured again" - most of them need nothing beyond a prefix of the release set, and the one marked `not on this base` needs its hunks redone.
 
@@ -173,7 +174,7 @@ gap is a decision:
   checks. They were built into `27.0.0-devel-android-p67` and withdrawn from the
   recipes on 2026-12-07: no measured difference (docs/a740-safety-review-2026-12-07.md).
   `patches/android/0902`, which is upstream cross-build fixes only, stays.
-- The next free number is `0090` (the highest in use, `0089`).
+- The next free number is `0091` (the highest in use, `0090`).
 
 `patches/diag/` numbers are a separate series and may repeat a release number -
 `0028-`, `0029-` and `0031-` each name two diagnostic files - because nothing orders

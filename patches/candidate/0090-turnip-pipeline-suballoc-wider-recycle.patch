@@ -1,0 +1,257 @@
+candidate: a pipeline pool recycles more than one BO
+
+A graphics pipeline takes its command blob and its shader binaries out of
+dev->pipeline_suballoc (tu_device.cc, default_size 128 KiB): about 3.8 KiB of demand
+per pipeline.  A client that creates and destroys pipelines therefore runs through one
+of this pool's objects roughly every 34 pipelines.  The suballocator keeps exactly one
+recycled BO (tu_suballoc.cc), so once that slot is taken, every object whose last
+reference goes away is finished and the next rollover pays for a new GEM object.  Both
+instruments that counted this agree on the size of it:
+
+  - the counters of patches/diag/0036, over 640 created-and-destroyed pipelines:
+    19 objects allocated, 17 of them lost with `slot_full_lost=17` and
+    `reclaimable_KiB=2176`, and `bo-steps <=256K n=19 total_us=82.1` per object;
+  - the phase timers of patches/diag/0039: `suballoc_alloc` 2.55 us of a create plus
+    `finish_suballoc_free` 0.69 us of a destroy.
+
+Widen the cache.  tu_bo_suballocator gains a budget - how many recycled BOs it may
+hold and how many bytes those may add up to - and the pipeline pool is given 8 objects
+/ 1 MiB.  Allocation now takes the smallest recycled object that fits, so a pool seeing
+requests of different sizes does not spend its large BO on a small one, and an object
+too small for the current request stays in the cache for a later one instead of being
+dropped.  Every other pool keeps the old single-slot behaviour: init sets one slot and
+no byte cap, which is what upstream does, and tu_bo_suballocator_set_cache() is called
+for one pool only.
+
+Nothing about a BO's lifetime or the packets the driver emits changes.  An object is
+recycled exactly when it used to be recycled - when its last CPU reference goes away -
+so this is no worse about GPU readers than the single slot that ships.  The byte budget
+is what keeps the change from being paid in retained pages by a client that never
+destroys anything, and it is bounded: at the default the pool can hold no more than
+1 MiB.  TU_PIPELINE_SUBALLOC_CACHE_BOS / TU_PIPELINE_SUBALLOC_CACHE_KIB override it.
+
+Measured on A740 (results/pipe-suballoc-cache-0090.log), tests/a740-pipe-create-probe.c,
+128 pipelines x 9 cycles, paired A/B (ABBA, 6 rounds, pinned core 3) against the p78
+library, per pipeline:
+
+    vkCreateGraphicsPipelines   55 977 ns -> 52 141 ns   median of per-round deltas
+                                                   -4 306 ns, negative in 6/6 rounds,
+                                                   base arm's own minmax 3 210 ns
+    vkDestroyPipeline              770 ns ->    427 ns   -318 ns, negative in 6/6,
+                                                   base minmax 166 ns
+
+Same library with the cache back to one slot (TU_PIPELINE_SUBALLOC_CACHE_BOS=1): -1 141
+ns on the create, inside that base arm's 3 542 ns minmax, and -24 ns on the destroy
+against a 36 ns floor - the refactor itself costs nothing, the win is the cache.  At 32
+pipelines per cycle the same pair reads -1 169 ns against a 5 163 ns floor, i.e. no
+result, which is what the counters predict at that shape (one object to keep).
+
+The count moves as claimed: on the candidate bytes the GEM census sees 7 `pipeline_suballoc`
+objects for the same 640 pipelines instead of 19 (896 KiB instead of 2 432 KiB), so after
+warm-up a cycle allocates none.  Retention, read from the kernel's own per-client account
+(drm-total-memory), grows by 512 KiB - four 128 KiB objects - against a 1 MiB budget,
+while a client that keeps its pipelines alive drains nothing into the cache and so retains
+nothing extra.
+
+Gates: command-stream identity unchanged (p78 vs this build, rp-bench shapes 0, 2 and 5
+at 1920x1080: 8/8, 8/8, 9/9 dumps byte-identical); probe battery identical on both arms
+(27 of 28, the one failure the known a740-sparse-unbind-probe flake); no movement on the
+17 recording kinds of tests/a740-cmd-cost-bench.c, every median-of-deltas inside its own
+base minmax; a pinned-clock rp-bench frame pair -104 ns against a 1 927 ns floor with all
+12 runs at the top pstate; Vulkan CTS 1.4.7 curated 953-case list - see the record.
+
+Source base: fc650e50e8 (release-27.0.0-p78 line, includes 0087).  Built as
+git-3e33565a3.  Evidence: results/pipe-suballoc-cache-0090.log
+
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index c8aa344f3fe..17c98820f45 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -3231,6 +3231,23 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+                                           TU_BO_ALLOC_ALLOW_DUMP |
+                                           TU_BO_ALLOC_INTERNAL_RESOURCE),
+       "pipeline_suballoc");
++   /* Recycle more than one BO in this pool.  Every pipeline's command blob and
++    * every shader binary is carved out of it - about 3.8 KiB of demand per
++    * pipeline - so a client that creates and destroys pipelines runs through a
++    * 128 KiB object roughly every 34 pipelines, and with a single recycled BO it
++    * pays a new GEM object (24 us of ioctls and mapping for a 128 KiB one) every
++    * time it does.  The budget bounds what a client that never destroys anything
++    * can have retained: at most this many objects of this pool's default size.
++    */
++   {
++      /* Scoped: the path below has goto statements that jump over this. */
++      int64_t cache_bos = debug_get_num_option("TU_PIPELINE_SUBALLOC_CACHE_BOS", 8);
++      int64_t cache_kib = debug_get_num_option("TU_PIPELINE_SUBALLOC_CACHE_KIB", 1024);
++      tu_bo_suballocator_set_cache(
++         &device->pipeline_suballoc,
++         cache_bos > 0 ? static_cast<uint32_t>(cache_bos) : 1,
++         cache_kib > 0 ? static_cast<uint32_t>(cache_kib * 1024) : 0);
++   }
+    if (is_kgsl(physical_device->instance)) {
+       tu_bo_suballocator_init(&device->kgsl_profiling_suballoc, device,
+                               128 * 1024, TU_BO_ALLOC_INTERNAL_RESOURCE,
+diff --git a/src/freedreno/vulkan/tu_suballoc.cc b/src/freedreno/vulkan/tu_suballoc.cc
+index 81eadc8d4c1..b5863b2a3ba 100644
+--- a/src/freedreno/vulkan/tu_suballoc.cc
++++ b/src/freedreno/vulkan/tu_suballoc.cc
+@@ -13,11 +13,14 @@
+  * non-trivial cost.  So, being able to pack multiple allocations into a BO can
+  * be a significant performance win.
+  *
+- * The allocator tracks a current BO it is linearly allocating from, and up to
+- * one extra BO returned to the pool when all of its previous suballocations
+- * have been freed. This means that fragmentation can be an issue for
+- * default_size > PAGE_SIZE and small allocations.  Also, excessive BO
+- * reallocation may happen for workloads where default size < working set size.
++ * The allocator tracks a current BO it is linearly allocating from, and a small
++ * cache of BOs returned to the pool when all of their previous suballocations
++ * have been freed, so that the next allocation reuses one instead of making a
++ * new GEM object.  By default that cache holds exactly one BO.  A wider cache is
++ * enabled per pool with tu_bo_suballocator_set_cache(), which is what a pool with
++ * a working set larger than its default_size wants: it trades a bounded amount of
++ * retained memory for the allocation cost of a BO.  Fragmentation can still be an
++ * issue for default_size > PAGE_SIZE and small allocations.
+  */
+ 
+ #include "tu_suballoc.h"
+@@ -35,17 +38,35 @@ tu_bo_suballocator_init(struct tu_suballocator *suballoc,
+    suballoc->default_size = default_size;
+    suballoc->flags = flags;
+    suballoc->bo = NULL;
+-   suballoc->cached_bo = NULL;
++   suballoc->num_cached_bo = 0;
++   suballoc->cached_bo_size = 0;
++   suballoc->max_cached_bo = 1;
++   suballoc->max_cached_size = UINT32_MAX;
+    suballoc->name = name;
+ }
+ 
++/* How many recycled BOs this pool may keep, and how large they may add up to.
++ * Both bounds are needed: a pool sees requests of different sizes, and an
++ * unbounded cache would turn saved allocations into retained pages.  The floors
++ * keep a configured pool from doing worse than the single-slot default.
++ */
++void
++tu_bo_suballocator_set_cache(struct tu_suballocator *suballoc,
++                             uint32_t max_cached_bo, uint32_t max_cached_size)
++{
++   suballoc->max_cached_bo = MAX2(MIN2(max_cached_bo, TU_SUBALLOC_MAX_CACHED), 1);
++   suballoc->max_cached_size = MAX2(max_cached_size, suballoc->default_size);
++}
++
+ void
+ tu_bo_suballocator_finish(struct tu_suballocator *suballoc)
+ {
+    if (suballoc->bo)
+       tu_bo_finish(suballoc->dev, suballoc->bo);
+-   if (suballoc->cached_bo)
+-      tu_bo_finish(suballoc->dev, suballoc->cached_bo);
++   for (unsigned i = 0; i < suballoc->num_cached_bo; i++)
++      tu_bo_finish(suballoc->dev, suballoc->cached_bo[i]);
++   suballoc->num_cached_bo = 0;
++   suballoc->cached_bo_size = 0;
+ }
+ 
+ VkResult
+@@ -71,13 +92,23 @@ tu_suballoc_bo_alloc(struct tu_suballoc_bo *suballoc_bo,
+ 
+    uint32_t alloc_size = MAX2(size, suballoc->default_size);
+ 
+-   /* Reuse a recycled suballoc BO if we have one and it's big enough, otherwise free it. */
+-   if (suballoc->cached_bo) {
+-      if (alloc_size <= suballoc->cached_bo->size)
+-         suballoc->bo = suballoc->cached_bo;
+-      else
+-         tu_bo_finish(suballoc->dev, suballoc->cached_bo);
+-      suballoc->cached_bo = NULL;
++   /* Reuse the smallest recycled BO that is big enough for this request, so a
++    * pool that sees requests of different sizes does not spend its large BO on a
++    * small one.  A recycled BO too small for this request stays in the cache - it
++    * may still fit a later one - and the budget bounds what is kept. */
++   int cached = -1;
++   for (unsigned i = 0; i < suballoc->num_cached_bo; i++) {
++      if (suballoc->cached_bo[i]->size < alloc_size)
++         continue;
++      if (cached < 0 || suballoc->cached_bo[i]->size < suballoc->cached_bo[cached]->size)
++         cached = i;
++   }
++
++   if (cached >= 0) {
++      suballoc->bo = suballoc->cached_bo[cached];
++      suballoc->cached_bo[cached] = suballoc->cached_bo[--suballoc->num_cached_bo];
++      suballoc->cached_bo[suballoc->num_cached_bo] = NULL;
++      suballoc->cached_bo_size -= suballoc->bo->size;
+    }
+ 
+    /* Allocate the new BO if we didn't have one cached. */
+@@ -110,11 +141,14 @@ tu_suballoc_bo_free(struct tu_suballocator *suballoc, struct tu_suballoc_bo *bo)
+    if (!bo->bo)
+       return;
+ 
+-   /* If we we held the last reference to this BO, so just move it to the
+-    * suballocator for the next time we need to allocate.
++   /* If we held the last reference to this BO, keep it for the next allocation
++    * instead of freeing it, as long as the cache has room for it.
+     */
+-   if (p_atomic_read(&bo->bo->refcnt) == 1 && !suballoc->cached_bo) {
+-      suballoc->cached_bo = bo->bo;
++   if (p_atomic_read(&bo->bo->refcnt) == 1 &&
++       suballoc->num_cached_bo < suballoc->max_cached_bo &&
++       suballoc->cached_bo_size + bo->bo->size <= suballoc->max_cached_size) {
++      suballoc->cached_bo[suballoc->num_cached_bo++] = bo->bo;
++      suballoc->cached_bo_size += bo->bo->size;
+       return;
+    }
+ 
+diff --git a/src/freedreno/vulkan/tu_suballoc.h b/src/freedreno/vulkan/tu_suballoc.h
+index 0c82d0b62d1..40a0308616a 100644
+--- a/src/freedreno/vulkan/tu_suballoc.h
++++ b/src/freedreno/vulkan/tu_suballoc.h
+@@ -14,6 +14,9 @@
+ 
+ #include "tu_knl.h"
+ 
++/** Upper bound of the recycle cache any suballocator may be given. */
++#define TU_SUBALLOC_MAX_CACHED 16
++
+ /* externally-synchronized BO suballocator. */
+ struct tu_suballocator
+ {
+@@ -26,8 +29,21 @@ struct tu_suballocator
+    struct tu_bo *bo;
+    uint32_t next_offset;
+ 
+-   /** Optional BO cached for recycling as the next suballoc->bo, instead of having to allocate one. */
+-   struct tu_bo *cached_bo;
++   /**
++    * BOs cached for recycling as the next suballoc->bo, instead of having to
++    * allocate one.  Upstream keeps exactly one (max_cached_bo == 1); a wider
++    * cache trades retained BOs for the allocation that a workload churns
++    * through, see tu_bo_suballocator_set_cache().
++    */
++   struct tu_bo *cached_bo[TU_SUBALLOC_MAX_CACHED];
++   uint32_t num_cached_bo;
++
++   /** Sum of cached_bo[]->size, in bytes. */
++   uint32_t cached_bo_size;
++
++   /** Recycling budget: cached BOs, and their total size in bytes. */
++   uint32_t max_cached_bo;
++   uint32_t max_cached_size;
+ 
+    const char *name;
+ };
+@@ -46,6 +62,9 @@ tu_bo_suballocator_init(struct tu_suballocator *suballoc,
+                         enum tu_bo_alloc_flags flags,
+                         const char *name);
+ void
++tu_bo_suballocator_set_cache(struct tu_suballocator *suballoc,
++                             uint32_t max_cached_bo, uint32_t max_cached_size);
++void
+ tu_bo_suballocator_finish(struct tu_suballocator *suballoc);
+ 
+ VkResult
+-- 
+2.56.0
+

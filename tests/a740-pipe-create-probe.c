@@ -29,11 +29,19 @@
  *   per_cb_ns = that phase's median, repeated so a reader sees one number per line
  *   calls_per_iter = 1, rss_kib = RSS change across the phase's cycles
  *
+ *   mem: lines are the kernel's own account of what this client still owns
+ *         (drm-total-memory / drm-resident-memory from the render node's fdinfo).  RSS
+ *         is not a witness for a driver that caches GEM objects: the pages belong to
+ *         the GEM object, and the process only maps it while writing (the same reason
+ *         results/mem-candidates-audit.log reads fdinfo).
+ *
  *   PC_PIPELINES=<n>    pipelines per cycle (default 16)
  *   PC_REPEATS=<n>      cycles (default 9)
  *   PC_FRESH_CACHE=1    a new VkPipelineCache per cycle, so nothing is a cache hit
  */
 
+#include <ctype.h>
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -97,6 +105,105 @@ rss_kib(void)
       resident = -1;
    fclose(f);
    return resident < 0 ? -1 : resident * (sysconf(_SC_PAGESIZE) / 1024);
+}
+
+/* The kernel's account of the GEM objects this client owns.  The render node's fd is
+ * opened by the loader for the driver, so no driver-side hook is needed; it is found by
+ * scanning /proc/self/fd, which is also what tests/a740-mem-retention-probe.c does.
+ * The kernel writes that file while walking its object list, so a read racing a GEM
+ * close can come back without the memory lines: retry rather than report a hole.
+ */
+static int
+drm_fdnum(long *total_out)
+{
+   DIR *d = opendir("/proc/self/fd");
+   if (!d)
+      return -1;
+
+   int best = -1;
+   long best_total = -1;
+   struct dirent *de;
+   while ((de = readdir(d)) != NULL) {
+      if (!isdigit((unsigned char) de->d_name[0]))
+         continue;
+      char link[300], target[256];
+      snprintf(link, sizeof(link), "/proc/self/fd/%.280s", de->d_name);
+      ssize_t n = readlink(link, target, sizeof(target) - 1);
+      if (n <= 0)
+         continue;
+      target[n] = '\0';
+      if (strncmp(target, "/dev/dri/", 9) != 0)
+         continue;
+
+      char path[300];
+      snprintf(path, sizeof(path), "/proc/self/fdinfo/%.280s", de->d_name);
+      FILE *f = fopen(path, "r");
+      if (!f)
+         continue;
+      char line[256];
+      long total = -1;
+      while (fgets(line, sizeof(line), f)) {
+         if (strncmp(line, "drm-total-memory:", 17) == 0)
+            total = strtol(line + 17, NULL, 10);
+      }
+      fclose(f);
+      if (total >= 0 && (best < 0 || total > best_total)) {
+         best = atoi(de->d_name);
+         best_total = total;
+      }
+   }
+   closedir(d);
+   if (total_out)
+      *total_out = best_total;
+   return best;
+}
+
+struct drm_mem {
+   long total_kib;
+   long resident_kib;
+};
+
+static struct drm_mem
+drm_mem_read(int fdnum)
+{
+   struct drm_mem m = { -1, -1 };
+   char path[128];
+   snprintf(path, sizeof(path), "/proc/self/fdinfo/%d", fdnum);
+
+   for (int attempt = 0; attempt < 4; attempt++) {
+      FILE *f = fopen(path, "r");
+      if (!f)
+         break;
+      char line[256];
+      long total = -1, resident = -1;
+      while (fgets(line, sizeof(line), f)) {
+         if (strncmp(line, "drm-total-memory:", 17) == 0)
+            total = strtol(line + 17, NULL, 10);
+         else if (strncmp(line, "drm-resident-memory:", 20) == 0)
+            resident = strtol(line + 20, NULL, 10);
+      }
+      fclose(f);
+      m.total_kib = total;
+      m.resident_kib = resident;
+      if (total >= 0 && resident >= 0)
+         break;
+      struct timespec ts = { .tv_sec = 0, .tv_nsec = 50 * 1000 * 1000 };
+      nanosleep(&ts, NULL);
+   }
+   return m;
+}
+
+static void
+mem_report(const char *when, int fdnum)
+{
+   if (fdnum < 0) {
+      printf("mem: when=%-16s drm_total_kib=n/a\n", when);
+      return;
+   }
+   struct drm_mem m = drm_mem_read(fdnum);
+   printf("mem: when=%-16s drm_total_kib=%-8ld drm_resident_kib=%ld\n", when,
+          m.total_kib, m.resident_kib);
+   fflush(stdout);
 }
 
 static VkShaderModule
@@ -360,6 +467,8 @@ main(void)
           repeats, fresh_cache ? "fresh" : "device default");
 
    const long rss0 = rss_kib();
+   const int drm_fd = drm_fdnum(NULL);
+   mem_report("base", drm_fd);
    for (uint32_t r = 0; r < repeats; r++) {
       VkPipelineCache cache = VK_NULL_HANDLE;
       if (fresh_cache) {
@@ -380,6 +489,9 @@ main(void)
 
       if (fresh_cache)
          vkDestroyPipelineCache(device, cache, NULL);
+
+      if (r == 0 || r + 1 == repeats)
+         mem_report(r == 0 ? "after_cycle1" : "after_last_cycle", drm_fd);
 
       create[r] = (double)(t1 - t0) / (double)n_pipes;
       destroy[r] = (double)(t2 - t1) / (double)n_pipes;
