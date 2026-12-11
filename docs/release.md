@@ -1328,3 +1328,47 @@ above and the source bundle to `5811ef0c62a1...`, `sha256sum -c SHA256SUMS-patch
 passes on all 52 staged entries with no failure, the `libvulkan_freedreno.so` extracted from the zip
 hashes to the `a991650eddc2...` of the built library, and that extracted library passes the 28-probe
 battery.
+
+## Provenance of `27.0.0-devel-p78` (staged 2026-12-11, not published)
+
+The p77 stack plus exactly one patch, `0087`: a graphics bind builds its `CP_SET_DRAW_STATE`
+packet entry by entry - a header, the ten program-owned groups, one entry per dynamic group
+`pipeline->set_state_mask` names (20 entries, 61 dwords for the pipelines these vehicles build) -
+and every value in it depends only on the pipeline and the device.  So the packet is built once at
+pipeline creation with the same emitter and kept in `struct tu_graphics_pipeline`; a bind whose
+computed mask still equals the pipeline's mask copies the dwords, and a bind that has to drop a bit
+(depth or stencil test on with no such attachment, or bound outside a pass) rebuilds it through the
+same helper, byte for byte as before.  `TU_DEBUG=no_pipeline_draw_state` (bit 45) forces the rebuild,
+so one `.so` carries both arms.  Grounds: `results/pipeline-draw-state-block-0087.log`.
+
+| field | value |
+|---|---|
+| library | `d2d52c98319a400dbdc5ed9a471d1b94c62d9588fd10fb9fc5773d2123340780`, 11 228 608 bytes |
+| identity | Mesa `27.0.0-devel (git-fc650e50e8)`, base `adb5358d556`, aarch64 + MSM KMD |
+| line | `release-27.0.0-p78` @ `fc650e50e8b34d90e9ab71440a5a4b0a87149226` |
+| stack | 50 files, composed stack `trees/stacks/release-27.0.0-p78.txt` sha256 `4f272f872f882cf20edb8cd2b365b937e987b24d7cdd0268b7eeaca83631a3f5` |
+| applied diff | `54f7c9c0c85ef8f2c45a8cd9407d37067d277466a34bc425e92c60e89339a5bf`, 24 files, 3545 insertions, 623 deletions |
+| assets | none staged - nothing published yet |
+
+`0087` is appended after `0086` at the end of `patches/RELEASE-STACK.txt`, which stays sorted, so the
+recorded order and the sorted loop of `HOW-TO-APPLY.txt` are the same sequence.  It edits
+`tu_cmd_buffer.cc`, `tu_cmd_buffer.h`, `tu_pipeline.cc`, `tu_pipeline.h`, `tu_util.cc` and
+`tu_util.h`; `0073`/`0086` touch the debug-flag table in the last two, `0087` adds bit 45 after bit 44.
+
+What was run on these bytes (`results/test-p78-ship.log`): the probe battery, 27 of 28 - the one
+failure is `a740-sparse-unbind-probe` getting `VK_INCOMPLETE` from its second
+`vkEnumeratePhysicalDevices`, which the shipped p77 bytes reproduce in the same battery today and
+which passes on both arms when run alone; the curated 953-case CTS list, 572 Pass / 0 Fail / 381
+NotSupported with no shared-case status change against p77; `scripts/cs-identity-check.sh` with p77
+as base and p78 as candidate, 8/8, 8/8, 9/9 dumps byte-identical at shapes 0, 2 and 5;
+`rp6-vkd3d-sparse-test --ver fc650e50e8 --checks` at 94 EXACT / 0 MISMATCH; and a second clean build
+(`out/p78-rebuild`, fresh build dir) hashing to the same `.so`.
+
+The timing claim, and it is a CPU claim: `a740-cmd-cost-bench` kind `draw_bind_pipeline`, one library,
+`TU_DEBUG=no_pipeline_draw_state` on one arm, pinned to one CPU core, two independent 8-round paired
+runs - **-66.4 ns and -62.5 ns per command, 16 of 16 rounds negative**, base-side spread 26.1 and
+31.2 ns, identical-arms control -1.25 ns.  The counters in `trees/diag-0087-count` are what make the
+number mean anything: that kind reaches the packed block on 171 of its 198 binds, and a render pass
+that binds before its first draw never reaches it (0 emissions out of 20, 4 and 64 binds on
+`a740-rp-bench` at shapes 0, 2, 5), which is why no GPU gain is claimed and why the render-pass
+vehicle cannot price this patch at all.

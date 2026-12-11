@@ -6,9 +6,9 @@ itself says about its dependencies. The reasoning and the measured numbers are
 in each patch header, and the record of a measurement is the log in the last
 column: this table is a map, not a summary.
 
-- `patches/*.patch` (49) - the release set, applied in the order of
+- `patches/*.patch` (50) - the release set, applied in the order of
   `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries.
-- `patches/candidate/` (18) - measured, not shipped, in no release.
+- `patches/candidate/` (17) - measured, not shipped, in no release.
 - `patches/diag/` (33) - instrumented builds that prove a hypothesis or
   price a mechanism. Index and verdicts: `patches/diag/README.md`.
 - `patches/armada/` (4) - device-image patches, substituted into the
@@ -31,7 +31,7 @@ Three build paths, one list: `scripts/build-line.sh <ours|armada|android>` build
 - then the extras of `patches/stacks/extras/<path>.txt`. `stack-compose.sh` prints
 the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 
-11 further names do not resolve and are reported as advisory: they are in an archived report or a dated audit section, they name a patch file that was deleted on purpose (see Numbering above), or they are paths in another project's tree.
+12 further names do not resolve and are reported as advisory: they are in an archived report or a dated audit section, they name a patch file that was deleted on purpose (see Numbering above), or they are paths in another project's tree.
 
 ### Release set - Image layout, formats and UBWC compatibility
 
@@ -99,6 +99,7 @@ the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 | **0023-turnip-narrow-secondary-dirty** | 0023: narrow the dirty-state reset after vkCmdExecuteCommands(). | n/a | `0019`, `0022` | `tests/a740-secondary-dirty-probe.c` `patches/0023-turnip-narrow-secondary-dirty.patch` |
 | **0072-turnip-ccu-clean-only-when-dirtied** | turnip: only clean the CCU at end of a command buffer that could have dirtied it | n/a | — | `results/eocb-clean-0072.log` |
 | **0080-turnip-keep-dynamic-framebuffer-tile-search** | turnip: keep the dynamic framebuffer's tile search | n/a | — | `tests/a740-cmd-cost-bench.c` `tests/a740-dyn-tiling-memo-probe.c` `tests/a740-rp-bench.c` |
+| **0087-turnip-pipeline-draw-state-block** | A graphics pipeline packs the draw-state block its bind emits | n/a | `0078`, `0079`, `0081`, `0086` | `results/pipeline-draw-state-block-0087.log` |
 
 ### Release set - Other
 
@@ -128,7 +129,6 @@ the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 | **0076-turnip-query-wait-sleep** | wait_for_available() polled the availability bit with no delay and no sleep until a five second | n/a | `08f2049767a`; — | `results/query-wait-spin-0076.log` `tests/a740-query-wait-spin-probe.c` |
 | **0078-turnip-draw-state-noop-groups** | Draw state entries that cannot change the group table | n/a | `9c5eee34b0b`; — | `results/draw-state-noop-0078.log` `results/draw-state-shader-groups-0079.log` |
 | **0079-turnip-draw-state-shader-groups** | Draw state entries for shader stages a pipeline has no shader for | n/a | `64682bfea6`; — | `results/draw-state-shader-groups-0079.log` |
-| **0087-turnip-pipeline-draw-state-block** | A graphics pipeline packs the draw-state block its bind emits | n/a | `38f33f321a`; 0078 and 0079 change how many entries that packet carries; 0081 priced a table for its enable mask and found the switch was already a jump table. This patch… | `results/pipeline-draw-state-block-0087.log` |
 
 A candidate that names another line is a file kept as it was measured: that commit is the tree it was written against, so the `applies onto the base` column is the answer to "what has to happen before this can be measured again" - most of them need nothing beyond a prefix of the release set, and the one marked `not on this base` needs its hunks redone.
 

@@ -1,0 +1,92 @@
+# Linux release 27.0.0-devel-p78 - staged build, gates (Turnip, gen7 / Adreno A740)
+# library:  d2d52c98319a400dbdc5ed9a471d1b94c62d9588fd10fb9fc5773d2123340780  libvulkan_freedreno.so
+#           (11 228 608 bytes; second clean build out/p78-rebuild hashes identical,
+#           BUILD_DIR /tmp/opencode/p78-rebuild-build)
+# identity: Mesa 27.0.0-devel (git-fc650e50e8) read back from the .so
+# base:     adb5358d556 (upstream mesa-stable)
+# line:     release-27.0.0-p78 @ fc650e50e8b34d90e9ab71440a5a4b0a87149226
+# stack:    patches/RELEASE-STACK.txt = 50 files.  scripts/build-line.sh composes the list it
+#           applies into trees/stacks/release-27.0.0-p78.txt, sha256
+#           4f272f872f882cf20edb8cd2b365b937e987b24d7cdd0268b7eeaca83631a3f5; the list file in
+#           the repository, comments included, hashes to
+#           0e54f1d42dd6e0bb081bade3a1d1af3612a9ccfe9b5ac88a34d4fa46dbac37c4.  The p77 row
+#           quotes a third recipe, so these numbers are not comparable across releases; the
+#           number that identifies this build is the composed stack file above.
+#           applied-diff sha256 54f7c9c0c85ef8f2c45a8cd9407d37067d277466a34bc425e92c60e89339a5bf
+#           = `git diff adb5358d556..HEAD` of that tree (24 files changed, 3545 insertions,
+#           623 deletions).
+# content:  p77 plus exactly one patch, 0087 (a graphics pipeline packs the CP_SET_DRAW_STATE
+#           block its bind emits - header, ten program-owned groups, one entry per dynamic
+#           group of set_state_mask - and the bind copies it when its computed mask still
+#           equals the pipeline's; a bind that drops a bit rebuilds it through the same
+#           helper.  TU_DEBUG=no_pipeline_draw_state, bit 45, forces the rebuild).  Grounds:
+#           results/pipeline-draw-state-block-0087.log.
+# clock:    the bench row below is a CPU row: a740-cmd-cost-bench never submits, so there is no
+#           GPU clock to pin.  The byte-exactness, CTS and probe rows are correctness gates.
+# host:     Fedora Atomic desktop, host Vulkan 1.4 ICD (freedreno_icd.hostout.json)
+#
+# Release bytes gated here are out/p78/libvulkan_freedreno.so.  The zip and the source bundle
+# are NOT staged yet: this release is gated and staged in the repository, and when the assets
+# are made the battery and the CTS arm must be re-run against the library extracted from the
+# zip, as they were for p77.
+#
+# Order check: 0087 is appended after 0086, so patches/RELEASE-STACK.txt stays sorted and the
+# recorded order equals the sorted glob of HOW-TO-APPLY.txt.  It edits tu_cmd_buffer.cc,
+# tu_cmd_buffer.h, tu_pipeline.cc, tu_pipeline.h, tu_util.cc and tu_util.h.  In the line,
+# 0023/0062/0073/0086 also touch tu_cmd_buffer.cc and 0073/0086 touch tu_util.{cc,h} in the
+# debug-flag table; the two hunks 0087 adds to that table sit after bit 44, and the tree the
+# line builds hashes to the diff above, so the order holds as a fact, not as an argument.
+#
+# 1. Probe battery (scripts/probe-battery.sh, 28 probes): PASS=27 of 28, twice
+#    (results/raw/probe-battery-p78.log, results/raw/probe-battery-p78-rerun.log).  The one
+#    exit=1 is a740-sparse-unbind-probe:
+#      FATAL a740-sparse-unbind-probe.c:56 vkEnumeratePhysicalDevices(instance, &pd_count, &pd) -> 5
+#    VkResult 5 is VK_INCOMPLETE - the count returned by the first call was larger than the
+#    second call filled, so a physical device disappeared between the two enumerations.  It
+#    is not a p78 regression: the same battery against the shipped p77 bytes, run today after
+#    the p78 runs, gives the same single failure
+#    (results/raw/probe-battery-p77-rerun-20261211.log), where the p77 gate on 2026-12-11 was
+#    28 of 28.  Run alone, the probe passes on both arms, twice each:
+#      out/p77  result=0    out/p78  result=0   (also result=0 when run straight after
+#      a740-sparse-layout-gate-probe, the probe that precedes it in the battery list)
+#    Follow-up: the probe should tolerate VK_INCOMPLETE in its second enumeration, or the
+#    disappearance should be caught where it happens.
+#
+# 2. Vulkan CTS 1.4.7, the curated 953-case list
+#    (CASEFILE=/var/home/armada/opencode/cts/caselists/selected-a740.txt):
+#      p78  total 953  Pass 572  Failed 0  NotSupported 381  Warnings 0
+#      p77  total 953  Pass 572  Failed 0  NotSupported 381
+#      diff (scripts/summarize-cts.py --baseline p77.qpa p78.qpa): no shared-case status changes
+#    raw: results/raw/cts-953-p78/, results/raw/cts-953-p77/
+#    The candidate bytes of 0087 passed the same list before the line was built
+#    (results/raw/cts-953-cand-0087/, 572/0/381).
+#
+# 3. Layout gates on the release bytes:
+#      scripts/cs-identity-check.sh, p77 against p78, 1920x1080: shapes 0, 2, 5 give
+#        8/8, 8/8, 9/9 dumps byte-identical (results/raw/cs-id-p78/) - the patch adds a
+#        packet copy, it does not move a byte, and that is now gated on the release pair too
+#      rp6-vkd3d-sparse-test --ver fc650e50e8 --checks: 94 EXACT / 0 MISMATCH, DONE
+#      vulkaninfo --summary: deviceName = Turnip Adreno (TM) 740, apiVersion 1.4.368,
+#        driverVersion 26.99.99, driverInfo = Mesa 27.0.0-devel (git-fc650e50e8)
+#
+# 4. Bench row - the number the patch header names, and it is a CPU claim.  One library
+#    (out/cand-0087, which differs from these bytes only in the baked identity string),
+#    TU_DEBUG=no_pipeline_draw_state on the base arm, scripts/run-cmd-cost-ab.sh, pinned to
+#    cpu 3, ABBA, 8 paired rounds, kind chosen with CCB_KIND:
+#      draw_bind_pipeline   run 1  548.2 -> 485.6   med_delta -66.4   base minmax 26.1  8/8 negative
+#      draw_bind_pipeline   run 2  550.8 -> 490.9   med_delta -62.5   base minmax 31.2  8/8 negative
+#      identical-arms control         553.4 -> 550.8  med_delta  -1.25  base minmax 36.4  mixed
+#    raw: results/raw/cmd-cost/0087-self-flag/, results/raw/cmd-cost/0087-kind-r1/,
+#         results/raw/cmd-cost/0087-kind-r2/, results/raw/cmd-cost/0087-null/
+#    Hit count, from the instrumented twin trees/diag-0087-count: the kind emits the packet on
+#    171 of 198 binds; a740-rp-bench emits it on 0 of 20, 4 and 64 binds at shapes 0, 2, 5, so
+#    the render-pass vehicle neither gains nor loses, and `gpu_ns` is unchanged by construction
+#    because the streams are byte-identical.
+#
+# 5. Not run for this release, and what that leaves open:
+#      - the assets (zip, source bundle): not staged, so nothing has been published;
+#      - a wide CTS family run like the 462 181 cases gated before p77: 0087 touches pipeline
+#        creation and the graphics bind, and the 953-case list plus the byte-identity pair are
+#        what cover it here.  A targeted family run (dEQP-VK.pipeline.*, extended dynamic
+#        state) is the wider gate if this line gets a public release.
+#      - the a740-sparse-unbind-probe battery flake, item 1.

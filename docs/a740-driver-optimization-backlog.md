@@ -1931,6 +1931,13 @@ Built, priced, kept as a candidate pending the release gates:
   `trees/release-27.0.0-p77` clean.  CTS 1.4.7 on the curated 953-case list: 572 Pass,
   381 NotSupported, 0 Failed (`results/raw/cts-953-cand-0087/`), the same split as the p77
   gate with no case changed.
+- **Shipped 2026-12-11 into the staged line `release-27.0.0-p78`** @ `fc650e50e8`, library
+  `d2d52c98319a...`, 50-patch stack.  Gates re-run on the release bytes (`results/test-p78-ship.log`):
+  battery 27 of 28 twice, and the same single failure now reproduced against the shipped p77 bytes
+  the same day (`results/raw/probe-battery-p77-rerun-20261211.log`), so it is the host enumeration,
+  not this patch; CTS 953 at 572/0/381 with no shared-case change against p77;
+  `cs-identity-check.sh` p77 vs p78 8/8, 8/8, 9/9; `rp6-vkd3d-sparse-test` 94 EXACT / 0 MISMATCH;
+  second clean build `out/p78-rebuild` hashing identical.  No assets published.
 
 What generalises:
 
