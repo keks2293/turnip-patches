@@ -1863,12 +1863,15 @@ probe pair points the other way on `record_ns` and is not attributable to this c
 is why the record reads the one-library pair.
 
 Record: `results/autotune-unsampled-0086.log`, correctness gate
-`results/cts-rp-0086.log`.  Kept a candidate, correctness-gated: 462 181 CTS cases
-against the shipped p76 bytes, compared case by case, no status change and the same
-failure sets on both arms (22 `fragment_density_map`/`static_subsampled_4_4`, 93
-`image.mutable.*_texture_format_list`), probes 27/27.  Only the release step - putting
-the file into `patches/RELEASE-STACK.txt` and rebuilding the line - is left, and that is
-a release decision, not a missing measurement.
+`results/cts-rp-0086.log`.  Shipped as `27.0.0-devel-p77`
+(`docs/release.md`, "Provenance of `27.0.0-devel-p77`") after the correctness gate:
+462 181 CTS cases against the shipped p76 bytes, compared case by case, no status change
+and the same failure sets on both arms (22 `fragment_density_map`/`static_subsampled_4_4`,
+93 `image.mutable.*_texture_format_list`), probes 27/27 at the time, 28/28 with the
+two-layer probe added.  The release re-gated the built bytes on the 953-case smoke list
+(572 Pass / 381 NotSupported on both arms, no shared-case status change), the 94-case
+layout suite (94 EXACT / 0 MISMATCH) and the probe battery (28/28), and a second clean
+build of the line produced a byte-identical library.
 
 Finding the gate needed exposed a hole in the gate itself.  The 953-case smoke file the
 line ships its candidates against has no render-pass case: `scripts/select-cts-cases.py`

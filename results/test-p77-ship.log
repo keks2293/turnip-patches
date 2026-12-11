@@ -1,0 +1,67 @@
+# Linux release 27.0.0-devel-p77 - staged build, gates (Turnip, gen7 / Adreno A740)
+# library:  a991650eddc2d392b8f76ce3fdb7e74f1f62973a23b0346058f1ce20d61c05fa  libvulkan_freedreno.so
+#           (11 228 416 bytes; second clean build out/p77-rebuild hashes identical,
+#           BUILD_DIR /tmp/opencode/p77-rebuild-build)
+# identity: Mesa 27.0.0-devel (git-38f33f321a) read back from the .so
+# base:     adb5358d556 (upstream mesa-stable)
+# line:     release-27.0.0-p77 @ 38f33f321a3fda82adf16f48bf71277fa50ca614
+# stack:    patches/RELEASE-STACK.txt = 49 files, stack sha256
+#           9cb17535780d75fc570ef06e7dd704decd12c0f8659bbc1fc7cd7c910bdf2ff6,
+#           applied-diff sha256 a8b484e9e7bc0c3689e1ebca8277ab6a1da2d225d0b2360d065d52c6eb07cc10
+#           (24 files changed, 3428 insertions, 609 deletions) = the tree the library was
+#           built from.  The same diff hash comes out of the staged source bundle applied
+#           with plain `git apply` (no --3way, no fuzz) to adb5358d556, and
+#           `git diff release-27.0.0-p77` against that re-applied tree is empty.
+# content:  p76 plus exactly one patch, 0086 (a render pass whose recorded draws add nothing
+#           to the autotuner's read-modify-write credit is answered from the model with
+#           mean_samples 0, so the history lookup, its node and its entry are skipped;
+#           TU_DEBUG=no_unsampled_fast restores the history path).  Grounds:
+#           results/autotune-unsampled-0086.log, correctness gate results/cts-rp-0086.log.
+# clock:    the bench row below is with the GPU pinned to 680 MHz; the byte-exactness, CTS
+#           and probe rows are correctness gates
+# host:     Fedora Atomic desktop, host Vulkan 1.4 ICD (freedreno_icd.hostout.json)
+#
+# Release bytes are the gated bytes: the .so inside the zip hashes to a991650eddc2..., and
+# the probe battery, the CTS arm and the identity read below were run against the library
+# extracted from that zip (VK_DRIVER_FILES=/tmp/opencode/verify-p77/lib/freedreno_icd.hostout.json).
+#
+# Order check: 0086 is appended after 0083, so patches/RELEASE-STACK.txt stays sorted and
+# the recorded order equals the sorted glob of HOW-TO-APPLY.txt.  It edits tu_autotune.cc,
+# tu_cmd_buffer.cc, tu_image.h, tu_util.cc and tu_util.h; no other patch in the line
+# touches those hunks (0083 touches tu_autotune.cc and tu_autotune.h, different region).
+#
+# 1. Probe battery (scripts/probe-battery.sh, 28 probes now that a740-twolayer-draw-probe
+#    is in the list): PASS=28 of 28, exit 0 every probe.  Full rows in
+#    /tmp/opencode/battery-p77-zip.out at the time of the run.
+#
+# 2. Vulkan CTS 1.4.7, the curated 953-case list (CASEFILE=cts/caselists/selected-a740.txt),
+#    p77 and p76 side by side:
+#      p77  total 953  Pass 572  NotSupported 381  non-pass: none
+#      p76  total 953  Pass 572  NotSupported 381  non-pass: none
+#      diff: no shared-case status changes
+#    raw: results/raw/cts-953-p77/, results/raw/cts-953-p76/
+#
+#    The render-pass family was gated wider before this release, on the candidate bytes:
+#    results/cts-rp-0086.log - 462 181 cases against the shipped p76 bytes, no status
+#    change, the same two failure sets on both arms (22 fragment_density_map
+#    static_subsampled_4_4, 93 image.mutable.*_texture_format_list).  The release library
+#    differs from that candidate library in the baked identity string only.
+#
+# 3. Layout gates on the release bytes:
+#      rp6-vkd3d-sparse-test --ver 38f33f321a --checks: 94 EXACT / 0 MISMATCH, DONE
+#      a740-twolayer-draw-probe: RESULT: OK mismatched_spec_arms=0
+#      vulkaninfo --summary: deviceName = Turnip Adreno (TM) 740, apiVersion 1.4.368,
+#      driverVersion 26.99.99, driverInfo = Mesa 27.0.0-devel (git-38f33f321a)
+#
+# 4. Bench row (CPU pinned, GPU pinned to 680 MHz, same library, TU_DEBUG=no_unsampled_fast
+#    on one arm, 8 paired rounds) - the number the patch header names:
+#      renderpass_draws    -513.0 ns  (-24.9%)  8/8 rounds negative  base spread 216.2 ns
+#      against the shipped p76 bytes: -606.8 ns
+#      other kinds inside their own base spread; gpu_ns flat at three shapes
+#
+# 5. Assets and their hashes:
+#      zip    707e86a5b63f77ebbac6858b4ad8cd006b2984e27ba803b4485c3b1bf6911c19
+#      source 5811ef0c62a12c24010347767f5245e797caf4f0d215b80348254baefad7c517
+#    `sha256sum -c SHA256SUMS-patches` inside the extracted bundle: all 51 staged entries OK
+#    (49 patches, PATCHES.md, INDEX.md, RELEASE-STACK.txt).  The zip holds exactly two files:
+#    libvulkan_freedreno.so (a991650eddc2...) and meta.json (Linux/glibc, MSM).

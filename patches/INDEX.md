@@ -6,9 +6,9 @@ itself says about its dependencies. The reasoning and the measured numbers are
 in each patch header, and the record of a measurement is the log in the last
 column: this table is a map, not a summary.
 
-- `patches/*.patch` (48) - the release set, applied in the order of
+- `patches/*.patch` (49) - the release set, applied in the order of
   `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries.
-- `patches/candidate/` (18) - measured, not shipped, in no release.
+- `patches/candidate/` (17) - measured, not shipped, in no release.
 - `patches/diag/` (33) - instrumented builds that prove a hypothesis or
   price a mechanism. Index and verdicts: `patches/diag/README.md`.
 - `patches/armada/` (4) - device-image patches, substituted into the
@@ -40,7 +40,7 @@ It is not the relation a patch needs at run time, which no apply test can see:
 sparse cases fail without the layout half. Both are stated in the headers, and
 the `numbers its own header names` column points at them.
 
-10 further names do not resolve and are reported as advisory: they are in an archived report or a dated audit section, they name a patch file that was deleted on purpose (see Numbering above), or they are paths in another project's tree.
+11 further names do not resolve and are reported as advisory: they are in an archived report or a dated audit section, they name a patch file that was deleted on purpose (see Numbering above), or they are paths in another project's tree.
 
 ### Release set - Image layout, formats and UBWC compatibility
 
@@ -97,6 +97,7 @@ the `numbers its own header names` column points at them.
 | **0073-turnip-answer-a-draw-free-render-pass-without-the-autotuner** | turnip: answer a draw-free render pass without the autotuner | after `0072` | — | — |
 | **0074-turnip-drop-the-samples-metric-when-no-draw-reads-destination** | turnip: drop the samples metric from a pass that cannot earn the credit | after `0073` | — | — |
 | **0083-turnip-one-chunk-of-autotune-render-pass-buffers-per-command-buffer** | turnip: take the autotune render-pass buffers from one chunk per command buffer | yes | — | `tests/a740-cmd-cost-bench.c` |
+| **0086-turnip-unsampled-rp-no-history** | An unsampled render pass answers from the model, without its history | after `0074` | — | `results/autotune-unsampled-0086.log` `results/cts-rp-0086.log` `scripts/rp-cs-unsampled-identity.py` `scripts/rp-unsampled-mode-check.sh` |
 
 ### Release set - Device init, state and the debug environment
 
@@ -136,7 +137,6 @@ the `numbers its own header names` column points at them.
 | **0076-turnip-query-wait-sleep** | wait_for_available() polled the availability bit with no delay and no sleep until a five second | yes | `08f2049767a`; — | `results/query-wait-spin-0076.log` `tests/a740-query-wait-spin-probe.c` |
 | **0078-turnip-draw-state-noop-groups** | Draw state entries that cannot change the group table | yes | `9c5eee34b0b`; — | `results/draw-state-noop-0078.log` `results/draw-state-shader-groups-0079.log` |
 | **0079-turnip-draw-state-shader-groups** | Draw state entries for shader stages a pipeline has no shader for | after `0023` | `64682bfea6`; — | `results/draw-state-shader-groups-0079.log` |
-| **0086-turnip-unsampled-rp-no-history** | An unsampled render pass answers from the model, without its history | after `0074` | `d1d3dae9546`; — | `results/autotune-unsampled-0086.log` `results/cts-rp-0086.log` `scripts/rp-cs-unsampled-identity.py` `scripts/rp-unsampled-mode-check.sh` |
 
 A candidate that names another line is a file kept as it was measured: that commit is the tree it was written against, so the `applies onto the base` column is the answer to "what has to happen before this can be measured again" - most of them need nothing beyond a prefix of the release set, and the one marked `not on this base` needs its hunks redone.
 

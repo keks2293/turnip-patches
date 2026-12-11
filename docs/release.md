@@ -1273,3 +1273,52 @@ patches with plain `git apply` (no `--3way`, no fuzz) and gives the `69a788c8594
 `e49970aa5eff...` of the built library, and that extracted library reports `deviceName = Turnip Adreno
 (TM) 740`, `apiVersion = 1.4.368`, `driverVersion = 26.99.99`, `driverInfo = Mesa 27.0.0-devel
 (git-d1d3dae954)` and passes the 27-probe battery.
+
+## Provenance of `27.0.0-devel-p77` (staged 2026-12-11)
+
+The p76 stack plus exactly one patch, `0086`: a render pass whose recorded draws add nothing to the
+autotuner's read-modify-write credit cannot have its mode changed by the samples counter, and the one
+number the history supplies, `mean_samples`, multiplies the draw term that cancels - so the lookup,
+the node and the entry such a pass carries are work that cannot change its answer.  The patch answers
+it with `bandwidth_algo::model()` at `mean_samples` 0 and skips all three; a new per-image
+`autotune_draw_reads_dst` keeps the fast path off identities that blend in some of their instances,
+the key is still generated so the salts after it do not move, and `TU_DEBUG=no_unsampled_fast` puts
+the history path back, so one `.so` carries both arms.  Grounds:
+`results/autotune-unsampled-0086.log`.
+
+| field | value |
+|---|---|
+| library | `a991650eddc2d392b8f76ce3fdb7e74f1f62973a23b0346058f1ce20d61c05fa`, 11 228 416 bytes |
+| identity | Mesa `27.0.0-devel (git-38f33f321a)`, base `adb5358d556`, aarch64 + MSM KMD |
+| line | `release-27.0.0-p77` @ `38f33f321a3fda82adf16f48bf71277fa50ca614` |
+| stack | 49 files, sha256 `9cb17535780d75fc570ef06e7dd704decd12c0f8659bbc1fc7cd7c910bdf2ff6` |
+| applied diff | `a8b484e9e7bc0c3689e1ebca8277ab6a1da2d225d0b2360d065d52c6eb07cc10`, 24 files, 3428 insertions, 609 deletions |
+| assets | zip `707e86a5b63f77ebbac6858b4ad8cd006b2984e27ba803b4485c3b1bf6911c19`, source bundle `5811ef0c62a12c24010347767f5245e797caf4f0d215b80348254baefad7c517` |
+
+`0086` is appended after `0083` at the end of `patches/RELEASE-STACK.txt`, which stays sorted, so the
+recorded order and the sorted loop of `HOW-TO-APPLY.txt` are the same sequence.  It edits
+`tu_autotune.cc`, `tu_cmd_buffer.cc`, `tu_image.h`, `tu_util.cc` and `tu_util.h`; `0083` also touches
+`tu_autotune.cc`, in a different region.
+
+What was run on these bytes (`results/test-p77-ship.log`): the probe battery, 28 of 28, against the
+library extracted from the zip; the curated 953-case CTS list on both lines, 572 Pass / 0 Fail / 381
+NotSupported with no shared-case status change; `rp6-vkd3d-sparse-test --ver 38f33f321a --checks` at
+94 EXACT / 0 MISMATCH; and a second clean build (`out/p77-rebuild`, fresh build dir) hashing to the
+same `.so`.  The render-pass family was gated wider before this release, on the candidate bytes:
+`results/cts-rp-0086.log`, 462 181 cases against the shipped p76 bytes, no status change and the same
+two failure sets on both arms; the release library differs from that candidate library in the baked
+identity string only.
+
+The timing claim, and it is a CPU claim: `a740-cmd-cost-bench` kind `renderpass_draws`, one library,
+`TU_DEBUG=no_unsampled_fast` on one arm, pinned to one CPU core, 8 paired rounds - **-513.0 ns
+(-24.9%), 8 of 8 rounds negative**, base-side spread 216.2 ns, and -606.8 ns against the shipped p76
+bytes.  Every other command kind stays inside its own base spread; `gpu_ns` is flat at three shapes.
+
+The assets were re-checked from the staged copies: the zip hashes to `707e86a5b63f...` and holds
+exactly two files, `libvulkan_freedreno.so` (hashing to the `a991650eddc2...` above) and `meta.json`
+(Linux/glibc, MSM); the source bundle hashes to `5811ef0c62a1...`, `sha256sum -c SHA256SUMS-patches`
+passes on all 51 staged entries, and its sorted `git apply` loop takes all 49 patches with no `--3way`
+and no fuzz, giving the `a8b484e9e7bc...` diff with `git diff release-27.0.0-p77` empty.  The
+extracted library reports `deviceName = Turnip Adreno (TM) 740`, `apiVersion = 1.4.368`,
+`driverVersion = 26.99.99`, `driverInfo = Mesa 27.0.0-devel (git-38f33f321a)` and passes the
+28-probe battery.
