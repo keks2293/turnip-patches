@@ -1,0 +1,146 @@
+# The render-mode configuration on p78, measured in both directions (A740, 2026-12-11)
+
+Question from the open list in `docs/a740-driver-optimization-backlog.md`: every win shipped so far is
+CPU-side, so look for a GPU-side lever.  The one lever class that changes what the GPU executes is the
+autotuner's render-mode decision, so the whole reachable decision space was priced on the shipped line.
+Verdict first: **the shipped configuration sits at a measured optimum on every shape this machine can
+run - forcing either mode costs time - so there is no mode lever, and no candidate came out of this.**
+The run also produced a method finding bigger than the question: see section 4.
+
+Arms: one library, `out/p78` (the ship line, `fc650e50e8b`, `.so` `d2d52c98319a...`), the steer on the
+candidate arm through `TU_AUTOTUNE_ALGO` / `TU_AUTOTUNE_FLAGS`, so the two arms differ only in the
+decision.  Vehicle: `tests/a740-rp-bench.c` at 1920x1080, 30 cycles.  Harness: `scripts/run-ab-bench.sh`
+(ABBA, per-round medians), wrapped by `scripts/gpu-clock-wrap.py`, with `scripts/gpu-clock-pin.sh on`
+for the whole series: every run reports `dominant_mhz=680 below_top_pct=0.00`, which is what makes the
+floors below (260 ns to 1.1 us, i.e. 0.05-0.1% of a frame) usable at all.  Raw:
+`results/raw/bench/pin-s0-sysmem/`, `pin-s3-sysmem/`, `pin-s5-sysmem/`, `pin-s5-no_tile_replay/`,
+`pin-s3-no_tile_replay/`, `pin-s5-no_rmw_coalesce/`, `pin-s3-no_rmw_coalesce/`,
+`pin-s5-no_small_rp_decide/`, `pin-s3-no_small_rp_decide/`, `pin-s5-biggmem/`, `pin-s5-prefergmem/`,
+`pin-s2d16-biggmem/`, `pin-s2d16-prefergmem/`.
+
+## 1. What the shipped default decides
+
+Read out of the driver itself, with the compile-time autotune logging turned on in a diagnostic twin
+(`trees/diag-0088-count` + `TU_AUTOTUNE_DEBUG_LOG_BASE=1` + `..._BANDWIDTH=1`, built as
+`out/diag-autotune-log`, `.so` `083b3816628ad314c1cb09dc9395018544400bc39b26704e3abfe2cd4108626c`):
+
+- shape 0 (the deferred chain, 5 passes): all 5 identities select SYSMEM, every cycle, and the answer
+  comes from the no-destination-read fast path (`tu_autotune.cc:2459-2465`).
+- shape 5 (`RP_HASHES=8`, 4 areas x 4 draw counts, alternating the depth-tested pass and the blended
+  one): 48 decisions over 4 cycles, 40 SYSMEM and 8 GMEM.  The 8 GMEM ones are the four blended
+  identities, which start at SYSMEM and flip from the second cycle once the samples history exists.
+- shape 3 (one blended pass): SYSMEM for the first three calls, GMEM from the fourth.
+- The same difference is visible in the packets.  `FD_RD_DUMP` frames of shape 5, 4 cycles, decoded with
+  `cffdump` and counted by `scripts/cs-packet-census.py`: the default arm carries
+  `RM6_BIN_RENDER_START` 12, `RM6_BIN_RENDER_END` 12, `RM6_BIN_RESOLVE` 12, `RM6_DIRECT_RENDER` 24;
+  the `prefer_sysmem` arm carries `RM6_DIRECT_RENDER` 32 and no binning at all.  So the learning really
+  changes the stream, which is what makes the timing below meaningful.
+
+## 2. The mode space, priced
+
+`gpu_ns` median per cycle, baseline = the shipped default, floor = the wider arm's run-to-run spread
+(`docs/a740-code-audit-2026-12-01.md` 12.6):
+
+    shape  candidate                          base_ns     cand_ns    delta          floor   verdict
+    0      TU_AUTOTUNE_ALGO=prefer_sysmem     953 098.5   952 265.5  -833   -0.09%    5 052  not a result
+    3      TU_AUTOTUNE_ALGO=prefer_sysmem     546 015.0   721 041.5  +175 026 +32.06%  20 677 priced
+    5      TU_AUTOTUNE_ALGO=prefer_sysmem   1 417 135.0 1 775 859.0  +358 724 +25.31% 123 229 priced
+    5      TU_AUTOTUNE_ALGO=prefer_gmem     1 417 291.5 1 519 114.0  +101 822  +7.18%   1 041 priced
+    5      TU_AUTOTUNE_FLAGS=big_gmem       1 417 239.0 1 474 869.0   +57 630  +4.07%     990 priced
+    2      big_gmem, RP_DRAWS=16              274 296.0   305 624.5   +31 328 +11.42%  11 354 priced
+    2      prefer_gmem, RP_DRAWS=16           274 088.0   299 062.0   +24 974  +9.11%  13 177 priced
+
+Every candidate arm is a *worse* choice than what ships, and the deltas are 2-98x the floor.  Shape 0 is
+the flat case because the default already answers SYSMEM there for all five passes, so the steer has
+nothing to change: -0.09% inside a 5 052 ns floor.
+
+`big_gmem` matters as a probe because it is keyed on draw count (`drawcall_count >= 10`,
+`tu_autotune.cc:2320`), not on the pass's traffic: on shape 5 it forces exactly the 16-draw and 32-draw
+identities into GMEM whatever the model says, and on shape 2 (`RP_DRAWS=16`) it forces the single forward
+pass.  Both cost 4-11%, which prices the estimator's actual rule as right on both shapes and closes the
+"suspicious 10x draw-term asymmetry" line (`tu_autotune.cc:1156-1178`, pinned as a magnitude in audit
+12.12) as a *ship* question: whatever that term is worth, forcing the opposite answer is worse.
+
+## 3. The mod flags, priced off
+
+The defaults are `tile_replay | rmw_coalesce | small_rp_decide` (`get_default_mod_flags()`,
+`tu_autotune.cc:423-428`).  Each turned off, same library, same clock:
+
+    shape  candidate                       delta          floor   verdict
+    5      no_tile_replay                    +495   +0.03%    4 167 not a result
+    3      no_tile_replay                      +0   +0.00%      469 not a result
+    5      no_rmw_coalesce                 +35 807   +2.53%    6 094 priced
+    3      no_rmw_coalesce                   +130   +0.02%      313 not a result
+    5      no_small_rp_decide              +29 662   +2.09%   14 687 priced
+    3      no_small_rp_decide                +182   +0.03%      364 not a result
+
+`rmw_coalesce` and `small_rp_decide` earn their place on shape 5 (+2.53%, +2.09% to remove) and are inert
+on shape 3, where one pass with 8 draws hits neither the coalesce path nor the small-pass gate.
+`tile_replay` is inert on both shapes: the flag changes nothing measurable in either direction here, which
+is consistent with 0053 having priced it on the shapes where the replay charge applies.  No default flip
+is available in this family either way.
+
+### 3b. Does the shipped tile-replay default still earn anything?  No, on this line
+
+0053 added the charge and 0056 turned it on, priced at -24.7% GPU on the five-pass chain and -5.29% on
+shape 5 (`results/rp-mode-tile-replay.log`, `results/rp-many-hash.log` sec. 5).  Re-priced on p78, pinned,
+4 rounds, candidate arm `TU_AUTOTUNE_FLAGS=no_tile_replay`:
+
+    shape 0 chain, 30 cycles, 8 hashes         952 317 -> 953 072    +756   +0.08%  floor 2 760  not a result
+    shape 5, 16 identities, 30 cycles        5 602 265 -> 5 601 509   -756   -0.01%  floor 2 396  not a result
+    shape 5, 8 identities, 90 cycles         1 417 109 -> 1 417 083    -26   -0.00%  floor   937  not a result
+
+The mechanism is in the decision log rather than in the timing: with the flag off the driver takes the
+same decisions.  Shape 0 answers GMEM for 0 of 20 decided calls and shape 5 for 8 of 48, in both arms, and
+the whole decision multiset of a shape-5 run (`autotune-bw <hash>: <draws> selecting <mode>`, sorted and
+counted) is byte-identical between the arms.  So the per-tile charge no longer moves a decision on any
+shape this machine runs, where in 2026-12-03 it moved the depth-only shadow-pass cell of the chain.
+
+Two things follow, and neither is a change: the 0053/0056 evidence base is stale, so no future coefficient
+adjustment may be sized from it without re-measuring on the current line; and the flag costs nothing
+either, so nothing is removed on the strength of this record.  Raw:
+`results/raw/bench/pin-s0-notilenash/`, `pin-s5h16-notile/`, `pin-s5h8c90-notile/`.
+
+## 4. The method finding: an un-pinned rp-bench A/B manufactures a 2.76x "win"
+
+Before the pin, the same question read completely differently.  Three harnesses, all on `out/p78`,
+`RP_SHAPE=0 RP_W=1920 RP_H=1080 RP_CYCLES=30`:
+
+    harness                                        default arm    prefer_sysmem arm
+    single run, governor free                      1 216 000        441 000      (-63.7%)
+    scripts/run-ab-bench.sh, governor free         1 342 031 (r5) 1 338 177 (r4) dominant 475 MHz,
+                                                                                run refused: no run at
+                                                                                the top pstate
+    scripts/run-ab-bench.sh, pinned 680 MHz          953 098.5      952 265.5    -0.09%, floor 5 052
+
+One and the same arm measured at 441 us, 953 us, 1 216 us and 1 342 us depending on how the harness was
+started: a 3.04x spread on identical work, against floors that are 3 orders of magnitude smaller.  The
+`below_top_pct` values of the free-governor runs (56.5-94.4% of each run below 680 MHz) say the clock is
+a large part of it, and `scripts/gpu-clock-pin.sh` removes that part; what is left unexplained is that a
+run with the clock *fixed* at 680 MHz was slower than a free run that reached 680 MHz in a burst, so
+frequency alone does not account for the whole spread and the mechanism stays unidentified (as audit
+12.6 already records for the smaller 1.4x version of this).
+
+Two consequences, both of which outlive this row:
+
+1. **The claim this series was built on does not survive.** Audit 12.10 records
+   `TU_AUTOTUNE_ALGO=prefer_sysmem` as 32% faster than the default on the deferred chain.  At a pinned
+   clock the two arms are 0.09% apart and the driver's own log shows the default already picking SYSMEM
+   for all five passes.  Any backlog row whose size comes from an un-pinned rp-bench number needs the
+   same re-read before anything is built on it.
+2. **For rp-bench, a pinned clock is the only admissible GPU measurement**, not a nice-to-have: the
+   effect anyone can hope to find here is <= a few percent, and the free-governor spread is 3x.  With the
+   pin on, floors land at 0.05-0.1% of a frame, which is what made a 2.09% flag cost decidable in one
+   4-round run.  `below_top_pct` still has to be read on every run: the pin changes the floor, not the
+   need to check.
+
+## 5. What is closed by this record
+
+- The render-mode decision space, on all shapes this machine has: closed in both directions (section 2).
+  Reopening it needs a client trace whose passes differ in a way the five shapes do not cover - in
+  particular a pass that reads its own destination heavily *and* has a live depth test, which shape 2/3/5
+  cannot express together.
+- The mod-flag defaults: closed (section 3).
+- Audit 12.10's 32% figure: superseded by this record.
+- No patch file, no candidate number, nothing staged.  `trees/diag-0088-count` gained one diagnostic
+  commit (`autotune decision and bandwidth-term logging`) and `out/diag-autotune-log` is its build.

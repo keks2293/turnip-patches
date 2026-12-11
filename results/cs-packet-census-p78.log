@@ -1,0 +1,112 @@
+# Per-frame packet census on p78 bytes, and what it finds removable (A740, 2026-12-11)
+
+The read-only first step of the P0 barrier/flush row: count the events a frame tells the CP to perform,
+then ask which of them a patch could delete without changing what the GPU sees.  Answer for the workloads
+this machine can run: **none of them** - the sequences that look doubled are the driver doing one
+operation in two packets, and there is no repeated identical event with nothing in between.
+
+New tool: `scripts/cs-packet-census.py`, which turns a `cffdump` decode into counts per submit, per draw,
+per class, the CCU/LRZ/resolve event breakdown, the render-phase markers (`RM6_BIN_RENDER_START` and
+friends, which is where GMEM load/store traffic lives) and one deliberate suspect-list: pairs of cache
+events with no draw between them.  Input is any dump:
+
+    FD_RD_DUMP=enable FD_RD_DUMP_PATH=<dir> <the bench>
+    RNN_PATH=<mesa27-src>/src/freedreno/registers <build>/cffdump <file>.rd > file.decode
+    scripts/cs-packet-census.py file.decode ...
+
+All counts are from `out/p78` (`fc650e50e8b`, the ship line) at 1920x1080.  No timing claim in this file;
+the timing half of the same question is `results/rp-mode-pinned-optimum-p78.log`.
+
+## 1. Per submit, by class
+
+Three shapes of `tests/a740-rp-bench.c`, dumps from the identity-check directory
+(`results/raw/cs-id-p78/cand-s{0,2,5}/`, 8 / 8 / 9 submits) plus a 4-cycle shape-5 dump taken for the
+mode comparison (7 submits):
+
+    dumps                       s0        s2        s5      s5 vs prefer_sysmem
+    submits                      8         8         9        7 vs 7
+    cache events              338       110      1160       398 vs 290
+    wait (WFI / wait-reg)      84        30       113        49 vs 53
+    counter-read class        146        74       628       188 vs 140
+    CP_SET_DRAW_STATE         260        68      2169       595 vs 551
+    draws                     174        48      1920       520 vs 480
+    CP_SET_MARKER              30         6       296        60 vs 32
+    visibility / amble         62        38       180        64 vs 60
+
+    per submit                  s0        s2        s5
+    cache events             42.25     13.75    128.9
+    wait                     10.50      3.75     12.6
+    counter-read             18.25      9.25     69.8
+    CP_SET_DRAW_STATE        32.50      8.50    241.0
+    draws                    21.75      6.00    213.3
+    render-pass markers       3.75      0.75     32.9
+
+Event mix, s0 (all five passes in SYSMEM): 129 `CCU_CLEAN_*`/`CCU_INVALIDATE_*`, 90 `CCU_RESOLVE`, 68
+`LRZ_*`, 51 `CACHE_INVALIDATE7`.  s5 (12 of its pass instances in GMEM): 480 `CCU_RESOLVE`, 295
+`CCU_CLEAN_*`/`CCU_INVALIDATE_*`, 215 `LRZ_*`, 74 `CACHE_INVALIDATE7`, 96 `ZPASS_DONE`.
+
+The last comparison is the one that says the census is measuring the driver and not the bench: the same
+4 cycles, with the blended passes forced out of GMEM, lose 24 of the 60 render-phase markers, 38 of the
+398 cache events, 40 of the 520 draws and 4 of the 88 waits.
+
+## 2. The suspect-list: cache events that follow another cache event with no draw between
+
+    s0 (8 submits): 300 of 368 cache events are such a continuation.  Top pairs:
+       CCU_CLEAN_COLOR -> CACHE_INVALIDATE7          31
+       CACHE_INVALIDATE7 -> LRZ_CACHE_FLUSH          30
+       CCU_RESOLVE -> CCU_RESOLVE                    30
+       CCU_RESOLVE -> CCU_END_RESOLVE_GROUP          24
+       CCU_CLEAN_COLOR -> CCU_CLEAN_DEPTH            19
+       CCU_CLEAN_DEPTH -> CCU_INVALIDATE_DEPTH       18
+       LRZ_CACHE_FLUSH -> CCU_CLEAN_COLOR            18
+       LRZ_FLIP_BUFFER -> LRZ_CLEAR                  12
+    s5 (9 submits): 1023 of 1294, top pairs
+       CCU_RESOLVE -> CCU_END_RESOLVE_GROUP         200
+       CCU_CLEAN_COLOR -> CACHE_INVALIDATE7          65
+       CACHE_INVALIDATE7 -> LRZ_CACHE_FLUSH          64
+       CCU_INVALIDATE_COLOR -> CCU_INVALIDATE_DEPTH  59
+       CCU_CLEAN_COLOR -> CCU_CLEAN_DEPTH            56
+       ZPASS_DONE -> CCU_RESOLVE                     52
+
+Adjacency alone does not make a pair redundant, and reading each shape's biggest pair in the source says
+so:
+
+- `CCU_CLEAN_COLOR -> CCU_CLEAN_DEPTH` and `CCU_INVALIDATE_COLOR -> CCU_INVALIDATE_DEPTH` are the two
+  halves of one flush, emitted by the same four tests (`tu_cmd_buffer.cc:438-447`); deleting one changes
+  which cache is cleaned.
+- `CCU_RESOLVE -> CCU_RESOLVE` is one resolve per buffer inside a resolve group: every
+  `clear_gmem_attachment()` ends with `FD_CCU_RESOLVE` (`tu_clear_blit.cc:5744`) and the per-attachment
+  resolve-buffer setup ends the same way (`:2403`), so N cleared attachments give N resolves and the group
+  is closed separately by `CCU_END_RESOLVE_GROUP` (`:5131`).  The pairs are per-buffer work, not repeats.
+- `CACHE_INVALIDATE7 -> LRZ_CACHE_FLUSH` and `LRZ_FLIP_BUFFER -> LRZ_CLEAR` are the LRZ buffer switch:
+  the flush, the flip and the clear are three steps of one operation with a `CP_WAIT_FOR_IDLE` between
+  some of them.
+
+The two pairs that would be removable if nothing lay between them - the *same* event twice - do not
+appear at all: there is no `CCU_CLEAN_COLOR -> CCU_CLEAN_COLOR`, no repeated `CACHE_INVALIDATE7`, no
+doubled `LRZ_CACHE_FLUSH`.  That is the state 0072 left behind (the clean is gated on
+`state.ccu_dirty`), and 0061 already removed the one WFI class that was per-tile.
+
+## 3. Draw-state re-emission, same dumps
+
+`scripts/draw-state-inventory.py` on the same p78 dumps: shape 0 runs 29 draws with 21 `CONST` and 5
+`INPUT_ATTACHMENTS_GMEM` sets, shape 5 runs 360 draws with 334 `CONST` and 26 `INPUT_ATTACHMENTS_GMEM`
+sets, and every group reads `DIRTY` 0% in both.  So on these workloads no group is re-executed because of
+a dirty flag, and the coarse-re-emission half of the P0 row cannot be measured on a bench: it needs a
+client trace.
+
+## 4. What the census cannot reach from this machine
+
+`tests/a740-cmd-cost-bench.c` cannot be censused this way: `FD_RD_DUMP` writes one file per run there,
+holding only the `tu_init_hw()` prologue (5 cache events, 2 waits, 4 counter reads, 1 `CP_SET_DRAW_STATE`,
+0 draws) for every kind tried (`renderpass_draws`, `draw_bind_pipeline`, `clear_color_image`,
+`copy_buffer`).  The dumper writes a section only for BOs newly marked for dumping, and that bench
+recycles its command buffers, so the later submits are never written.  The cmd-cost family stays covered
+by the CPU-side harness (`scripts/run-cmd-cost-ab.sh`), not by packets.
+
+## 5. Effect on the backlog row
+
+The P0 row's instruction was "start with read-only packet accounting; only then change semantics".  The
+accounting is done for every workload this machine can run and it names no removable emission, so the row
+stays open only for the piece it already named - a client trace whose draws re-execute dirty groups, or
+whose barriers repeat a flush a bench cannot express.
