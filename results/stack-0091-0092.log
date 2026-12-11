@@ -1,0 +1,101 @@
+The 0091+0092 stack measured against the shipped p79 line (2026-12-12)
+
+What is stacked
+--------------------------------------------------------------------------------
+Tree `trees/stack-0091-0092`, laid on the p79 tip `7194f5261b1` with `scripts/apply-patch-stack.sh` from
+the patch files, so the commits are the patch files:
+
+    2cea167efe6  0091-turnip-secondary-cb-autotune-batch.patch
+    7a8ceae00ef  0092-turnip-samples-bound-while-the-counter-is-empty.patch
+
+Library `out/stack-0091-0092/libvulkan_freedreno.so`, identity `Mesa 27.0.0-devel (git-7a8ceae00e)`,
+sha256 `6a148c6074fd4703a5c111e8db74232917568ea41f03073d944bbd28b87a8f9a`.  Baseline is
+`out/p79/freedreno_icd.hostout.json`.  Individual records: `results/secondary-cb-autotune-0091.log`
+(0091, +18.0% on its own shape) and `results/rp-cold-samples-bound-0092.log` (0092, -26.3% cold).
+This record answers what the pair does together, and whether either one costs anything where it is not
+supposed to help.
+
+1. rp-bench, cold cells and steady cells, clock pinned
+--------------------------------------------------------------------------------
+`scripts/run-rp-bench-ab.sh`, ABBA, `ROUNDS=5`, `RP_W=1600 RP_H=900 RP_DRAWS=8`, wrapped by
+`scripts/gpu-clock-pin.sh` (`min_freq` 220000000 -> 680000000, restored after); the runs report
+`gpu_clock dominant_mhz=680 top_mhz=680 below_top_pct=0.00`.  Raw:
+`results/raw/rp-bench/{cold,warm}-s{0,2,3,5}-stk`.  `RP_CYCLES=3` is the whole samples-counter
+transient; 24 cycles is the warm state.  Medians of run medians, with the spread of the same arm.
+
+| shape | cold 3 cycles, p79 -> stack | gpu_ns | steady 24 cycles, p79 -> stack | gpu_ns |
+|---|---|---|---|---|
+| 0 (depth-tested, no destination read) | 689 166 -> 692 499 | +3 333 = +0.5% (spreads 4 115 / 8 125) | 690 416 -> 689 687 | -729 = -0.1% (2 813 / 3 646) |
+| 2 (depth test + depth write) | 158 697 -> 158 177 | -520 = -0.3% (2 448 / 1 042) | 158 020 -> 157 968 | -52 = -0.0% (312 / 260) |
+| 3 (blended, attachment loaded) | 501 093 -> 395 729 | **-105 364 = -21.0%** (14 011 / 9 323) | 387 447 -> 387 343 | -104 = -0.0% (417 / 313) |
+| 5 (mixed) | 6 815 156 -> 5 601 406 | **-1 213 750 = -17.8%** (143 177 / 3 541) | 5 592 395 -> 5 592 604 | +209 = +0.0% (1 719 / 1 042) |
+
+Read: the pair moves the two cells where a pass reads its colour attachment back, and moves nothing
+else, cold or warm.  Shape 3's cold gain is -21.0% here against -26.3% for 0092 alone; the two numbers
+are the same effect - 388 020 ns and 395 729 ns candidate medians against baseline medians of 526 614
+and 501 093, and the cold baseline spread is 14 011 to 65 156 depending on the series, so the
+difference between the series is inside the spread of the cold cell, not a stack interaction.
+
+2. 0091's own regression gate: the three tiny-pass workloads
+--------------------------------------------------------------------------------
+`scripts/run-candidates-bench-ab.sh secondary cmdbuf clear`, `ROUNDS=5`, pinned, raw
+`results/raw/candreg-stack-0091-0092`, report through `scripts/rp-mode-flag-ab-report.py`:
+
+    cell                              off         on       delta  delta %  floor  verdict   clk
+    clear                           61041      61041          +0    +0.0%    364     same 0/10
+    cmdbuf                         712239     712239          +0    +0.0%    625     same 0/10
+    secondary                       14479      14479          +0    +0.0%    156     same 0/10
+
+    0 of 3 cells move beyond their own run-to-run spread.
+
+`clk 0/10` means no run of either arm was below the top clock, so the equalities are not a clock story.
+These are the workloads whose render passes are all tiny, which is the population 0091's batch handoff
+touches and the population that would show a cost of deciding.
+
+3. Command stream
+--------------------------------------------------------------------------------
+`scripts/cs-identity-check.sh`, 1600x900, `RP_CYCLES=8`, `RP_DRAWS=8`:
+
+  - shape 0: 10/10 dumps byte-identical; shape 2: 10/10 byte-identical.  Neither pass reads the
+    attachment back and neither writes depth-free geometry that qualifies, so nothing moves.
+  - shape 3: 2/10 identical - the three cold submits are longer (205 336 -> 213 576, GMEM), and the
+    seven steady submits keep their length with 192 differing bytes each, which is the same relocated-
+    address pattern read word by word in `results/rp-cold-samples-bound-0092.log` section 3
+    (`scripts/rd-dword-diff.sh`).  0091 adds nothing visible on top of 0092's transient.
+  - shape 5: 3/11 identical, the same shape as 0092 alone.
+  - With `RP_SECONDARY=1` at 1920x1080: shape 0 10/10 and shape 2 10/10 byte-identical.
+
+4. Correctness
+--------------------------------------------------------------------------------
+  - Probe battery: `scripts/probe-battery.sh` on the stack library, **PASS 28 of 28**
+    (`results/raw/stack-0091-0092/battery.txt`).
+  - Curated CTS list (`cts/caselists/selected-a740.txt`, 953 cases): **572 Pass / 0 Fail / 381
+    NotSupported**, and `scripts/summarize-cts.py --baseline results/raw/cts-953-p79/p79-953.qpa`
+    reports `no shared-case status changes` (raw `results/raw/cts-953-stack-0091-0092`).
+  - The wide render-pass family was already run for 0092 alone: 81 952 cases per arm, `no shared-case
+    status changes` (`results/rp-cold-samples-bound-0092.log` section 4).  0091 has its own gate in
+    `results/secondary-cb-autotune-0091.log`.
+
+5. How the two interact, and what is still unmeasured
+--------------------------------------------------------------------------------
+They touch the same model but different populations, and the gates show the seam.  0091 is about a pass
+recorded in a secondary command buffer, which never reaches the model in the primary's batch; 0092 is
+about the first three instances of a pass identity that does reach it.  0092's bound is deliberately not
+taken in a secondary command buffer that records draws into someone else's render pass instance, because
+such a command buffer has no `cmd->state.framebuffer` and no render areas of its own - that is the gate
+a CTS crash found - so 0091's population keeps exactly the cold answer it had with 0091 alone.  Steady
+state is unchanged in both, which is why the four warm cells and the three candidates-bench workloads
+read 0.0%.
+
+Still unmeasured, and the reason this record stops short of stacking:
+
+  - Value in a client.  Both patches pay at identity churn - 0092 three frames per identity, 0091 per
+    secondary-CB pass batch - and the only client that could measure it is on the unmounted games drive
+    (`/run/media/armada` is empty, `scripts/run-game.sh` refuses).  The census that bounds both is
+    `patches/diag/0040-rp-chain-and-samples-census.patch`, ready as `out/diag-0040-rpcensus`.
+  - The scissor-vs-geometry over-credit of 0092 in a real client: diag 0040's `samples_prior`
+    measured/scissor histogram, its `>=4` bucket, is that case.
+  - Clock scope: everything here is at the pinned 680 MHz top state on the host GPU, not Android and not
+    a thermally saturated run.
+
+`patches/RELEASE-STACK.txt` is untouched: adding 0091 and 0092 to it is p80 and is the user's call.
