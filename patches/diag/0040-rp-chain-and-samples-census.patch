@@ -1,0 +1,673 @@
+diag: two censuses at the render pass boundary and inside the mode model
+
+TU_DEBUG=rp_boundary_census counts, for a client that records real frames, what sits at
+the boundary between two render passes: whether the pass that begins loads what the pass
+that just ended stored, of the same image, layer, level and aspect, with nothing writing
+that image in between, and how many passes one command buffer holds.  It answers the
+question a merge candidate needs and no synthetic workload can: how many of a client's
+pass boundaries are chains at all.
+
+TU_DEBUG=samples_prior runs the render-mode model a second time with `pixels *
+drawcall_count` in place of the measured samples counter and counts the disagreement,
+per pass, together with the measured ratio samples/(pixels*draws).  It prices the
+proposal of results/rp-mode-static-prior.log on a client whose draws do not cover the
+whole render area, which is the one case no cell of this project's bench exercises.
+
+Neither knob changes a decision: the second model call is guarded against recursion, and
+the bookkeeping is counters plus one log line per 256 decisions / 512 boundaries.
+
+Generated-by: LLM
+
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index e93c4717db8..3c274261f30 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -1203,6 +1203,115 @@ template <typename T = double> class adaptive_average {
+ /* All historical state pertaining to a uniquely identified RP. This integrates data from RP entries, accumulating
+  * metrics over the long-term and providing autotune algorithms using the data.
+  */
++/* Diag census (patches/diag/0040-rp-chain-and-samples-census.patch): would `pixels * drawcall_count`
++ * answer the same render mode as the measured samples counter, on a client that records real
++ * frames?
++ *
++ * The estimator has one input that is not knowable when the command buffer is recorded:
++ * `mean_samples`, the exponential average of the identity's samples counter, which arrives
++ * after submit.  A candidate would compute it as pixels * drawcall_count, which the driver
++ * holds at the moment it decides.  That is exact when every draw covers the whole render area
++ * and nothing rejects a sample, and an over-estimate otherwise - over-crediting a pass whose
++ * samples are killed moves it into the mode that measures slower, which is what the two p2
++ * cells of results/rp-mode-static-prior.log price.  A real client's blending passes (sprites,
++ * particles, decals) are the case no bench cell of this project exercises, so the census
++ * measures the ratio and counts the flips instead of assuming either.
++ *
++ * `licensed` is the candidate's precondition: the pass has a destination read (so the credit
++ * exists at all) and no draw of it writes depth or stencil (so nothing rejects a sample).
++ */
++static struct
++{
++   uint64_t decisions;      /* model() calls with at least one draw */
++   uint64_t cold;           /* mean_samples == 0: no counter value for this identity */
++   uint64_t sampled;        /* mean_samples > 0 */
++   uint64_t licensed;       /* the candidate's precondition holds */
++   uint64_t licensed_cold;  /* licensed and unanswered by the counter: the warmup case */
++   uint64_t flips;          /* the estimate answers a different mode */
++   uint64_t licensed_flips;
++   uint64_t flip_to_gmem;
++   uint64_t flip_to_sysmem;
++   uint64_t ratio_hist[6];  /* measured samples / (pixels * draws): <0.1 <0.5 <1 =1 <4 >=4 */
++   uint64_t draws_hist[5];  /* draws per pass: 1, 2-4, 5-8, 9-16, >16 */
++} diag_prior;
++
++void
++tu_diag_prior_dump(void)
++{
++   mesa_loge("samples-prior decisions=%" PRIu64 " cold=%" PRIu64 " sampled=%" PRIu64
++             " licensed=%" PRIu64 " licensed_cold=%" PRIu64
++             " flips=%" PRIu64 " licensed_flips=%" PRIu64
++             " to_gmem=%" PRIu64 " to_sysmem=%" PRIu64
++             " ratio=<0.1:%" PRIu64 " <0.5:%" PRIu64 " <1:%" PRIu64 " =1:%" PRIu64
++             " <4:%" PRIu64 " >=4:%" PRIu64
++             " draws=1:%" PRIu64 " 2-4:%" PRIu64 " 5-8:%" PRIu64 " 9-16:%" PRIu64
++             " >16:%" PRIu64,
++             diag_prior.decisions, diag_prior.cold, diag_prior.sampled,
++             diag_prior.licensed, diag_prior.licensed_cold, diag_prior.flips,
++             diag_prior.licensed_flips, diag_prior.flip_to_gmem,
++             diag_prior.flip_to_sysmem,
++             diag_prior.ratio_hist[0], diag_prior.ratio_hist[1],
++             diag_prior.ratio_hist[2], diag_prior.ratio_hist[3],
++             diag_prior.ratio_hist[4], diag_prior.ratio_hist[5],
++             diag_prior.draws_hist[0], diag_prior.draws_hist[1],
++             diag_prior.draws_hist[2], diag_prior.draws_hist[3],
++             diag_prior.draws_hist[4]);
++}
++
++static void
++tu_diag_prior_count(uint64_t mean_samples, uint64_t pixels,
++                    const struct tu_render_pass_state *rp_state,
++                    bool measured_sysmem, bool prior_sysmem)
++{
++   const uint32_t draws = rp_state->drawcall_count;
++   const bool licensed = rp_state->drawcall_rmw_bandwidth_per_sample_sum > 0 &&
++                         rp_state->diag_ds_write_draws == 0;
++
++   diag_prior.decisions++;
++   if (mean_samples == 0)
++      diag_prior.cold++;
++   else
++      diag_prior.sampled++;
++   if (licensed) {
++      diag_prior.licensed++;
++      if (mean_samples == 0)
++         diag_prior.licensed_cold++;
++   }
++   if (measured_sysmem != prior_sysmem) {
++      diag_prior.flips++;
++      if (licensed)
++         diag_prior.licensed_flips++;
++      if (prior_sysmem)
++         diag_prior.flip_to_sysmem++;
++      else
++         diag_prior.flip_to_gmem++;
++   }
++
++   const uint64_t den = pixels * draws;
++   if (mean_samples > 0 && den > 0) {
++      unsigned bucket;
++      if (mean_samples * 10 < den)
++         bucket = 0;
++      else if (mean_samples * 2 < den)
++         bucket = 1;
++      else if (mean_samples < den)
++         bucket = 2;
++      else if (mean_samples <= den * 17 / 16)
++         bucket = 3;
++      else if (mean_samples < den * 4)
++         bucket = 4;
++      else
++         bucket = 5;
++      diag_prior.ratio_hist[bucket]++;
++   }
++
++   const unsigned db = draws == 1 ? 0 : draws <= 4 ? 1 : draws <= 8 ? 2 : draws <= 16 ? 3 : 4;
++   diag_prior.draws_hist[db]++;
++
++   if (diag_prior.decisions % 256 == 0)
++      tu_diag_prior_dump();
++}
++
+ struct tu_autotune::rp_history {
+  private:
+    /* Amount of duration samples for profiling before we start averaging. */
+@@ -1457,6 +1566,25 @@ struct tu_autotune::rp_history {
+             coalesced_rmw_bandwidth,
+             rp_state->drawcall_rmw_bandwidth_per_sample_sum / MAX2(rp_state->drawcall_count, 1u));
+ 
++         if (TU_DEBUG(SAMPLES_PRIOR) && rp_state->drawcall_count) {
++            /* The same arithmetic with the estimate in place of the measured counter.  The
++             * guard is because model() is the function being compared against itself.
++             */
++            static thread_local bool nested;
++            if (!nested) {
++               nested = true;
++               const uint64_t prior_samples =
++                  (uint64_t) pass_pixel_count * rp_state->drawcall_count;
++               const render_mode prior_mode =
++                  model(hash, prior_samples, cmd_state, pass, framebuffer, rp_state,
++                        vsc_tile_count, charge_tile_replay, credit_rmw);
++               nested = false;
++               tu_diag_prior_count(mean_samples, pass_pixel_count, rp_state,
++                                   mode == render_mode::SYSMEM,
++                                   prior_mode == render_mode::SYSMEM);
++            }
++         }
++
+          return mode;
+       }
+    } bandwidth;
+diff --git a/src/freedreno/vulkan/tu_autotune.h b/src/freedreno/vulkan/tu_autotune.h
+index 6b990af5432..c3e382d8239 100644
+--- a/src/freedreno/vulkan/tu_autotune.h
++++ b/src/freedreno/vulkan/tu_autotune.h
+@@ -18,6 +18,11 @@
+ #include "tu_cs.h"
+ #include "tu_suballoc.h"
+ 
++/* Diag: prints the samples-prior census totals, called periodically and at DestroyDevice.
++ * Diagnostic only; see patches/diag/0040-rp-chain-and-samples-census.patch.
++ */
++void tu_diag_prior_dump(void);
++
+ /* Autotune allows for us to tune rendering parameters (such as GMEM vs SYSMEM, tile size divisor, etc.) based on
+  * dynamic analysis of the rendering workload via on-GPU profiling. This lets us make much better decisions than static
+  * analysis, since we can adapt to the actual workload rather than relying on heuristics.
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+index 49b3dc835a6..08b717f8e07 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -2998,6 +2998,8 @@ tu_CmdBlitImage2(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_image, src_image, pBlitImageInfo->srcImage);
+    VK_FROM_HANDLE(tu_image, dst_image, pBlitImageInfo->dstImage);
+ 
++   tu_diag_rp_touch(cmd, dst_image);
++
+    bool batch_setup = pBlitImageInfo->regionCount > 1;
+    const bool split_aspects =
+       src_image->vk.format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+@@ -3306,6 +3308,8 @@ tu_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_image, dst_image, pCopyBufferToImageInfo->dstImage);
+    VK_FROM_HANDLE(tu_buffer, src_buffer, pCopyBufferToImageInfo->srcBuffer);
+ 
++   tu_diag_rp_touch(cmd, dst_image);
++
+    trace_start_copy_buffer_to_image(&cmd->trace, &cmd->cs, cmd, dst_image->vk.format);
+ 
+    bool batch_setup = pCopyBufferToImageInfo->regionCount > 1;
+@@ -4429,6 +4433,8 @@ tu_CmdCopyImage2(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_image, src_image, pCopyImageInfo->srcImage);
+    VK_FROM_HANDLE(tu_image, dst_image, pCopyImageInfo->dstImage);
+ 
++   tu_diag_rp_touch(cmd, dst_image);
++
+    trace_start_copy_image(&cmd->trace, &cmd->cs, cmd, src_image->vk.format,
+                           dst_image->vk.format);
+ 
+@@ -4933,6 +4939,8 @@ tu_CmdResolveImage2(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_image, dst_image, pResolveImageInfo->dstImage);
+    struct tu_cs *cs = &cmd->cs;
+ 
++   tu_diag_rp_touch(cmd, dst_image);
++
+    trace_start_resolve_image(&cmd->trace, &cmd->cs, cmd, src_image->vk.format,
+                              dst_image->vk.format);
+ 
+@@ -5319,6 +5327,8 @@ tu_CmdClearColorImage(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+    VK_FROM_HANDLE(tu_image, image, image_h);
+ 
++   tu_diag_rp_touch(cmd, image);
++
+    trace_start_clear_color_image(&cmd->trace, &cmd->cs, cmd, image->vk.format);
+ 
+    bool use_generic_clear = use_generic_clear_for_image_clear(cmd, image);
+@@ -5362,6 +5372,8 @@ tu_CmdClearDepthStencilImage(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+    VK_FROM_HANDLE(tu_image, image, image_h);
+ 
++   tu_diag_rp_touch(cmd, image);
++
+    trace_start_clear_depth_stencil_image(&cmd->trace, &cmd->cs, cmd,
+                                          image->vk.format);
+ 
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 258532d460e..a1ce7b5955f 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -4434,10 +4434,204 @@ tu_cmd_render(struct tu_cmd_buffer *cmd_buffer,
+    tu_autotune::rp_key_opt rp_key = cmd_buffer->device->autotune->emit_preempt_latency_tracking_rp_hash(cmd_buffer);
+ 
+    tu_autotune::rp_ctx_t rp_ctx = NULL;
+-   if (use_sysmem_rendering(cmd_buffer, &rp_ctx, rp_key))
++   if (use_sysmem_rendering(cmd_buffer, &rp_ctx, rp_key)) {
+       tu_cmd_render_sysmem<CHIP>(cmd_buffer, rp_ctx);
+-   else
++      if (TU_DEBUG(RP_BOUNDARY_CENSUS))
++         cmd_buffer->state.diag_rp.sysmem = 1;
++   } else {
+       tu_cmd_render_tiles<CHIP>(cmd_buffer, rp_ctx, fdm_offsets);
++      if (TU_DEBUG(RP_BOUNDARY_CENSUS))
++         cmd_buffer->state.diag_rp.sysmem = 0;
++   }
++}
++
++/* Diag census (patches/diag/0040-rp-chain-and-samples-census.patch): what sits at the boundary between
++ * two render passes a client records.
++ *
++ * The question this answers is whether a client's chain of passes could have been one pass:
++ * does the pass that begins load what the pass that just ended stored, of the same image,
++ * layer, level and aspect, with nothing else writing that image in between?  That is the
++ * precondition for keeping the second pass' draws in the first pass' binning, and no synthetic
++ * workload or command-stream dump answers it for a real client - it is a property of how the
++ * client records.
++ *
++ * A pass publishes its attachment set when it begins, so the pair is classified at the next
++ * begin; the mode the earlier pass rendered in is stamped when tu_cmd_render() has chosen it.
++ * `diag_written_by` on the image is stamped with a fresh writer id by every pass that stores
++ * the attachment and by every clear, copy, blit or resolve outside a render pass, so a load
++ * matches only a producer with nothing in between.  A compute dispatch may write any bound
++ * image, which the driver cannot see; such a boundary is counted as impure rather than claimed.
++ */
++static uint64_t diag_rp_seq;
++
++static struct
++{
++   uint64_t begins;          /* render passes begun */
++   uint64_t boundaries;      /* those that had a pass before them in the same CB */
++   uint64_t same_set;        /* the two passes' attachment sets match one for one */
++   uint64_t chain_full;      /* every attachment the new pass loads was stored by the last one */
++   uint64_t chain_part;      /* some loaded attachments come from the last pass, not all */
++   uint64_t no_load;         /* the new pass loads nothing that a pass wrote (clears, externals) */
++   uint64_t clean_chain;     /* chain_full with no dispatch or non-pass image write in between */
++   uint64_t area_same;       /* the two render areas identical */
++   uint64_t impure_compute;  /* a dispatch happened since the previous pass */
++   uint64_t impure_copy;     /* a clear/copy/blit/resolve happened since the previous pass */
++   uint64_t prev_gmem;       /* the previous pass rendered in GMEM */
++   uint64_t prev_sysmem;     /* the previous pass rendered in SYSMEM */
++   uint64_t small_area;      /* the new pass covers under 65536 pixels */
++   uint64_t multi_subpass;   /* the new pass has more than one subpass of its own */
++   uint64_t unproduced;      /* loaded attachments with no producer in the previous pass */
++   uint64_t loads_something; /* boundaries where the new pass loads at least one attachment */
++   uint64_t shared_hist[6];  /* attachments shared with the previous pass: 0,1,2,3,4,>=5 */
++   uint64_t per_cb_hist[8];  /* passes per command buffer: 0,1,2,3,4,5-7,8-15,>=16 */
++} diag_rp;
++
++#define DIAG_RP_BUMP(field) __atomic_add_fetch(&diag_rp.field, 1, __ATOMIC_RELAXED)
++
++void
++tu_diag_rp_dump(void)
++{
++   mesa_loge("rp-boundary begins=%" PRIu64 " boundaries=%" PRIu64 " same_set=%" PRIu64
++             " chain_full=%" PRIu64 " clean_chain=%" PRIu64 " chain_part=%" PRIu64
++             " no_load=%" PRIu64 " loads_something=%" PRIu64 " unproduced=%" PRIu64
++             " area_same=%" PRIu64 " impure_compute=%" PRIu64 " impure_copy=%" PRIu64
++             " prev_gmem=%" PRIu64 " prev_sysmem=%" PRIu64 " small_area=%" PRIu64
++             " multi_subpass=%" PRIu64
++             " shared=%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64
++             " per_cb=%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64
++             ":%" PRIu64 ":%" PRIu64,
++             diag_rp.begins, diag_rp.boundaries, diag_rp.same_set, diag_rp.chain_full,
++             diag_rp.clean_chain, diag_rp.chain_part, diag_rp.no_load,
++             diag_rp.loads_something, diag_rp.unproduced, diag_rp.area_same,
++             diag_rp.impure_compute, diag_rp.impure_copy, diag_rp.prev_gmem,
++             diag_rp.prev_sysmem, diag_rp.small_area, diag_rp.multi_subpass,
++             diag_rp.shared_hist[0], diag_rp.shared_hist[1], diag_rp.shared_hist[2],
++             diag_rp.shared_hist[3], diag_rp.shared_hist[4], diag_rp.shared_hist[5],
++             diag_rp.per_cb_hist[0], diag_rp.per_cb_hist[1], diag_rp.per_cb_hist[2],
++             diag_rp.per_cb_hist[3], diag_rp.per_cb_hist[4], diag_rp.per_cb_hist[5],
++             diag_rp.per_cb_hist[6], diag_rp.per_cb_hist[7]);
++}
++
++void
++tu_diag_rp_touch(struct tu_cmd_buffer *cmd, struct tu_image *image)
++{
++   if (!TU_DEBUG(RP_BOUNDARY_CENSUS) || !image)
++      return;
++
++   /* A write outside a render pass: it has a writer id of its own, so a later pass that loads
++    * this image cannot read it as a chain from the previous pass, and the boundary is counted
++    * as one an intervening command sits in.
++    */
++   cmd->state.diag_impure |= 2;
++   const uint64_t seq = __atomic_add_fetch(&diag_rp_seq, 1, __ATOMIC_RELAXED);
++   __atomic_store_n(&image->diag_written_by, seq, __ATOMIC_RELAXED);
++}
++
++static void
++tu_diag_rp_begin(struct tu_cmd_buffer *cmd)
++{
++   const struct tu_render_pass *pass = cmd->state.pass;
++   if (!pass)
++      return;
++
++   struct tu_diag_rp cur = { 0 };
++   cur.n = MIN2(pass->attachment_count, TU_DIAG_RP_MAX_ATT);
++   cur.subpasses = MIN2(pass->subpass_count, 255);
++   cur.w = cmd->state.render_areas[0].extent.width;
++   cur.h = cmd->state.render_areas[0].extent.height;
++   for (unsigned i = 0; i < cur.n; i++) {
++      const struct tu_image_view *iv = cmd->state.attachments[i];
++      if (!iv)
++         continue;
++      cur.att[i].image = iv->image;
++      cur.att[i].layer = iv->vk.base_array_layer;
++      cur.att[i].level = iv->vk.base_mip_level;
++      cur.att[i].aspect = (uint32_t) iv->vk.aspects;
++      cur.att[i].load = pass->attachments[i].load;
++      cur.att[i].store = pass->attachments[i].store;
++   }
++
++   DIAG_RP_BUMP(begins);
++   cmd->state.diag_passes++;
++
++   const struct tu_diag_rp *prev = &cmd->state.diag_rp;
++   if (prev->seq) {
++      DIAG_RP_BUMP(boundaries);
++      if (prev->sysmem)
++         DIAG_RP_BUMP(prev_sysmem);
++      else
++         DIAG_RP_BUMP(prev_gmem);
++      if (cur.w * cur.h < 65536)
++         DIAG_RP_BUMP(small_area);
++      if (cur.subpasses > 1)
++         DIAG_RP_BUMP(multi_subpass);
++      if (cur.w == prev->w && cur.h == prev->h)
++         DIAG_RP_BUMP(area_same);
++      if (cmd->state.diag_impure & 1)
++         DIAG_RP_BUMP(impure_compute);
++      if (cmd->state.diag_impure & 2)
++         DIAG_RP_BUMP(impure_copy);
++
++      bool same_set = cur.n == prev->n;
++      unsigned shared = 0, loaded = 0, from_prev = 0;
++      for (unsigned i = 0; i < cur.n; i++) {
++         if (!cur.att[i].image) {
++            same_set = false;
++            continue;
++         }
++         bool found = false;
++         for (unsigned j = 0; j < prev->n; j++) {
++            if (cur.att[i].image == prev->att[j].image &&
++                cur.att[i].layer == prev->att[j].layer &&
++                cur.att[i].level == prev->att[j].level &&
++                cur.att[i].aspect == prev->att[j].aspect) {
++               found = true;
++               break;
++            }
++         }
++         if (found)
++            shared++;
++         else
++            same_set = false;
++         if (cur.att[i].load) {
++            loaded++;
++            if (__atomic_load_n(&cur.att[i].image->diag_written_by,
++                                __ATOMIC_RELAXED) == prev->seq)
++               from_prev++;
++         }
++      }
++
++      const unsigned bucket = MIN2(shared, 5u);
++      __atomic_add_fetch(&diag_rp.shared_hist[bucket], 1, __ATOMIC_RELAXED);
++      if (loaded == 0)
++         DIAG_RP_BUMP(no_load);
++      else
++         DIAG_RP_BUMP(loads_something);
++      if (loaded > from_prev)
++         __atomic_add_fetch(&diag_rp.unproduced, loaded - from_prev, __ATOMIC_RELAXED);
++      if (same_set)
++         DIAG_RP_BUMP(same_set);
++      if (loaded > 0 && from_prev == loaded) {
++         DIAG_RP_BUMP(chain_full);
++         if (!cmd->state.diag_impure)
++            DIAG_RP_BUMP(clean_chain);
++      } else if (from_prev > 0) {
++         DIAG_RP_BUMP(chain_part);
++      }
++      if (diag_rp.boundaries % 512 == 0)
++         tu_diag_rp_dump();
++   }
++
++   cur.seq = __atomic_add_fetch(&diag_rp_seq, 1, __ATOMIC_RELAXED);
++   for (unsigned i = 0; i < cur.n; i++) {
++      if (cur.att[i].image && cur.att[i].store) {
++         __atomic_store_n(&cur.att[i].image->diag_written_by, cur.seq,
++                          __ATOMIC_RELAXED);
++      }
++   }
++
++   cmd->state.diag_rp = cur;
++   cmd->state.diag_impure = 0;
+ }
+ 
+ static void tu_reset_render_pass(struct tu_cmd_buffer *cmd_buffer)
+@@ -5713,6 +5907,21 @@ tu_EndCommandBuffer(VkCommandBuffer commandBuffer)
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd_buffer, commandBuffer);
+ 
++   if (TU_DEBUG(RP_BOUNDARY_CENSUS)) {
++      /* How many render passes one command buffer holds, which is how many boundaries a
++       * merge would have to cross.  A command buffer is where a client's frame work is
++       * grouped, and the census only pairs passes inside one.
++       */
++      const uint32_t n = cmd_buffer->state.diag_passes;
++      const unsigned bucket = n >= 16 ? 7 : n >= 8 ? 6 : n >= 5 ? 5 : n;
++      __atomic_add_fetch(&diag_rp.per_cb_hist[bucket], 1, __ATOMIC_RELAXED);
++      if (diag_rp.begins % 512 == 0)
++         tu_diag_rp_dump();
++      cmd_buffer->state.diag_passes = 0;
++      cmd_buffer->state.diag_impure = 0;
++      cmd_buffer->state.diag_rp = (struct tu_diag_rp) { 0 };
++   }
++
+    /* We currently flush CCU at the end of the command buffer, like
+     * what the blob does. There's implicit synchronization around every
+     * vkQueueSubmit, but the kernel only flushes the UCHE, and we don't
+@@ -7542,6 +7751,9 @@ tu_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
+ 
+    tu_choose_gmem_layout(cmd);
+ 
++   if (TU_DEBUG(RP_BOUNDARY_CENSUS))
++      tu_diag_rp_begin(cmd);
++
+    /* Note: because this is external, any flushes will happen before draw_cs
+     * gets called. However deferred flushes could have to happen later as part
+     * of the subpass.
+@@ -7762,6 +7974,9 @@ tu_CmdBeginRendering(VkCommandBuffer commandBuffer,
+ 
+    tu_choose_gmem_layout(cmd);
+ 
++   if (TU_DEBUG(RP_BOUNDARY_CENSUS))
++      tu_diag_rp_begin(cmd);
++
+    cmd->state.renderpass_cache.pending_flush_bits =
+       cmd->state.cache.pending_flush_bits;
+    cmd->state.renderpass_cache.flush_bits = 0;
+@@ -8970,6 +9185,12 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+    /* Fill draw stats for autotuner */
+    rp->drawcall_count++;
+ 
++   if (TU_DEBUG(SAMPLES_PRIOR) &&
++       (cmd->vk.dynamic_graphics_state.ds.depth.write_enable ||
++        cmd->vk.dynamic_graphics_state.ds.stencil.back.write_mask ||
++        cmd->vk.dynamic_graphics_state.ds.stencil.front.write_mask))
++      rp->diag_ds_write_draws++;
++
+    rp->drawcall_bandwidth_per_sample_sum +=
+       cmd->state.bandwidth.color_bandwidth_per_sample;
+    rp->drawcall_rmw_bandwidth_per_sample_sum +=
+@@ -10682,6 +10903,13 @@ tu_dispatch(struct tu_cmd_buffer *cmd,
+    }
+ 
+    cmd->state.total_dispatches++;
++
++   if (TU_DEBUG(RP_BOUNDARY_CENSUS)) {
++      /* A compute dispatch may store into any bound image, and the driver does not know which,
++       * so a boundary that follows one is reported as impure rather than as a clean chain.
++       */
++      cmd->state.diag_impure |= 1;
++   }
+ }
+ 
+ template <chip CHIP>
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index daecbdd11dd..a1ff5a096e8 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -361,6 +361,13 @@ struct tu_render_pass_state
+ 
+    uint32_t drawcall_count;
+ 
++   /* Diag: draws of this pass instance that write depth or stencil.  The samples estimate a
++    * candidate would use counts every pixel of every draw, which is only true when nothing in
++    * the pass rejects a sample; this is the bit that separates the two.  Diagnostic only; see
++    * patches/diag/0040-rp-chain-and-samples-census.patch.
++    */
++   uint32_t diag_ds_write_draws;
++
+    /* A calculated "draw cost" value for renderpass, which tries to
+     * estimate the bandwidth-per-sample of all the draws according
+     * to:
+@@ -495,6 +502,35 @@ enum tu_suspend_resume_state
+ 
+ typedef char tu_blake3_str[BLAKE3_HEX_LEN];
+ 
++/* Diag: one attachment of a rendered pass, as the boundary census sees it.  Diagnostic only;
++ * see patches/diag/0040-rp-chain-and-samples-census.patch.
++ */
++struct tu_diag_rp_att
++{
++   struct tu_image *image;
++   uint32_t layer;
++   uint32_t level;
++   uint32_t aspect;
++   uint8_t load;
++   uint8_t store;
++};
++
++#define TU_DIAG_RP_MAX_ATT 12
++
++/* Diag: the pass that was emitted last in this command buffer, which is the "before" half of
++ * every boundary the census classifies.  Diagnostic only.
++ */
++struct tu_diag_rp
++{
++   uint64_t seq;
++   uint32_t n;
++   uint32_t w;
++   uint32_t h;
++   uint8_t subpasses;
++   uint8_t sysmem;
++   struct tu_diag_rp_att att[TU_DIAG_RP_MAX_ATT];
++};
++
+ struct tu_cmd_state
+ {
+    uint32_t dirty;
+@@ -505,6 +541,15 @@ struct tu_cmd_state
+ 
+    struct tu_render_pass_state rp;
+ 
++   /* Diag: the previous pass of this command buffer and whether anything other than a render
++    * pass wrote an image since the last one (bit 0: a dispatch, whose image stores the driver
++    * cannot see; bit 1: a clear, copy, blit or resolve outside a render pass).  Diagnostic
++    * only; see patches/diag/0040-rp-chain-and-samples-census.patch.
++    */
++   struct tu_diag_rp diag_rp;
++   uint8_t diag_impure;
++   uint32_t diag_passes;
++
+    struct vk_render_pass_state vk_rp;
+    struct vk_multiview_state vk_mv;
+    struct vk_vertex_input_state vi;
+@@ -913,6 +958,15 @@ tu_restore_suspended_pass(struct tu_cmd_buffer *cmd,
+ template <chip CHIP>
+ void tu_cmd_render(struct tu_cmd_buffer *cmd, const VkOffset2D *fdm_offsets);
+ 
++/* Diag: marks an image written outside a render pass, so the boundary census does not read a
++ * later pass' load of it as a chain from the previous pass.  A no-op unless
++ * TU_DEBUG(rp_boundary_census) is set; see patches/diag/0040-rp-chain-and-samples-census.patch.
++ */
++void tu_diag_rp_touch(struct tu_cmd_buffer *cmd, struct tu_image *image);
++
++/* Diag: prints the boundary census totals, called periodically and at DestroyDevice. */
++void tu_diag_rp_dump(void);
++
+ void tu_dispatch_unaligned(VkCommandBuffer commandBuffer,
+                            uint32_t x, uint32_t y, uint32_t z);
+ 
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index 17c98820f45..63540acde74 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -3523,6 +3523,11 @@ tu_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+ 
+    tu_memory_trace_finish(device);
+ 
++   if (TU_DEBUG(RP_BOUNDARY_CENSUS))
++      tu_diag_rp_dump();
++   if (TU_DEBUG(SAMPLES_PRIOR))
++      tu_diag_prior_dump();
++
+    if (FD_RD_DUMP(ENABLE))
+       fd_rd_output_fini(&device->rd_output);
+ 
+diff --git a/src/freedreno/vulkan/tu_image.h b/src/freedreno/vulkan/tu_image.h
+index 33b2ed42b94..739f24a3345 100644
+--- a/src/freedreno/vulkan/tu_image.h
++++ b/src/freedreno/vulkan/tu_image.h
+@@ -59,6 +59,12 @@ struct tu_image
+     */
+    bool autotune_draw_reads_dst;
+ 
++   /* Diag: the render pass instance that last wrote this image, from the boundary census
++    * (tu_cmd_render).  0 means "never, or not since the census started".  Diagnostic only;
++    * see patches/diag/0040-rp-chain-and-samples-census.patch.
++    */
++   uint64_t diag_written_by;
++
+    /* Maximum width/height of tiles for use with this image, or ~0 if no constraints. */
+    uint32_t max_tile_w_constraint_fdm;
+    uint32_t max_tile_h_constraint_fdm;
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 3001d7093ad..72962e53ea2 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -64,6 +64,8 @@ static const struct debug_control tu_debug_options[] = {
+    { "no_samples_skip", TU_DEBUG_NO_SAMPLES_SKIP },
+    { "no_unsampled_fast", TU_DEBUG_NO_UNSAMPLED_FAST },
+    { "no_pipeline_draw_state", TU_DEBUG_NO_PIPELINE_DRAW_STATE },
++   { "rp_boundary_census", TU_DEBUG_RP_BOUNDARY_CENSUS },
++   { "samples_prior", TU_DEBUG_SAMPLES_PRIOR },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index 0c5f83f149f..011ec05e9f8 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -99,6 +99,16 @@ enum tu_debug_flags : uint64_t
+     * 0087 packed it into the pipeline.  The way back from the packed block in tu_cmd_buffer.cc.
+     */
+    TU_DEBUG_NO_PIPELINE_DRAW_STATE     = BITFIELD64_BIT(45),
++   /* Count what sits at every render pass boundary a client records: whether the next pass
++    * loads what this one stored, and whether anything else touched those images in between.
++    * Diagnostic only; see patches/diag/0040-rp-chain-and-samples-census.patch.
++    */
++   TU_DEBUG_RP_BOUNDARY_CENSUS         = BITFIELD64_BIT(46),
++   /* Compare the render-mode estimator's measured samples against `pixels * drawcall_count`,
++    * the static value candidate 0092 would replace it with, on a real client.  Diagnostic only;
++    * see patches/diag/0040-rp-chain-and-samples-census.patch.
++    */
++   TU_DEBUG_SAMPLES_PRIOR              = BITFIELD64_BIT(47),
+ };
+ 
+ struct tu_env {

@@ -1,0 +1,99 @@
+Render pass boundary census and the samples-prior census: instrument, and no client round yet
+
+Question 1 (F1, the largest GPU lever left in docs/a740-driver-optimization-backlog.md): a
+client records many render passes in a frame, and each boundary costs the CPU prologue and
+end work measured in `results/dynamic-begin-tile-search-0080.log` (1399.8 ns -> 796.9 ns per
+`Begin`+`End` pair) plus a draw-state reload priced at 103 ns per boundary in
+`results/draw-state-reload-price.log`.  Merging a chain of passes into one is the only way to
+remove that cost, and it needs a fact no synthetic workload gives: of a real client's
+boundaries, how many are "the next pass loads what this pass stored, of the same image, with
+nothing writing it in between"?
+
+Question 2 (candidate 0092's missing precondition, see `results/rp-mode-static-prior.log`):
+the render-mode estimator's one measured input, `mean_samples`, can be replaced by
+`pixels * drawcall_count` for passes that have a destination read and reject no sample.  That
+score was computed on bench cells whose draws cover the whole render area by construction.  A
+real client's blending passes (sprites, particles, decals) do not, and the estimate is then an
+over-credit, whose measured shape is the two p2 cells of that record (SYSMEM faster by
+17 813 and 20 156 ns).  What is unknown is the distribution, not the mechanism.
+
+1. Instrument
+--------------------------------------------------------------------------------
+`patches/diag/0040-rp-chain-and-samples-census.patch`, tree `trees/diag-0040-rpcensus` @
+`b2ce52d776`, built as `out/diag-0040-rpcensus` (`git-b2ce52d776`, library sha256
+`eb158dba9ebee...` read back by scripts/rebuild-candidate.sh).  It changes no decision: the
+second model call is guarded against recursion, everything else is counters and one log line.
+
+Two knobs, both in `TU_DEBUG`:
+
+  rp_boundary_census - at each pass begin, pair the pass with the one the same command buffer
+      recorded before it.  A pass publishes its attachments (image, layer, level, aspect, and
+      the pass' own load/store flags); an image carries the id of the pass instance that last
+      wrote it, stamped again by every clear, copy, blit or resolve outside a render pass, so a
+      load counts as a chain only when nothing sits between the store and the load.  A compute
+      dispatch may store into any bound image and the driver cannot see which, so a boundary
+      after one is counted as impure rather than as a clean chain.
+
+      Fields: `begins`, `boundaries` (a pass with a predecessor in the same CB), `same_set`
+      (the two passes' attachment sets match one for one), `chain_full` (every attachment the
+      new pass loads was stored by the previous one), `clean_chain` (chain_full with no
+      dispatch or non-pass image write in between), `chain_part`, `no_load`, `unproduced`
+      (loaded attachments with no producer in the previous pass), `area_same`,
+      `impure_compute`, `impure_copy`, `prev_gmem`/`prev_sysmem` (how the previous pass
+      rendered), `small_area` (under 65536 px), `multi_subpass`, `shared=0:1:2:3:4:>=5`,
+      `per_cb=0:1:2:3:4:5-7:8-15:>=16` passes per command buffer.
+
+  samples_prior - runs the mode model twice per decision and compares.  `cold` counts the
+      decisions with no counter value (`mean_samples == 0`, which includes every identity the
+      shipped gate never samples), `licensed` the decisions where the candidate's precondition
+      holds (a destination read, and no draw writing depth or stencil), `flips` the decisions
+      where the estimate answers a different mode, and `ratio=...` the histogram of measured
+      samples / (pixels * draws), which is the coverage question.
+
+Both dump every 512 boundaries / 256 decisions and at `vkDestroyDevice`.
+
+2. It runs; no client has been censused yet
+--------------------------------------------------------------------------------
+Smoke test, host GPU, one library, the probe's own stderr:
+
+    taskset -c 3 VK_DRIVER_FILES=out/diag-0040-rpcensus/freedreno_icd.hostout.json \
+      TU_DEBUG=rp_boundary_census,samples_prior ./build/a740-many-cb-bench
+
+    TU: error: rp-boundary begins=16 boundaries=0 ... per_cb=2:16:0:0:0:0:0:0
+    TU: error: samples-prior decisions=0 cold=0 sampled=0 licensed=0 licensed_cold=0 flips=0 ...
+
+The line reads correctly: `a740-many-cb-bench` records one pass in each of 16 command buffers,
+so 16 begins, 16 per_cb hits in the bucket "1", and no boundary inside a command buffer, which
+is what the bench does.  `decisions=0` for samples_prior is also right for that bench on this
+line: the model path it takes is the no-draw and early-return ones, which answer before the
+model runs.  Nothing here is a measurement of a client; it is the instrument proving it prints.
+
+3. What is blocked, and what to do when it is unblocked
+--------------------------------------------------------------------------------
+The client round cannot run: the games drive is not connected.  `/run/media/armada` is empty
+and `lsblk` shows no exFAT volume (only the internal `sda`, UFS, and `mmcblk0`), so
+`scripts/run-game.sh` refuses with "no game at /run/media/armada/Slim/Games/.../teardown.exe".
+Every client census - question 1 and question 2 alike - needs a client.
+
+When the drive is mounted, one round per client is enough, in this order, each with both knobs
+and a recorded driver hash:
+
+    GAME=teardown TAG=chain0040 TU_DEBUG=rp_boundary_census,samples_prior \
+      ICD=/var/home/armada/opencode/out/diag-0040-rpcensus/freedreno_icd.hostout.json \
+      scripts/run-game.sh icd 150
+
+and the same for `re4`.  Take the last dump line of each run (the device-destroy one) as the
+total.  Reader: the line is self-describing; keep it in
+`results/raw/game-<name>-icd-chain0040.log` and cite it, do not restate it.
+
+What decides the next step:
+
+  * `clean_chain / boundaries` is the ceiling of F1 (a pass merge can only remove boundaries
+    that are clean chains).  If it is a small share, F1 is closed and the CPU-side boundary
+    work is the whole of it, already priced at 103 ns per boundary.
+  * `per_cb` says how far the chains sit apart in the recording; two passes in different
+    command buffers cannot be merged at all.
+  * `ratio=` is the ceiling of 0092's safety on a real client: the bucket `<1` and `<0.5` is
+    the over-credit, `=1` is the case the bench exercised.  `licensed_cold` is how often the
+    candidate actually changes an answer.
+  * `flips` against `licensed_flips` says whether the precondition is the right gate.
