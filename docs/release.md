@@ -1388,3 +1388,72 @@ knob, so it is the number a user of the release buys - agrees: **-58.6 ns and -5
 16 of 16 rounds negative, base spread 26.0 and 28.6 ns, with the unreachable control kind
 `renderpass_draws` at +5.15 ns inside its own 127.5 ns spread.
 `results/raw/cmd-cost/p78-cross-r1/`, `p78-cross-r2/`, `p78-cross-ctl/`.
+
+## Provenance of `27.0.0-devel-p79` (published 2026-12-11)
+
+https://github.com/keks2293/turnip-patches/releases/tag/27.0.0-devel-p79
+
+The p78 stack plus exactly two patches, `0089` and `0090`, both about what creating a graphics
+pipeline costs the CPU and the kernel driver.  `0087` packs a pipeline's `CP_SET_DRAW_STATE` block at
+pipeline creation, but it built those dwords by running them through a `TU_CS_MODE_GROW` command
+stream - a grow-mode stream allocates a GEM object and maps it into the GPU page table, the builder
+then memcpy's the dwords into host memory and finishes the object again - while the block never
+reaches the GPU as an object of its own, since a bind copies its dwords into the command stream.  0089
+emits into a stack buffer through an external stream instead, and the object disappears: the census
+counts `pipeline_draw_state_block` 1 152 new on p78 for 1 152 pipeline creations, and absent on the
+stack.  `0090` is the other per-pipeline family: the pool that backs pipeline allocations recycled one
+BO at a time, so a device creating pipelines in a row kept asking the kernel for new ones; it keeps a
+short list now, and `pipeline_suballoc` went 32 new / 4 096 KiB to 7 new / 896 KiB.  With both in one
+build a process that creates 1 152 pipelines carries 9 GEM objects, all of them pool objects.  The
+composition record shows the two halves interacting exactly once - 0089 removes an object per
+pipeline, so fewer objects reach the pool 0090 recycles - and prices the stack as one arm:
+`results/stack-0089-0090-composition.log`.  Grounds for each half: `results/pipe-create-no-bo-0089.log`,
+`results/pipe-suballoc-cache-0090.log`.
+
+| field | value |
+|---|---|
+| library | `3bb79edf70d79b108ef326cd376c6a7ddf122560ceafdb01318ca4ac40515dca`, 11 228 704 bytes |
+| identity | Mesa `27.0.0-devel (git-7194f5261b)`, base `adb5358d556`, aarch64 + MSM KMD |
+| line | `release-27.0.0-p79` @ `7194f5261b17303ef626e32599d292cc7e42fc45` |
+| stack | 52 files, composed stack `trees/stacks/release-27.0.0-p79.txt` sha256 `01d911eea9f6fa8b44fc373fa8ce431faecd08190b0382ae7754e42f250b43b7` |
+| applied diff | `f1493e4d6cf84d5ea656deb12afae78a9049a603efd4d0d62062534e8f4d8fac`, 26 files, 3652 insertions, 644 deletions |
+| assets | `Turnip_27.0.0-devel_p79.zip` `b6aa6bbec53f91ff8134dd7572311823e7510fbdd05a46f58c5c5e470c74ab91`, `turnip-p79-source-bundle.tar.gz` `1d7f47168b3a23dbb0bf8cca07939e8ad3f1bcc5853dab189f139d1a881cd5a4` |
+
+`0089` and `0090` are appended after `0087` at the end of `patches/RELEASE-STACK.txt`, which stays
+sorted, so the recorded order and the sorted loop of `HOW-TO-APPLY.txt` are the same sequence.  0089
+edits `tu_cmd_buffer.cc` (whose 0087 hunk is its context, which is why the file was exported against
+the p78 line); 0090 edits `tu_device.cc`, `tu_suballoc.cc` and `tu_suballoc.h`.  Neither carries a
+`TU_DEBUG` knob: both remove work that has no second behaviour to fall back to.
+
+The line's tree equals the gated candidate stack: `git diff release-27.0.0-p78..release-27.0.0-p79`
+is, hunk for hunk, `git diff fc650e50e8b..9b725ef592b` of `trees/cand-0089-0090` (diffed with the
+`index` lines removed: identical).  That is what lets the gates run on that candidate arm count as
+evidence about these bytes, and it is also why the ship gates were still run on them.
+
+What was run on these bytes (`results/test-p79-ship.log`): the probe battery, 28 of 28 against the
+build bytes and 28 of 28 against the library extracted from the zip; the curated 953-case CTS list
+against both, 572 Pass / 0 Fail / 381 NotSupported with `no shared-case status changes` against
+p78 and none against the build arm; `rp6-vkd3d-sparse-test --ver 7194f5261b --checks` at 98 EXACT /
+0 MISMATCH with its verdict lines diffing empty against the same run on the p78 bytes;
+`scripts/cs-identity-check.sh` with p78 as base, 8/8, 8/8 and 9/9 dumps byte-identical at shapes 0, 2
+and 5 at 1920x1080; and a second clean build (`out/p79-rebuild`, fresh build dir) hashing to the same
+`.so`.  Not run: a wide CTS family run of the kind gated before p77, `scripts/tile-resolve-gate.sh`,
+the `RP_CHECK=1` frame hashes, any game, and any Android build.
+
+The timing claim, and it is a CPU claim: `scripts/run-cmd-cost-ab.sh` with
+`tests/a740-pipe-create-probe`, p78 against p79, ABBA on one pinned core.  At `PC_PIPELINES=128
+PC_REPEATS=9` (1 152 pipelines per arm): `pipeline_create` **56 197.7 -> 4 430.1 ns, median of the
+paired deltas -51 767.6 ns (-92.1%), 6 of 6 rounds negative** against a base minmax of 1 801.8 ns,
+and `pipeline_destroy` -396.3 ns against a 259.6 ns floor.  At `PC_PIPELINES=1500 PC_REPEATS=3`:
+**-47 895.4 ns (-85.4%), 4 of 4 rounds negative**, destroy inside its floor.  The recording kinds are
+inert - the one that had read outside its floor for 0090 in the candidate round, `renderpass_dynamic`,
+reads -23.45 ns against a 101.6 ns floor on the release bytes, with a same-library control at -7.85
+ns.  The GPU row is flat: a pinned-clock `a740-rp-bench` frame pair at +1 120 ns against a 3 542 ns
+floor, all 12 runs at the top pstate.
+
+Candidate `0091` (a command buffer that executes a secondary hands that secondary's autotune batch to
+the queue; `results/secondary-cb-autotune-0091.log`, -18.02% of a frame where render passes are
+recorded in secondaries) is **not** in this release, by the operator's decision of 2026-12-11: it is
+gated on its own arm and it composes cleanly with this stack, but no client measured in this
+repository records passes in secondary command buffers, and a release here ships what is gated on the
+combination it is.

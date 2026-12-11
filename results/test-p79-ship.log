@@ -1,0 +1,142 @@
+# Linux release 27.0.0-devel-p79 - published build, gates (Turnip, gen7 / Adreno A740)
+# assets:   /tmp/opencode/release-p79/Turnip_27.0.0-devel_p79.zip sha256
+#           b6aa6bbec53f91ff8134dd7572311823e7510fbdd05a46f58c5c5e470c74ab91
+#           /tmp/opencode/release-p79/turnip-p79-source-bundle.tar.gz sha256
+#           1d7f47168b3a23dbb0bf8cca07939e8ad3f1bcc5853dab189f139d1a881cd5a4
+#           staged by scripts/make-release.sh, which re-applies the 52 staged files into a
+#           detached branch at adb5358d556 with plain `git apply` and compares that tree to
+#           the line the library was built from: the applied-diff hash below is that tree, and
+#           the --line check passed, so "these patches rebuild this library" is checked.
+#           The zip was then unpacked into out/rel-p79-zip and its libvulkan_freedreno.so
+#           hashes to the same sha256 as out/p79; the probe battery and the 953-case CTS list
+#           were run against that extracted file as well as against out/p79.
+# library:  3bb79edf70d79b108ef326cd376c6a7ddf122560ceafdb01318ca4ac40515dca  libvulkan_freedreno.so
+#           (11 228 704 bytes; second clean build out/p79-rebuild hashes identical,
+#           BUILD_DIR /tmp/opencode/p79-rebuild-build)
+# identity: Mesa 27.0.0-devel (git-7194f5261b) read back from the .so (vulkaninfo --summary:
+#           deviceName = Turnip Adreno (TM) 740, apiVersion 1.4.368, driverVersion 26.99.99)
+# base:     adb5358d556 (upstream mesa-stable)
+# line:     release-27.0.0-p79 @ 7194f5261b17303ef626e32599d292cc7e42fc45
+# stack:    patches/RELEASE-STACK.txt = 52 files, the p78 50 plus 0089 and 0090 appended, so the
+#           recorded order stays sorted and equals the sorted glob of HOW-TO-APPLY.txt.
+#           scripts/build-line.sh composes the list it applies into
+#           trees/stacks/release-27.0.0-p79.txt, sha256
+#           01d911eea9f6fa8b44fc373fa8ce431faecd08190b0382ae7754e42f250b43b7; the list file in
+#           the repository, comments included, hashes to
+#           28888eb2142a9e16a7afca30e10ffad326278a9fd42dcfd4c2bac6f586f593e4.  As in p78, the
+#           number that identifies this build is the composed stack file.
+#           applied-diff sha256 f1493e4d6cf84d5ea656deb12afae78a9049a603efd4d0d62062534e8f4d8fac
+#           = `git diff adb5358d556..HEAD` of that tree (26 files changed, 3652 insertions,
+#           644 deletions).
+# content:  p78 plus exactly two patches.  0089 (the pipeline draw-state block is built in a
+#           buffer, not in a command stream - the grow-mode CS that 0087 used for it allocated a
+#           GEM object, mapped it, memcpy'd it and destroyed it) and 0090 (a pipeline pool
+#           recycles more than one BO).  Grounds: results/pipe-create-no-bo-0089.log,
+#           results/pipe-suballoc-cache-0090.log, results/stack-0089-0090-composition.log.
+#           Candidate 0091 (results/secondary-cb-autotune-0091.log) is NOT in this release: the
+#           operator's decision of 2026-12-11 ships only what is gated on its own combination,
+#           and no client measured here records render passes in secondary command buffers.
+# clock:    the bench rows below are CPU rows: a740-pipe-create-probe and a740-cmd-cost-bench
+#           never submit, so there is no GPU clock to pin.  The one GPU row is the rp-bench frame
+#           pair, taken under scripts/gpu-clock-pin.sh with every run at the top pstate.
+# host:     Fedora Atomic desktop, host Vulkan 1.4 ICD (freedreno_icd.hostout.json)
+#
+# Order check: 0089 and 0090 are appended after 0087, so patches/RELEASE-STACK.txt stays sorted.
+# 0089 edits tu_cmd_buffer.cc, 0090 edits tu_device.cc, tu_suballoc.cc and tu_suballoc.h.  In the
+# line, 0087 also touches tu_cmd_buffer.cc, which is why 0089's file was exported against the p78
+# line and not against the base.
+#
+# Tree check, and it is the reason the candidate gates count as evidence about these bytes: the
+# diff of this line against the p78 line equals the diff of the gated candidate stack
+# (trees/cand-0089-0090 @ 9b725ef592b = fc650e50e8b + 0089 + 0090) against fc650e50e8b.  Checked
+# by diffing the two `git diff` outputs with their `index` lines removed: identical.  So p79 is
+# p78 plus a tree that had already been through the battery, the cs-identity pair, the cmd-cost
+# kinds and CTS 953 as one arm.
+#
+# 1. Probe battery.  scripts/probe-battery.sh against out/p79: PASS=28 of 28
+#    (results/raw/p79/battery.txt).  Against the library extracted from the zip
+#    (out/rel-p79-zip, freedreno_icd.hostout.json pointing at it): PASS=28 of 28
+#    (results/raw/p79/battery-zip.txt).  The sparse-unbind probe's VK_INCOMPLETE flake of the p78
+#    round (results/sparse-unbind-probe-vk-incomplete.log) is fixed in the probe, so 28 is the
+#    honest count on both arms and no row needs an asterisk.
+#
+# 2. Command-stream identity.  scripts/cs-identity-check.sh with p78 as base and p79 as candidate,
+#    a740-rp-bench at 1920x1080, shapes 0, 2 and 5: 8/8, 8/8, 9/9 dumps byte-identical
+#    (results/raw/p79/cs-id).  Both patches change what a pipeline object carries and what the
+#    kernel driver is asked for; they add no packet and move no byte, and this row says so at the
+#    three shapes where the line's render-pass machinery is exercised.
+#
+# 3. Sparse and layout suite on the release bytes.
+#    rp6-vkd3d-sparse-test --ver 7194f5261b --checks: 98 EXACT / 0 MISMATCH, DONE
+#    (results/raw/p79/sparse-suite.log).  Same command against out/p78 for the comparison
+#    (results/raw/p79/sparse-suite-p78.log): 98 EXACT / 0 MISMATCH, and the two logs' verdict lines
+#    (EXACT / MISMATCH / DIVERGED / VERDICT, digits normalised) diff empty.  Note the tally rule:
+#    counting the EXACT token in the output gives 98 here.  Earlier release notes say 94, which is
+#    a different tally of the same run (the p78 raw log was not kept), so the number that means
+#    something here is the empty verdict diff against the p78 bytes, not the count.
+#
+# 4. Targeted Vulkan CTS.  scripts/run-cts.sh with cts/caselists/selected-a740.txt (953 cases),
+#    first against out/p79 (results/raw/cts-953-p79/p79-953.qpa) and then against the zip-extracted
+#    library (results/raw/cts-953-p79-zip/p79-zip-953.qpa).  Both: 572 Pass / 0 Fail /
+#    381 NotSupported, `non-pass: none`.  scripts/summarize-cts.py --baseline
+#    results/raw/cts-953-p78/p78-953.qpa: `no shared-case status changes`; the zip arm against the
+#    build arm is likewise empty.  That is the same 953-case set and the same 572/0/381 split the
+#    p78 line reads, so the case lists are comparable.
+#
+# 5. Bench row - the number the two patches are shipped for, and it is a CPU claim.
+#    scripts/run-cmd-cost-ab.sh, BENCH=../build/a740-pipe-create-probe, ABBA, pinned to core 3,
+#    p78 as base and p79 as candidate (raw: results/raw/p79/pipe-create-128/, pipe-create-1500/).
+#    med_delta is the median of the per-round differences; base_minmax is the base arm's own
+#    min-to-max across rounds.
+#
+#      PC_PIPELINES=128 PC_REPEATS=9, ROUNDS=6  (1 152 pipelines per arm)
+#        kind=pipeline_create   56 197.7 -> 4 430.1 ns   med_delta -51 767.6 (-92.1%)
+#                                           base_minmax 1 801.8   6 of 6 rounds negative
+#        kind=pipeline_destroy     758.9 ->   356.2 ns   med_delta    -396.3 (-53.1%)
+#                                           base_minmax   259.6   5 of 6 rounds negative
+#      PC_PIPELINES=1500 PC_REPEATS=3, ROUNDS=4 (6 000 pipelines per arm)
+#        kind=pipeline_create  56 082.9 -> 8 191.5 ns    med_delta -47 895.4 (-85.4%)
+#                                           base_minmax   666.3   4 of 4 rounds negative
+#        kind=pipeline_destroy     956.4 ->   911.9 ns   med_delta      -4.5 (-4.7%)
+#                                           base_minmax   151.9   inside the floor
+#
+#    The same pair on the recording kinds, which must not move: the one kind that read outside its
+#    floor in the candidate round of 0090, re-taken alone on the release bytes -
+#      BENCH=../build/a740-cmd-cost-bench CCB_KIND=renderpass_dynamic ROUNDS=10
+#        med_delta -23.45 ns against a base_minmax of 101.6 -> inside the floor
+#      same command with the same library on both sides (control): -7.85 ns against 93.8
+#      (results/raw/p79/cmdcost-rpdyn/, cmdcost-rpdyn-ctl/)
+#
+#    The GPU row, scripts/gpu-clock-pin.sh on + scripts/run-ab-bench.sh, RP_CYCLES=64, ROUNDS=6,
+#    all 12 runs dominant_mhz=680 and below_top_pct=0.00 (results/raw/p79/frame-ab/):
+#      gpu_ns median 690 598.5 -> 691 718.0, +1 120 ns (+0.16%), floor 3 542 -> not a result
+#
+#    The GEM-object counts are quoted from the census arm of the composition record, not re-taken
+#    on these bytes: results/stack-0089-0090-composition.log (1 152 pipeline_draw_state_block
+#    objects on p78 and none on the stack; pipeline_suballoc 32 new / 4 096 KiB against 7 new /
+#    896 KiB; 9 GEM objects for the whole process on the stack).  A build carrying the counters is
+#    a diagnostic tree, and this release ships none of them.
+#
+# 6. What was NOT run on these bytes: a wide CTS family run of the kind gated before p77
+#    (462 181 cases), scripts/tile-resolve-gate.sh, the a740-rp-bench RP_CHECK=1 frame hashes, and
+#    any game.  No Android artefact was built for p79; the two patches touch code the Bionic build
+#    compiles, so an android-p79 would carry them with only a build behind it.
+#
+# 7. Post-publication check of the published assets.  Runs after the assets are on the release page,
+#    and its result is recorded in the commit that closes this release, not asserted here.  What it
+#    checks: both assets downloaded back and hashed against the staged hashes above; the zip's file
+#    list; the `.so` inside the zip hashed against the library hash; and the bundle's own
+#    HOW-TO-APPLY.txt loop applied to a clean tree at adb5358d556 with plain `git apply`, its
+#    resulting `git diff adb5358d556 | sha256sum` compared with the applied-diff hash this header
+#    carries.
+#    (result) Both were downloaded back from the release page and hashed: the zip to b6aa6bbec53f91ff8134dd7572311823e7510fbdd05a46f58c5c5e470c74ab91
+#    and the source bundle to 1d7f47168b3a23dbb0bf8cca07939e8ad3f1bcc5853dab189f139d1a881cd5a4, both
+#    equal to the staged files above; the zip holds exactly libvulkan_freedreno.so and meta.json;
+#    the .so inside it hashes to 3bb79edf70d79b108ef326cd376c6a7ddf122560ceafdb01318ca4ac40515dca.
+#    The bundle's own HOW-TO-APPLY.txt loop was run against a clean tree at adb5358d556 from the
+#    downloaded bundle: 52/52 patches pass plain `git apply` with no --3way and no fuzz, and the
+#    resulting `git diff adb5358d556 | sha256sum` is
+#    f1493e4d6cf84d5ea656deb12afae78a9049a603efd4d0d62062534e8f4d8fac with `git diff
+#    release-27.0.0-p79` empty - the number HOW-TO-APPLY.txt carries.
+#    Commands and raw output of every row above: the paths in this header.  To re-measure the CPU
+#    row: the two run-cmd-cost-ab.sh invocations in section 5.
