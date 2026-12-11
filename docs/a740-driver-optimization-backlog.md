@@ -1938,21 +1938,24 @@ builder also created one GEM object per graphics pipeline, which is candidate 00
   was attempted and refused by the clock rule (no candidate run reached 680 MHz in either
   attempt, `results/raw/bench/0087-s0/`, `0087-s0b/`); it is moot for identical streams.
 - **Gates so far.** Probe battery 27 of 28 (`results/raw/probe-battery-cand-0087.log`);
-  the one exit=1 is the known `a740-sparse-unbind-probe` enumeration transient, which
-  passes against both p77 and the candidate when run alone.  `git apply --check` against
+  the one exit=1 is `a740-sparse-unbind-probe` asking for one physical device and getting
+  `VK_INCOMPLETE` back when the host shows another one - the probe's bug, fixed later the
+  same day (`results/sparse-unbind-probe-vk-incomplete.log`).  `git apply --check` against
   `trees/release-27.0.0-p77` clean.  CTS 1.4.7 on the curated 953-case list: 572 Pass,
   381 NotSupported, 0 Failed (`results/raw/cts-953-cand-0087/`), the same split as the p77
   gate with no case changed.
-- **Shipped 2026-12-11 into the staged line `release-27.0.0-p78`** @ `fc650e50e8`, library
-  `d2d52c98319a...`, 50-patch stack.  Gates re-run on the release bytes (`results/test-p78-ship.log`):
-  battery 27 of 28 twice, and the same single failure now reproduced against the shipped p77 bytes
-  the same day (`results/raw/probe-battery-p77-rerun-20261211.log`), so it is the host enumeration,
-  not this patch; CTS 953 at 572/0/381 with no shared-case change against p77;
-  `cs-identity-check.sh` p77 vs p78 8/8, 8/8, 9/9; `rp6-vkd3d-sparse-test` 94 EXACT / 0 MISMATCH;
-  second clean build `out/p78-rebuild` hashing identical.  Cross-build A/B on the release pair
-  (`draw_bind_pipeline`, p77 against p78, no knob): medians -58.6 and -59.85 ns, 16/16 rounds
-  negative, base spread 26.0/28.6 ns; the unreachable kind `renderpass_draws` sits at +5.15 ns
-  inside its own 127.5 ns spread (`results/raw/cmd-cost/p78-cross-*`).  No assets published.
+- **Published 2026-12-11 as `27.0.0-devel-p78`**, line `release-27.0.0-p78` @ `fc650e50e8`, library
+  `d2d52c98319a...`, 50-patch stack, zip `3a3d0b54b29a...`, bundle `a915ca56a120...`.  Gates re-run on
+  the library extracted from the zip (`results/test-p78-ship.log`): battery 28 of 28, CTS 953 at
+  572/0/381 twice with no shared-case change against p77; on the same bytes in the build tree
+  `cs-identity-check.sh` p77 vs p78 8/8, 8/8, 9/9 and `rp6-vkd3d-sparse-test` 94 EXACT / 0 MISMATCH;
+  second clean build `out/p78-rebuild` hashing identical.  The two 27-of-28 rows and the one against
+  the shipped p77 bytes were the probe, not the driver and not a host transient: it asked for exactly
+  one physical device, so a second visible ICD makes the enumeration return `VK_INCOMPLETE`, which
+  `CHECK` reads as fatal (`results/sparse-unbind-probe-vk-incomplete.log`, probe fixed).  Cross-build
+  A/B on the release pair (`draw_bind_pipeline`, p77 against p78, no knob): medians -58.6 and -59.85
+  ns, 16/16 rounds negative, base spread 26.0/28.6 ns; the unreachable kind `renderpass_draws` sits at
+  +5.15 ns inside its own 127.5 ns spread (`results/raw/cmd-cost/p78-cross-*`).
 
 What generalises:
 

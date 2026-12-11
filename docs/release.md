@@ -1331,6 +1331,8 @@ battery.
 
 ## Provenance of `27.0.0-devel-p78` (published 2026-12-11)
 
+https://github.com/keks2293/turnip-patches/releases/tag/27.0.0-devel-p78
+
 The p77 stack plus exactly one patch, `0087`: a graphics bind builds its `CP_SET_DRAW_STATE`
 packet entry by entry - a header, the ten program-owned groups, one entry per dynamic group
 `pipeline->set_state_mask` names (20 entries, 61 dwords for the pipelines these vehicles build) -
