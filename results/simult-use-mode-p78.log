@@ -1,0 +1,118 @@
+What `VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT` costs a rendered frame, and which decision pays it (p78, 2026-12-11)
+
+The lead came out of the visibility-pool census: shape 5 with the flag read 5 592 812 -> 6 939 895
+`gpu_ns`, one unpinned run per side (`results/vis-pool-census-p78.log` sec. 4).  Unpinned runs price
+nothing, so the pair was re-run pinned, and then separated into the two things it could be: the machinery
+the flag buys, and the render-mode decision the flag cancels.
+
+One library on both arms: `out/p78`, `d2d52c98319a400dbdc5ed9a471d1b94c62d9588fd10fb9fc5773d2123340780`,
+the shipped p78 bytes.  Only the environment differs, so this is not a build A/B - it is one driver
+behaving differently depending on a bit the client set in `VkCommandBufferInheritanceInfo`.  Vehicle
+`tests/a740-rp-bench.c`; `RP_SIMULT_USE=1` sets `VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT` on every
+command buffer through `cb_begin_flags()`, and the bench prints what it used
+(`cb_begin_flags=4 simult_use=1`).  Clocks pinned for every run (`scripts/gpu-clock-pin.sh on`, 680 MHz;
+every round's `gpu_clock` line reads `dominant_mhz=680`), ABBA order, 6 paired rounds per pair.  Raw:
+`results/raw/simult-use-ab/`.
+
+## 1. The flag costs nothing where the driver does not bin, and 24% where it does
+
+| pair | shape / extent | no flag | with flag | median delta | base minmax | candidate minmax | sign |
+|---|---|---|---|---|---|---|---|
+| `shape0` | 0, 1600x900, 64 cycles | 690 546 | 690 103 | **-703** (-0.10%) | 1 198 | 1 355 | 4/6 negative - inside |
+| `shape5` | 5, 1600x900, 64 cycles | 5 592 473 | 6 967 421 | **+1 374 869** (+24.58%) | 2 084 | 330 834 | 6/6 positive |
+| `shape5-1920` | 5, 1920x1080, 32 cycles | 5 601 405 | 6 963 853 | **+1 361 744** (+24.31%) | 7 448 | 155 157 | 6/6 positive |
+
+Shape 0 is the control: five passes per command buffer, nothing to bin, and the flag moves nothing inside
+its own 1 198 ns floor.  Shape 5 is sixteen render-pass identities with distinct attachment images, the
+shape that bins; there the flag costs 1.36-1.37 ms of a 5.60 ms frame, outside a base spread of 2 084 ns,
+in every round of both pairs.
+
+## 2. Which part pays: the decision, not the machinery
+
+`tu_autotune.cc:2305` returns before the algorithm dispatch for any command buffer carrying the bit:
+
+    if (simultaneous_use)
+       return forced("VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT", default_mode);
+
+with `default_mode = render_mode::SYSMEM` (`tu_autotune.cc:2244`).  The flag therefore does not only
+describe the command buffer, it cancels the mode decision, and on this shape SYSMEM is the slower answer.
+Three pinned pairs separate the two effects.
+
+| pair | arms | base | candidate | median delta | base minmax | sign |
+|---|---|---|---|---|---|---|
+| `shape5-sysmem` | `TU_AUTOTUNE_ALGO=prefer_sysmem` both sides, flag moved | 7 048 853 | 7 028 228 | **-9 245** (-0.13%) | 312 917 | 3/6 - inside |
+| `shape5-gmem` | `TU_AUTOTUNE_ALGO=prefer_gmem` both sides, flag moved | 5 869 661 | 6 961 666 | **+1 092 786** (+18.62%) | 28 073 | 6/6 positive |
+| `shape5-gmem-vs-sysmem` | mode only, flag off on both sides | 5 859 010 (GMEM) | 6 845 676 (SYSMEM) | **+990 103** (+16.90%) | 16 770 | 6/6 positive |
+
+Read together:
+
+* **The machinery is free.**  With SYSMEM forced on both arms, toggling only the flag moves -9 245 ns
+  inside a 312 917 ns spread.  That covers everything the bit actually buys: the vis-stream patchpoints
+  resolved at submit for a simultaneous-use command buffer (`tu_queue.cc:236`-`246`,
+  `get_vis_stream_patchpoint_cs`), and the `visibility stream` object leaving the process census - under
+  SYSMEM there is no binning, so `vsc_size` is 0 and `resolve_vis_stream_patchpoints` returns at `:176`
+  (`results/vis-pool-census-p78.log` sec. 3).  This control bounds the machinery well under 0.3 ms, and
+  the pair that does move anything moves it by 1.37 ms, seven times the bound.
+* **The flag outranks an explicit request.**  With `prefer_gmem` on both arms, moving only the flag costs
+  +1 092 786 ns: the early return sits above the algorithm dispatch, so the flag arm is a SYSMEM arm even
+  for a caller that asked for GMEM.  There is no environment way out of the decision today.
+* **The mode alone is worth +990 103 ns (+16.90%)**, 6/6 rounds the same sign, and that is 72% of the
+  flag's +1 374 869.  The remaining 385 000 ns is the gap between the autotuner's mixed answer (5 592 473)
+  and one mode forced for all sixteen identities (5 859 010) - the tuner answers per identity and is
+  266 537 ns better than forcing GMEM everywhere.
+
+The ladder, one library, 1600x900 shape 5, pinned, medians:
+
+    autotuned default, no flag        5 592 473
+    prefer_gmem, no flag              5 859 010
+    prefer_sysmem, no flag            6 845 676
+    any algo, flag on            6 961 666 .. 6 967 421
+
+## 3. Why the return is there, and what a change would have to respect
+
+The comment above the return states the reason (upstream, unchanged on this line): for a
+`SIMULTANEOUS_USE` command buffer the autotuner's results would have to be allocated in GPU memory at
+submit time and copied, and history entries processed at submit time would race - the CPU may not have
+processed the results of an earlier submission while a second submission of the same command buffer sits
+on the queue.  What that reason describes is the tuner that *learns*: the `rp_history` node, the
+`rp_entry` attached to the pass (`cb_ctx.attach_rp_entry`, `tu_autotune.cc:2499`), the pair of
+`CP_EVENT_WRITE7` that feeds the samples counter, and the submit-time fence.  The refusal skips all of
+them, and it also skips the decision: `config.is_enabled(algorithm::BANDWIDTH)` is never consulted, and
+`bandwidth_algo::model()` (`tu_autotune.cc:1287`) needs none of that machinery - its inputs are the render
+pass, its framebuffer, its render areas, the draw state collected so far and the tile count, all of them
+in front of the driver before any history is read.  Two neighbouring fast paths already answer that way:
+the no-draws path (`:2368`) and the unsampled path 0086 added (`:2455`), both of which call `model()` with
+`mean_samples` at 0 and return without an entry.
+
+What is not free about answering a simultaneous-use command buffer from the model: with
+`mean_samples` at 0 the read-modify-write credit `C = MIN2(2 * (mean_samples - pixels) * rmw_per_sample, D)`
+is zero, and that credit is exactly what 0057/0058 made the tiled path win for a blended pass - so the
+model without the counter answers like a tuner that cannot see overdraw.  That is the open question, and it
+is measurable: the answer this candidate would produce for the sixteen shape-5 identities, against the
+measured optima in `results/rp-mode-map.log`, is what decides whether answering is a win or a second wrong
+answer.  Nothing in this file claims it is.
+
+## 4. Scope, and what this does not say
+
+* A client that sets the bit - some emulators, several engines, and any `vkCmdExecuteCommands`-heavy
+  re-user of a primary buffer - gets the driver's slower mode on a shape where the two modes differ by
+  16.9%, and cannot ask out of it with either `TU_AUTOTUNE_ALGO` value.
+* The percentage belongs to this shape.  `results/rp-mode-map.log` measures how much the mode gap depends
+  on area and draw count, including cells where SYSMEM is 7-116% faster, so a different workload's price
+  is its own mode gap, not 24%.  What carries over is the mechanism, which is code.
+* The candidate arms of section 2 are the flag machinery plus whatever mode the driver picked; they bound
+  the machinery, they do not price a patch, and no patch is claimed or measured here.
+* One host, one a740, 680 MHz pinned, `gpu_ns` from the bench's own timestamps.  No FPS anywhere.
+
+## 5. Reproduce
+
+    scripts/gpu-clock-pin.sh on
+    for side in 0 1; do
+      RP_SHAPE=5 RP_CYCLES=64 RP_SIMULT_USE=$side build/a740-rp-bench   # one .so, out/p78
+    done                                                # ABBA, 6 rounds
+    scripts/gpu-clock-pin.sh off
+
+Each pair's environment lines are the first lines of its raw file:
+`results/raw/simult-use-ab/shape0.txt`, `shape5.txt`, `shape5-1920.txt`, `shape5-gmem.txt`,
+`shape5-sysmem.txt`, `shape5-gmem-vs-sysmem.txt`.  A pair whose rounds do not read `dominant_mhz=680` is a
+cold run and is discarded, which is the rule that voided two earlier attempts at this measurement.
