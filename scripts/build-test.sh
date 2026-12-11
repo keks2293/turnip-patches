@@ -53,6 +53,12 @@ gcc -O2 -Wall -o /out/a740-depth-clear-mips-probe a740-depth-clear-mips-probe.c 
 gcc -O2 -Wall -o /out/a740-sparse-layout-gate-probe a740-sparse-layout-gate-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-lrz-tile-probe a740-lrz-tile-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-rp-bench a740-rp-bench.c -lvulkan
+# A secondary command buffer begun with pInheritanceInfo = NULL: the spec allows
+# it, and tu_BeginCommandBuffer reads the struct for every secondary behind an
+# assert that NDEBUG removes (results/secondary-cb-autotune-p78.log sec. 5).  The
+# handler names the module and symbol of the faulting pc, so the crash is
+# attributed rather than assumed.
+gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-sec-inherit-probe a740-sec-inherit-probe.c -lvulkan -ldl
 # The per-command-buffer boundary bench (backlog "Per-frame work census" open item 2): N small
 # command buffers per cycle, one render pass each, so the slope in N is the CB boundary cost and
 # not the payload.  No shaders.

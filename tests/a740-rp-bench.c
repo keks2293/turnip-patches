@@ -353,6 +353,9 @@ struct Ctx {
    bool timestamps;
    VkCommandPool pool;
    VkCommandBuffer cb;
+   /* RP_SECONDARY=1: the cycle's passes go here, and c.cb executes them.  NULL
+    * otherwise, which is what the cycle loop tests. */
+   VkCommandBuffer cb_sec;
    VkQueryPool query;
    uint32_t alloc_count;
 
@@ -513,19 +516,53 @@ env_u32(const char *name, uint32_t dflt)
    return x ? (uint32_t) x : dflt;
 }
 
-/* RP_SIMULT_USE=1 records the cycle's command buffer with
- * VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT.  That flag is what makes the
- * driver write the visibility-stream patchpoints on the GPU instead of patching
- * them on the CPU (tu_queue.cc:238), which is the only route to
- * dev->vis_stream_suballocator (tu_queue.cc:126-145) - the pool a command-buffer
- * reuse candidate would have to be measured on.  The cycle loop waits the queue
- * before resetting, so re-recording one buffer stays legal.
+/* RP_SIMULT_USE picks the usage flags the probe records with, and how many of
+ * its command buffers carry VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT:
+ *
+ *   0  no command buffer carries the flag.
+ *   1  every command buffer carries it, which is what the visibility-stream
+ *      census ran (results/vis-pool-census-p78.log).  Note what it also does:
+ *      a buffer with the flag never reaches the autotuner's mode dispatch
+ *      (tu_autotune.cc:2305 returns SYSMEM before it), so on a shape that bins
+ *      the flag removes the binning - the visibility stream then measures
+ *      absent and the patchpoint pool is never reached (results/simult-use-mode-p78.log
+ *      prices that switch at +24.58% of a shape-5 frame).
+ *   2  only the primary carries it, and the cycle's passes are recorded in a
+ *      plain secondary (RP_SECONDARY=1).  The secondary keeps the mode decision,
+ *      so the passes bin, and the primary's vsc_size and vis-stream patchpoints
+ *      are inherited from it (tu_cmd_buffer.cc:6878).  That is the combination
+ *      the census could not produce: a binned render pass inside a
+ *      simultaneous-use submission, which is what sends
+ *      resolve_vis_stream_patchpoints through get_vis_stream_patchpoint_cs and
+ *      dev->vis_stream_suballocator (tu_queue.cc:101-158, :236-262).
+ *
+ * The cycle loop waits the queue before resetting, so re-recording one buffer
+ * stays legal with any of these.
  */
 static VkCommandBufferUsageFlags
 cb_begin_flags(void)
 {
-   return env_u32("RP_SIMULT_USE", 0)
+   return env_u32("RP_SIMULT_USE", 0) != 0
       ? VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT : 0;
+}
+
+/* The flags of the cycle's secondary, for RP_SECONDARY=1.  RP_SIMULT_USE=1 flags
+ * it too (and then it does not bin); RP_SIMULT_USE=2 leaves it plain, which is
+ * the arm that bins inside a flagged primary. */
+static VkCommandBufferUsageFlags
+sec_begin_flags(void)
+{
+   return env_u32("RP_SIMULT_USE", 0) == 1
+      ? VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT : 0;
+}
+
+/* RP_SECONDARY=1 records each cycle's passes into a secondary command buffer and
+ * has the primary execute it.  Alone it only changes how the command stream is
+ * assembled; combined with RP_SIMULT_USE=2 it is the route described above. */
+static int
+secondary_mode(void)
+{
+   return (int) env_u32("RP_SECONDARY", 0) ? 1 : 0;
 }
 
 /* Draws for pass index `pass`: RP_DRAWS_LIST where given (repeating its last
@@ -1334,6 +1371,70 @@ report(const char *name, uint64_t *vals, uint32_t n)
    free(s);
 }
 
+/* Record one cycle and close whatever command buffers it used.  Without
+ * RP_SECONDARY this is exactly the sequence the probe always ran.  With it, the
+ * passes go into the secondary and the primary only executes them, which keeps
+ * the mode decision (and so the binning) in the secondary while the primary's
+ * usage flags decide whether the driver patches the visibility stream on the CPU
+ * or on the GPU.  The two timestamp items stay in the primary either way, so
+ * gpu_ns keeps the same meaning on both arms. */
+static void
+record_cycle_closed(struct Ctx *c, const struct Env *e, uint32_t cycle)
+{
+   if (!c->cb_sec) {
+      CHECK(vkBeginCommandBuffer(c->cb, &(VkCommandBufferBeginInfo) {
+         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      .flags = cb_begin_flags(),
+      }));
+      if (c->timestamps)
+         vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, c->query,
+                             0);
+      record_cycle(c, e, cycle);
+      if (c->timestamps)
+         vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                             c->query, 1);
+      CHECK(vkEndCommandBuffer(c->cb));
+      return;
+   }
+
+   VkCommandBuffer prim = c->cb;
+   c->cb = c->cb_sec;
+   /* pInheritanceInfo is optional by the spec when the secondary does not
+    * continue a render pass, and turnip dereferences it for every secondary
+    * anyway (tu_cmd_buffer.cc: tu_BeginCommandBuffer reads
+    * pInheritanceInfo->pipelineStatistics right after its NDEBUG-compiled-out
+    * assert), so the probe passes one.  That crash is recorded in
+    * results/vis-pool-binned-p78.log; it is not what this probe measures. */
+   VkCommandBufferInheritanceInfo inh = {
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO,
+      .renderPass = VK_NULL_HANDLE,
+      .subpass = 0,
+      .occlusionQueryEnable = VK_FALSE,
+      .queryFlags = 0,
+      .pipelineStatistics = 0,
+   };
+   CHECK(vkBeginCommandBuffer(c->cb, &(VkCommandBufferBeginInfo) {
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      .flags = sec_begin_flags(),
+      .pInheritanceInfo = &inh,
+      }));
+   record_cycle(c, e, cycle);
+   CHECK(vkEndCommandBuffer(c->cb));
+   c->cb = prim;
+
+   CHECK(vkBeginCommandBuffer(c->cb, &(VkCommandBufferBeginInfo) {
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      .flags = cb_begin_flags(),
+      }));
+   if (c->timestamps)
+      vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, c->query, 0);
+   vkCmdExecuteCommands(c->cb, 1, &c->cb_sec);
+   if (c->timestamps)
+      vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                          c->query, 1);
+   CHECK(vkEndCommandBuffer(c->cb));
+}
+
 int
 main(void)
 {
@@ -1468,6 +1569,15 @@ main(void)
       .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
       .commandBufferCount = 1,
    }, &c.cb));
+
+   if (secondary_mode()) {
+      CHECK(vkAllocateCommandBuffers(c.dev, &(VkCommandBufferAllocateInfo) {
+         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+         .commandPool = c.pool,
+         .level = VK_COMMAND_BUFFER_LEVEL_SECONDARY,
+         .commandBufferCount = 1,
+      }, &c.cb_sec));
+   }
 
    if (c.timestamps)
       CHECK(vkCreateQueryPool(c.dev, &(VkQueryPoolCreateInfo) {
@@ -1895,12 +2005,7 @@ skip_static:
    }
 
    /* First recording, so nothing cold lands inside the measured window. */
-   CHECK(vkBeginCommandBuffer(c.cb, &(VkCommandBufferBeginInfo) {
-      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-   .flags = cb_begin_flags(),
-   }));
-   record_cycle(&c, &e, 0);
-   CHECK(vkEndCommandBuffer(c.cb));
+   record_cycle_closed(&c, &e, 0);
 
    uint64_t *cpu = calloc(e.cycles, sizeof(*cpu));
    uint64_t *gpu = calloc(e.cycles, sizeof(*gpu));
@@ -1918,20 +2023,11 @@ skip_static:
          vkResetQueryPool(c.dev, c.query, 0, 2);
 
       CHECK(vkResetCommandBuffer(c.cb, 0));
+      if (c.cb_sec)
+         CHECK(vkResetCommandBuffer(c.cb_sec, 0));
       memset(&t_acc, 0, sizeof(t_acc));
       uint64_t t0 = now_ns();
-      CHECK(vkBeginCommandBuffer(c.cb, &(VkCommandBufferBeginInfo) {
-         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-      .flags = cb_begin_flags(),
-      }));
-      if (c.timestamps)
-         vkCmdWriteTimestamp(c.cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, c.query,
-                             0);
-      record_cycle(&c, &e, i);
-      if (c.timestamps)
-         vkCmdWriteTimestamp(c.cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                             c.query, 1);
-      CHECK(vkEndCommandBuffer(c.cb));
+      record_cycle_closed(&c, &e, i);
       /* Record-only wall time. The PS items are record-time work, so their share
        * has to be taken of this, not of the submit+wait total below - in a game
        * the queue is not drained after every frame, so most of sync_ns is an
@@ -2004,8 +2100,10 @@ skip_static:
    /* Its own line: the device= line is parsed by scripts, and this is only
     * bookkeeping about how the command buffer was recorded.
     */
-   printf("cb_begin_flags=%u simult_use=%d\n", cb_begin_flags(),
-          cb_begin_flags() == VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT);
+   printf("cb_begin_flags=%u simult_use=%d secondary=%d sec_flags=%u\n",
+          cb_begin_flags(),
+          cb_begin_flags() == VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT,
+          secondary_mode(), sec_begin_flags());
    report("cpu_ns", cpu, e.cycles);
    report("record_ns", rec, e.cycles);
    report("sync_ns", sync, e.cycles);

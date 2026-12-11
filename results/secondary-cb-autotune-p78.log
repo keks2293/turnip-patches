@@ -1,0 +1,163 @@
+A secondary command buffer loses the autotuner's learning, and that costs 22.9% of a binning frame (A740, 2026-12-11)
+
+Found while building the workload `results/vis-pool-census-p78.log` sec. 3 says was never produced - a
+binned render pass inside a simultaneous-use submission.  Producing it needed a second command buffer, and
+the second command buffer turned out to change the render mode by itself.
+
+Two arms, one library: `out/p78`, `d2d52c98319a400dbdc5ed9a471d1b94c62d9588fd10fb9fc5773d2123340780`, the
+shipped p78 bytes; only the environment differs.  Vehicle `tests/a740-rp-bench.c`, extended in this record:
+
+* `RP_SECONDARY=1` records each cycle's passes into a secondary command buffer and has the primary execute
+  it.  Without it the probe records into the primary exactly as before.  The two timestamp items stay in the
+  primary, so `gpu_ns` means the same thing on both arms.
+* `RP_SIMULT_USE` now has three values: 0 no buffer carries
+  `VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT`, 1 every buffer does (what the vis census ran), 2 only the
+  primary does.  Value 2 is what decouples the flag from the mode decision: the mode is decided where the
+  pass is recorded - in the plain secondary - while the submit's primary carries the flag.
+
+Clocks pinned at 680 MHz for every A/B (`scripts/gpu-clock-pin.sh on`, each round reads
+`dominant_mhz=680`), ABBA, 6 paired rounds, `scripts/run-ab-bench.sh`.  Raw: `results/raw/sec-ab/`.
+
+## 1. The pixel gate first
+
+`RP_CHECK=1` on shape 0, which is the shape whose attachments the probe hashes: all six hashes are identical
+between `RP_SECONDARY=0` and `RP_SECONDARY=1` (`gbuf0 35a3d37fbdeffb83`, `gbuf1 69289b1c7aeb7903`,
+`gbuf2 be77608c76ae7683`, `gbuf3 bb398adb6b9fb383`, `light 0d302a846f81fd83`,
+`tonemap db72e70917320b83`).  Moving the recording into a secondary does not change what is rendered.
+
+## 2. The mode changes anyway, and the autotuner explains it
+
+Four shape-5 identities, three measured cycles plus the cold one, on the logging build
+(`out/diag-autotune-log`, the p78 tip plus `24b60d473e4`, logging only):
+
+    recorded directly:   2a2b179e3828  3x selecting SYSMEM, then 1x selecting GMEM
+    recorded in a secondary: c5a4903b65be, 2a2b179e3828, 7a581b27fa5f, 1cb1bbf80544  -> SYSMEM in every record
+
+The identity that warms into GMEM when recorded directly never warms at all in a secondary.  The reason is in
+the submit path, not in the mode code: `tu_autotune::on_submit` walks the command buffers the submit was
+given (`tu_queue.cc:502`, then `tu_autotune.cc:2023` and `:2038`) and hands *their* `autotune_ctx.batch` to
+the queue for processing.  A secondary is not in that list - it is executed by the primary, and the merge in
+`tu_CmdExecuteCommands` copies command streams and visibility-stream patchpoints
+(`tu_cmd_buffer.cc:6878`) but never the autotune batch.  The entries the secondary recorded are therefore
+never read, and `vkResetCommandBuffer` drops the context that held them (`tu_cmd_buffer.cc:4629`).  The
+`CP_EVENT_WRITE7` pair is still emitted into the merged command stream, so the GPU pays for a counter whose
+result nobody collects, and `mean_samples` stays 0 forever: the estimator answers as if nothing was sampled.
+
+## 3. The price, pinned clocks, one library
+
+| pair | arms | baseline | candidate | median delta | floor | verdict |
+|---|---|---|---|---|---|---|
+| `s5-1600` | shape 5, 1600x900, 64 cycles; recorded directly vs in a secondary | 5 592 734 | 6 874 712 | **+1 281 978 (+22.92%)** | 107 031 (candidate's own spread) | 11.98x, priced |
+| `s0-1600` | shape 0, same knob - the shape that bins nothing | 689 739 | 691 327 | +1 588 (+0.23%) | 1 042 | 1.52x, the secondary itself is near-free |
+| `s5-1600-gmem-vispool` | both arms secondary and `TU_AUTOTUNE_ALGO=prefer_gmem`; only the primary's flag differs | 5 870 338 | 5 874 791 | +4 453 (+0.08%) | 6 510 | inside the floor, not a result |
+
+The secondary arm's 6 874 712 sits on the forced-SYSMEM rung of the mode ladder in
+`results/simult-use-mode-p78.log` sec. 2 (6 845 676 for SYSMEM everywhere, 5 859 010 for GMEM everywhere,
+5 592 473 for the tuner's mixed answer).  So the whole +1.28 ms is the mode, not the extra command-buffer
+indirection - which is what the shape-0 control and the `prefer_gmem` pair both say independently.
+
+`TU_AUTOTUNE_ALGO=prefer_gmem` recovers it: 5 870 338 with the algorithm pinned, against 6 874 712 with the
+blind tuner.  That is an escape hatch for a user, not a fix - it applies to every pass, including the ones
+where SYSMEM measures faster.
+
+## 4. The visibility-stream pool, in the combination the census could not reach
+
+Counting arm `out/diag-0089-bo2` (the ship line plus the GEM census and suballocator counters of
+`patches/diag/0036`), shape 5, 64 cycles, core 3, one run per arm; raw
+`results/raw/vis-pool-binned/<arm>.{out,err}`.  The pool at `tu_queue.cc:101-158` is entered only for a
+command buffer that carries the flag *and* has a visibility stream, so the arm that produces it is
+`RP_SECONDARY=1 RP_SIMULT_USE=2` with the passes actually binned:
+
+| arm | `vis_stream_suballoc` | `visibility stream` object | `gpu_ns` median |
+|---|---|---|---|
+| recorded directly, no flag | none | new=1, 648 KiB | 5 593 072 |
+| recorded directly, flagged | none | none | 6 832 603 |
+| secondary, no flag | none | none | 6 826 406 |
+| secondary, flagged primary | none | none | 6 835 728 |
+| secondary, no flag, `prefer_gmem` | none | new=1, 648 KiB | 5 872 656 |
+| **secondary, flagged primary, `prefer_gmem`** | **new=22, 88 KiB, close=21, 84 KiB** | new=1, 648 KiB | 5 874 218 |
+| recorded directly, flagged, `prefer_gmem` | none | none | 6 936 666 |
+
+What the rows say:
+
+* The pool is reached exactly once - the arm where the passes bin and the submitted buffer carries the flag.
+  22 suballocated objects over 64 submits, 88 KiB, 21 of them closed again.
+* It is not churn a wider cache could avoid: `suballoc-diag` for that pool reads
+  `hit=0 too_small=0 rollover=21 slot_full_lost=0 slot_full_KiB=0 live_ref=126` and the run reports
+  `ceiling_of_wider_cache=0 reclaimable_KiB=0`.  Every object is live; the 21 are the pool filling, which no
+  reuse policy removes.  P3's vis-pool half stays closed, now in the combination rather than around it.
+* The cost of that machinery is inside its floor: the last A/B of sec. 3 holds the mode GMEM on both arms and
+  moves +4 453 ns against a 6 510 ns spread.
+* Two rows are the mode story again: the flagged *recording* buffer stays SYSMEM even with
+  `TU_AUTOTUNE_ALGO=prefer_gmem` (6 936 666, no binning, pool untouched - the refusal at
+  `tu_autotune.cc:2305` sits above the algorithm dispatch, as `results/blind-mode-vs-simult-use-p78.log`
+  showed), and an unflagged secondary is also un-binned (6 826 406, no `visibility stream` object) because of
+  section 2.
+
+## 5. A crash found on the way, not measured
+
+`tu_BeginCommandBuffer` dereferences `pBeginInfo->pInheritanceInfo` for every secondary: the guard above it
+is `assert(pBeginInfo->pInheritanceInfo)` (`tu_cmd_buffer.cc:4793`), which NDEBUG removes, and the reads at
+`:4796` (`->pipelineStatistics`) and `:4799` (`->occlusionQueryEnable`) run unconditionally.  The spec makes
+`pInheritanceInfo` optional and "ignored" when the secondary does not continue a render pass, so
+`vkBeginCommandBuffer` with `pInheritanceInfo = NULL` on a secondary is legal and this build segfaults on it.
+
+First evidence was a coredump of this probe, which resolved no symbols; the attribution is now made by
+`tests/a740-sec-inherit-probe.c` (new, added to `scripts/build-test.sh`), which calls exactly that
+`vkBeginCommandBuffer(secondary, flags=0, pInheritanceInfo=NULL)` and installs a `SIGSEGV` handler that prints
+the faulting pc and module from `dladdr`.  Raw: `results/raw/secondary-cb-autotune/`
+(`probe-{p78,stock27}.{out,err}`, `objdump-fault-site.txt`).  Both arms fault identically:
+
+    p78      rc=139  si_addr=0x30  pc_offset=0x158a14  out/p78/libvulkan_freedreno.so
+    stock27  rc=139  si_addr=0x30  pc_offset=0x14f054  out/stock27/libvulkan_freedreno.so
+
+and `objdump -d` of both offsets, inside `tu_BeginCommandBuffer` (p78: the function starts at `0x158960`, so the
+faulting pc `0x158a14` is `+0xb4`; stock27: the function starts at `0x14efa0`, the pc `0x14f054` is also
+`+0xb4`), shows the same instructions at the faulting pc:
+
+    ldr x3, [x20, #24]        # x3 = pBeginInfo->pInheritanceInfo  (NULL)
+    ldr w1, [x3, #48]         # <- faults here, si_addr = 0x30
+    str w1, [x19, #6436]
+    ldr w1, [x3, #40]
+
+So the fault is a load of a member at offset 48 of a NULL `pInheritanceInfo`, inside `tu_BeginCommandBuffer`,
+and stock Mesa 27 faults at the same instruction: **this is not a regression of this line.**  The probe's exit
+codes are in its header (0 accepted, 1 rejected with a VkResult, 139 faulted).  A null-check, or treating NULL
+as a zeroed struct the way the spec says, is a one-line fix upstream; no candidate number is spent on it here
+and no price is claimed.  The probe in sections 2-4 passes an inheritance struct, so nothing measured there
+depends on that behaviour.
+
+## 6. What follows, and what is not claimed
+
+* The ceiling for making the autotuner work for secondaries is the `s5-1600` pair: 1 281 978 ns, 18.6% of the
+  secondary arm's 6 874 712, on this shape.  The shape number is not a constant - the mode gap depends on
+  area and draw count (`results/rp-mode-map.log` has cells where SYSMEM is 7-116% faster).
+* The fix shape is to hand the executed secondaries' autotune batches to the queue at submit (the merge at
+  `tu_cmd_buffer.cc:6878` already transfers `vsc_size`, so the plumbing exists) - or to keep one batch per
+  primary and let secondaries write into it.  Both have to respect the same race the simultaneous-use refusal
+  names: one secondary executed by several primaries in flight.  Nothing here prices either.
+* No client of this driver measured in this repository is shown to record passes in secondary command
+  buffers.  D3D-on-Vulkan layers are the plausible users; that is not established by these runs.
+* `RP_SECONDARY=1` without the mode question costs +1 588 ns of a 689 739 ns frame - just outside its own
+  floor, and 0.23%.
+
+## 7. Reproduce
+
+    scripts/gpu-clock-pin.sh on
+    # the mode price
+    BENCH=../build/a740-rp-bench BASE_ICD=../out/p78/freedreno_icd.hostout.json \
+      CAND_ICD=../out/p78/freedreno_icd.hostout.json \
+      BASE_ENV="RP_SHAPE=5 RP_CYCLES=64 RP_SECONDARY=0" \
+      CAND_ENV="RP_SHAPE=5 RP_CYCLES=64 RP_SECONDARY=1" \
+      ROUNDS=6 OUTDIR=results/raw/sec-ab/s5-1600 scripts/run-ab-bench.sh
+    # the vis pool, in the combination
+    taskset -c 3 VK_DRIVER_FILES=out/diag-0089-bo2/freedreno_icd.hostout.json \
+      RP_SHAPE=5 RP_CYCLES=64 RP_SECONDARY=1 RP_SIMULT_USE=2 TU_AUTOTUNE_ALGO=prefer_gmem \
+      build/a740-rp-bench
+    # the secondary pInheritanceInfo fault (section 5); rc 139 = it faults
+    VK_DRIVER_FILES=out/p78/freedreno_icd.hostout.json build/a740-sec-inherit-probe
+    VK_DRIVER_FILES=out/stock27/freedreno_icd.hostout.json build/a740-sec-inherit-probe
+    scripts/gpu-clock-pin.sh off
+
+The bench's own line `cb_begin_flags=4 simult_use=1 secondary=1 sec_flags=0` in every raw log says which arm
+produced it.
