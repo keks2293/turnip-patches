@@ -1,0 +1,233 @@
+A command buffer that executes a secondary hands its autotune batch to the queue
+
+tu_autotune::on_submit hands the queue the entry batch of each command buffer the
+submit was given.  A secondary is not in that list: tu_CmdExecuteCommands merges
+its command streams and its visibility-stream patchpoints and copies vsc_size,
+but nothing carries its batch.  So the CP_EVENT_WRITE7 pair the secondary emitted
+is still executed - it sits in the merged stream - while the entries describing
+what it measured are never read, and the reset that follows drops the context
+that held them.  mean_samples stays 0 forever and the bandwidth estimator answers
+as if nothing was ever sampled, for every pass recorded in a secondary.  On
+A740 that is +1 281 978 ns (+22.92%) of a binning frame, the whole of it the
+render mode: the arm lands on the forced-SYSMEM rung of the mode ladder while the
+same passes recorded directly warm into GMEM (results/secondary-cb-autotune-p78.log).
+
+Carry the batch across the merge.  cmd_buf_ctx gains a list of the batches of the
+secondaries it executes; tu_CmdExecuteCommands appends the secondary's own batch
+and the ones it took over from secondaries of its own, so a nested chain reaches
+the queue; on_submit assigns those batches the submit's fence - the GPU writes
+their results inside this submit, because the secondary's stream is part of this
+command buffer's stream - and then clears the list, so a second submit cannot hand
+the same already-read batch over again.  A batch already active is skipped: one
+secondary executed by two primaries in the same submit has its results taken by
+the first handover.
+
+The simultaneous-use race is refused rather than solved, matching the rule the
+autotuner already states for a primary: get_optimal_mode returns the default mode
+for a command buffer recorded with VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT,
+and adopt_secondary_batches skips such a secondary, so its entries never reach a
+queue that could read them twice or read them while the GPU is still writing.
+
+Generated-by: LLM
+
+
+Evidence: results/secondary-cb-autotune-0091.log
+Source base: fc650e50e8 (release-27.0.0-p78).  Built as git-9954a71159.
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index e93c4717db8..0fd946e3da4 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -2020,11 +2020,20 @@ tu_autotune::on_submit(struct tu_cmd_buffer **cmd_buffers, uint32_t cmd_buffer_c
+ 
+    bool has_results = false;
+    for (uint32_t i = 0; i < cmd_buffer_count; i++) {
+-      auto &batch = cmd_buffers[i]->autotune_ctx.batch;
+-      if (batch->requires_processing()) {
++      auto &ctx = cmd_buffers[i]->autotune_ctx;
++      if (ctx.batch->requires_processing()) {
+          has_results = true;
+          break;
+       }
++      /* A secondary's entries are reachable here only through the primary that executes it. */
++      for (const auto &secondary : ctx.secondary_batches) {
++         if (secondary->requires_processing() && !secondary->active) {
++            has_results = true;
++            break;
++         }
++      }
++      if (has_results)
++         break;
+    }
+    if (!has_results)
+       return nullptr; /* No results to process, return early. */
+@@ -2035,19 +2044,40 @@ tu_autotune::on_submit(struct tu_cmd_buffer **cmd_buffers, uint32_t cmd_buffer_c
+    for (uint32_t i = 0; i < cmd_buffer_count; i++) {
+       /* Transfer the entries from the command buffers to the active queue. */
+       struct tu_cmd_buffer *cmdbuf = cmd_buffers[i];
+-      auto &batch = cmdbuf->autotune_ctx.batch;
+-      if (!batch->requires_processing())
+-         continue;
++      auto &ctx = cmdbuf->autotune_ctx;
++      auto &batch = ctx.batch;
++      if (batch->requires_processing()) {
++         batch->assign_fence(new_fence);
++         if (cmdbuf->usage_flags & VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT) {
++            /* If the command buffer is one-time submit, we can move the batch directly into the active batches, as it
++             * won't be used again. This would lead to it being deallocated as early as possible.
++             */
++            active_batches.push_back(std::move(batch));
++         } else {
++            active_batches.push_back(batch);
++         }
++      }
+ 
+-      batch->assign_fence(new_fence);
+-      if (cmdbuf->usage_flags & VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT) {
+-         /* If the command buffer is one-time submit, we can move the batch directly into the active batches, as it
+-          * won't be used again. This would lead to it being deallocated as early as possible.
+-          */
+-         active_batches.push_back(std::move(batch));
+-      } else {
+-         active_batches.push_back(batch);
++      /* The batches adopted from the secondaries this command buffer executes.  Their entries
++       * were written by the GPU inside this submit - the secondary's command stream, counter
++       * pair included, sits in this command buffer's stream - so they take this submit's fence,
++       * and the fence that on_submit() appends to the submit covers them like it covers the
++       * primary's own.
++       *
++       * A batch is taken once: one already active was taken by an earlier command buffer of
++       * this same submit, which is what happens when one secondary is executed by two primaries
++       * here, and the results it holds belong to that handover.  The list is emptied at the
++       * handover rather than at reset so a second submit of this command buffer cannot hand the
++       * same, already-read, batch over again.
++       */
++      for (auto &secondary : ctx.secondary_batches) {
++         if (!secondary->requires_processing() || secondary->active)
++            continue;
++
++         secondary->assign_fence(new_fence);
++         active_batches.push_back(secondary);
+       }
++      ctx.secondary_batches.clear();
+    }
+ 
+    return fence_cs;
+@@ -2139,6 +2169,40 @@ void
+ tu_autotune::cmd_buf_ctx::reset(struct tu_autotune &autotune)
+ {
+    batch = autotune.create_batch();
++
++   /* Whatever secondaries this command buffer executed belong to the recording that is going
++    * away.  Those of them whose entries were already handed over at a submit are held alive by
++    * the queue until their results are read; the rest is dropped here, which is the same thing
++    * that happens to this command buffer's own batch.
++    */
++   secondary_batches.clear();
++}
++
++void
++tu_autotune::adopt_secondary_batches(struct tu_cmd_buffer *cmd,
++                                     const struct tu_cmd_buffer *secondary)
++{
++   /* See tu_autotune.h: a secondary that may be executed more than once is not tuned at all,
++    * and its entries must not reach the queue through a primary that may be submitted with it
++    * again.  get_optimal_mode makes such a secondary record no entries; check the flag here
++    * rather than rely on that, so the rule is stated where the transfer happens.
++    */
++   if (secondary->usage_flags & VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT)
++      return;
++
++   const auto &sec_ctx = secondary->autotune_ctx;
++
++   /* An empty batch is not worth a shared pointer held by someone else: a secondary that runs
++    * no render passes, or whose passes were all refused, contributes nothing.
++    */
++   if (sec_ctx.batch->requires_processing())
++      cmd->autotune_ctx.secondary_batches.push_back(sec_ctx.batch);
++
++   /* Nested chain: what the secondary took over from its own secondaries travels with it. */
++   for (const auto &batch : sec_ctx.secondary_batches) {
++      if (batch->requires_processing())
++         cmd->autotune_ctx.secondary_batches.push_back(batch);
++   }
+ }
+ 
+ tu_autotune::rp_entry *
+diff --git a/src/freedreno/vulkan/tu_autotune.h b/src/freedreno/vulkan/tu_autotune.h
+index 6b990af5432..c2fb716a974 100644
+--- a/src/freedreno/vulkan/tu_autotune.h
++++ b/src/freedreno/vulkan/tu_autotune.h
+@@ -309,6 +309,27 @@ struct tu_autotune {
+       /* A batch of all entries from RPs within this CB. */
+       std::shared_ptr<rp_entry_batch> batch;
+ 
++      /* Entry batches of the secondary command buffers this CB executes, collected at
++       * tu_CmdExecuteCommands and handed to the queue by tu_autotune::on_submit.
++       *
++       * Why they have to travel through the primary: executing a secondary puts its command
++       * stream - the per-renderpass CP_EVENT_WRITE7 pair included - into the primary's stream,
++       * so the GPU writes those entries' results inside the primary's submit.  But a submit
++       * only names the primary, and on_submit() reads the batches of exactly the command
++       * buffers it was given, so a secondary's own batch is never handed over: its render
++       * passes keep mean_samples == 0 and the estimator answers as if nothing was measured.
++       * Measured on A740: +22.92% of a binning frame, because every pass of a secondary is
++       * answered from the model instead of from its own history
++       * (results/secondary-cb-autotune-p78.log).
++       *
++       * A secondary that carries VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT puts nothing in
++       * here, see tu_autotune::adopt_secondary_batches.  That is the same race this would
++       * otherwise open: one secondary executed by two primaries in one submit, or executed
++       * again while still in flight, would have its entries processed twice over memory the
++       * GPU is still writing - which is why get_optimal_mode refuses to tune such a CB at all.
++       */
++      std::vector<std::shared_ptr<rp_entry_batch>> secondary_batches;
++
+       /* Creates a new RP entry attached to this CB. */
+       rp_entry *
+       attach_rp_entry(struct tu_device *device, rp_history_handle &&history, config_t config, uint32_t draw_count);
+@@ -379,6 +400,21 @@ struct tu_autotune {
+     */
+    struct tu_cs *on_submit(struct tu_cmd_buffer **cmd_buffers, uint32_t cmd_buffer_count);
+ 
++   /* Take over the entry batches of a secondary command buffer that the primary is about to
++    * execute, so that on_submit() can hand them to the queue under the primary's fence.
++    *
++    * Called at record time from tu_CmdExecuteCommands, once the secondary is closed, which is
++    * when its entries exist.  Batches the secondary itself took over from secondaries of its
++    * own travel along, so a nested chain reaches the queue too.
++    *
++    * A secondary recorded with VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT is skipped: such a
++    * command buffer is refused tuning by get_optimal_mode (the same reason), and once it may be
++    * executed more than once, an entry's GPU-written memory is either still being written or
++    * written again after it has been read.
++    */
++   void adopt_secondary_batches(struct tu_cmd_buffer *cmd,
++                                const struct tu_cmd_buffer *secondary);
++
+    /** Preemption Latency Tracking API **/
+ 
+    uint32_t get_switch_away_amble_size() const;
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 988a2332456..a1f68d055dd 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -6978,6 +6978,19 @@ tu_CmdExecuteCommands(VkCommandBuffer commandBuffer,
+ 
+          cmd->state.total_renderpasses += secondary->state.total_renderpasses;
+          cmd->state.total_dispatches += secondary->state.total_dispatches;
++
++         /* The secondary's render passes emitted their autotune counter pair into its own
++          * command stream, which is now part of this one, so the GPU will write their results
++          * inside the submit that names this command buffer and not the secondary.  Hand the
++          * secondary's entry batches to this command buffer; tu_autotune::on_submit only looks
++          * at the command buffers a submit was given, and without this the secondary's samples
++          * are never read, which leaves every pass in it answered from the model
++          * (results/secondary-cb-autotune-p78.log: +22.92% of a binning frame).
++          *
++          * A secondary that continues a render pass takes the other branch above and needs
++          * nothing: that pass began in this command buffer, so its entry is already here.
++          */
++         cmd->device->autotune->adopt_secondary_batches(cmd, secondary);
+       }
+ 
+       cmd->state.index_size = secondary->state.index_size; /* for restart index update */

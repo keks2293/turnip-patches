@@ -1,0 +1,132 @@
+Candidate 0091: a primary hands the autotuner the batches of the secondaries it executes (A740, 2026-12-11)
+
+Takes up the lead priced in `results/secondary-cb-autotune-p78.log`: a render pass recorded in a secondary
+command buffer never has its samples read, so every pass in a secondary is answered from the model, and on a
+binning shape that costs +22.92% of the frame.  This record prices the fix.
+
+Patch: `patches/candidate/0091-turnip-secondary-cb-autotune-batch.patch` (3 files, +126/-13).
+Tree: `trees/cand-0091`, branch `cand-0091`, `fc650e50e8b` (the p78 line tip) plus one commit `9954a711593`.
+Library: `out/cand-0091`, baked identity `Mesa 27.0.0-devel (git-9954a71159)`, sha256
+`9339aeaf4e129a61c06850b076ea91c95f8601123d5546b7e8f501e6b161a96d` (read back after the measurements).
+Base arm: `out/p78`, `git-d2d52c98319a`, sha256 `d2d52c98319a400dbdc5ed9a471d1b94c62d9588fd10fb9fc5773d2123340780`.
+Mechanism arm: `out/cand-0091-log` (`trees/cand-0091-log` = 0091 plus the logging-only commit `29f91f9b509`).
+Raw: `results/raw/sec-0091/`, `results/raw/sec-0091-log/`, `results/raw/cts-953-cand-0091/`.
+
+## 1. What moves
+
+`tu_autotune::on_submit` hands the queue the entry batch of each command buffer the submit was given
+(`tu_queue.cc:502`).  A secondary is not in that list, and nothing else used to carry its batch, so the
+`CP_EVENT_WRITE7` pair the secondary emitted was executed (it sits in the merged stream) while the entries
+describing what it measured were never read and the following reset dropped them.
+
+- `tu_autotune.h`: `cmd_buf_ctx` gains `secondary_batches`, the batches of the secondaries this CB executes.
+- `tu_autotune.cc`: `adopt_secondary_batches` appends the secondary's own batch and the ones it took over from
+  secondaries of its own, so a nested chain reaches the queue.  `on_submit` assigns those batches the submit's
+  fence - the GPU writes their results inside this submit, because the secondary's stream is part of this
+  command buffer's stream - and then clears the list, so a second submit cannot hand the same already-read
+  batch over again.  A batch already `active` is skipped: one secondary executed by two primaries in one submit
+  has its results taken by the first handover.  `cmd_buf_ctx::reset` drops the list with the recording.
+- `tu_cmd_buffer.cc`: `tu_CmdExecuteCommands` calls the adoption once per secondary, on the non-
+  render-pass-continue branch.  A secondary that continues a render pass needs nothing - that pass began in
+  the primary, so its entry is already in the primary's batch.
+
+The simultaneous-use race is refused, not solved, matching the rule the autotuner already states: a secondary
+recorded with `VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT` is skipped by `adopt_secondary_batches`, as
+`get_optimal_mode` refuses to tune such a CB (`tu_autotune.cc:2305`).  No entries of a CB that may execute more
+than once reach a queue that could read them twice, or read them while the GPU is still writing.
+
+## 2. The prize, clocks pinned at 680 MHz, ABBA, `scripts/run-ab-bench.sh`
+
+One library per arm; the environment is identical inside each pair; every round reads `dominant_mhz=680`,
+`below_top_pct=0.00`.  Floor = the wider arm's own spread of round medians.
+
+| pair | arms | baseline | candidate | median delta | floor | verdict |
+|---|---|---|---|---|---|---|
+| `s5-sec-ab` | shape 5, 1600x900, 64 cycles, `RP_SECONDARY=1` on both arms | 6 840 494 | 5 607 916 | **-1 232 578 (-18.02%)** | 77 343 | 15.94x, priced |
+| `s5-1080-sec-ab` | same, `RP_W=1920 RP_H=1080`, 4 rounds | 6 986 484 | 5 616 952 | **-1 369 531 (-19.60%)** | 383 229 | 3.57x, priced |
+| `s5-direct-ab` | control: `RP_SECONDARY=0`, the patch is off this path | 5 592 031 | 5 592 499 | +468 (+0.01%) | 2 395 | inside the floor |
+| `s0-sec-ab` | control: shape 0, `RP_SECONDARY=1` | 690 937 | 690 832 | -104 (-0.02%) | 2 448 | inside the floor |
+
+The candidate's secondary arm (5 607 916) lands on the directly-recorded arm's number (5 592 031 in the control
+pair, 5 592 473 in `results/simult-use-mode-p78.log` sec. 2) rather than on the forced-SYSMEM rung
+(6 845 676).  What is left of the secondary indirection is the difference between those two, 15 885 ns or
+0.28%, which is the same order as the +1 588 ns the shape-0 pair in the previous record measured for the
+indirection itself.
+
+The whole recovery is the mode.  The controls say a primary that executes nothing (direct arm) and a secondary
+that bins nothing (shape 0) both move inside their own spread.
+
+## 3. The mechanism, read out of the decisions
+
+`TU_DEBUG=autotune`, shape 5, `RP_HASHES=4`, 4 measured cycles plus the cold one, so five decisions per
+identity.
+
+| identity (draws) | recorded directly | recorded in a secondary, p78 | recorded in a secondary, 0091 |
+|---|---|---|---|
+| `2a2b179e3828` (32) | GMEM 2 of 5 | GMEM 0 of 5 | GMEM 2 of 5 |
+| `c5a4903b65be` (8) | GMEM 2 of 5 | GMEM 0 of 5 | GMEM 2 of 5 |
+| `7a581b27fa5f` (4) | SYSMEM 5 of 5 | SYSMEM 5 of 5 | SYSMEM 5 of 5 |
+| `1cb1bbf80544` (16) | SYSMEM 5 of 5 | SYSMEM 5 of 5 | SYSMEM 5 of 5 |
+
+Both libraries ran the same four arms here: `out/diag-autotune-log` (p78 tip plus the logging-only commit
+`24b60d473e4`) and `out/cand-0091-log`, each with `RP_SECONDARY=0` and `RP_SECONDARY=1`, raw
+`results/raw/sec-0091-log/{p78,cand}-sec{0,1}.err`.  The two columns that matter are the middle and the last:
+0091 makes the secondary arm's decisions bit-for-bit the distribution of the directly-recorded arm - the
+identities that warm into GMEM in the primary now warm in a secondary - and the identities that stay SYSMEM are
+untouched.  The first decision of each identity still reads `mean_samples=0` (the cold frame, unchanged by this
+patch).
+
+## 4. Gates
+
+- Pixels: shape 0 `RP_CHECK=1`, all four arms (`p78`, `cand-0091`, `RP_SECONDARY=0/1`) give the same six
+  hashes - `gbuf0 35a3d37fbdeffb83`, `gbuf1 69289b1c7aeb7903`, `gbuf2 be77608c76ae7683`,
+  `gbuf3 bb398adb6b9fb383`, `light 0d302a846f81fd83`, `tonemap db72e70917320b83`
+  (`results/raw/sec-0091/pxcheck/`).
+- Command-stream identity, `scripts/cs-identity-check.sh` with `RP_EXTRA="RP_SECONDARY=1"`: shape 0 and shape 2
+  at 1920x1080, 8/8 dumps byte-identical each.  The patch adds no packets; the shape-5 streams do differ after
+  the identities warm, which is the point of the patch.
+- Probe battery, `scripts/probe-battery.sh`: PASS 28 of 28 (`results/raw/sec-0091/battery-cand-0091.txt`).
+- CTS 953 (`cts/caselists/selected-a740.txt`): 572 Pass / 0 Fail / 381 NotSupported, and
+  `scripts/summarize-cts.py --baseline results/raw/cts-953-p78/p78-953.qpa` reports `no shared-case status
+  changes`.  The run's own log names the ICD (`ICD : .../out/cand-0091/freedreno_icd.hostout.json`); the
+  library's sha256 was read back after the run.  Note the `.qpa` does not carry the baked `git-` string, so the
+  arm is pinned by the runner line plus the sha, not by the report file.
+- Composition with the two candidates waiting for the ship decision: `git apply --check` of 0091 is clean on
+  `trees/cand-0089-0090` (`git-9b725ef592`) and on `trees/cand-0089`, so 0089 + 0090 + 0091 stack in any order.
+  The three together have not been measured as one arm.
+
+## 5. The CPU side, and what it does not show
+
+Per-cycle medians of the bench's own `record_ns`: the secondary arm goes 126 354 -> 156 614 ns, while the
+direct arms are 143 438 (p78) and 146 848 (0091).  That is not the patch's cost: the baseline secondary arm was
+running every identity in SYSMEM, which is cheap to record, and the candidate arm runs five of them in GMEM,
+which emits a binning pass and tile stores.  Read against the candidate's own direct arm, a secondary costs
+about 9.8 us of a 16-pass cycle.  A clean price for the adoption itself needs the cmd-cost harness
+(`scripts/run-cmd-cost-ab.sh`), which does not record secondaries yet; nothing is claimed here.
+
+## 6. Not claimed
+
+- No client of this driver measured in this repository records render passes in secondary command buffers.  The
+  local vkd3d-proton checkout has no `src/`, so the question cannot be answered from it either.  Demand is
+  unestablished; this is a fix for a shape, not a measured win for the game.
+- Simultaneous-use secondaries stay untuned, as simultaneous-use primaries are.  A fix for those needs
+  per-execution instances of the GPU result, not one batch shared by several executions.
+- The nested chain (a secondary executed by a secondary) is carried by construction and exercised by nothing
+  measured here; CTS 953's `command_buffers` group covers the shapes it covers, and this record does not claim
+  more than that.
+- Battery and CTS are the two gates this repository has.  No Android build was run, and no game round was run.
+
+## 7. Reproduce
+
+    scripts/gpu-clock-pin.sh on
+    BENCH=../build/a740-rp-bench BASE_ICD=../out/p78/freedreno_icd.hostout.json \
+      CAND_ICD=../out/cand-0091/freedreno_icd.hostout.json \
+      BASE_ENV="RP_SHAPE=5 RP_CYCLES=64 RP_SECONDARY=1" \
+      CAND_ENV="RP_SHAPE=5 RP_CYCLES=64 RP_SECONDARY=1" \
+      ROUNDS=6 OUTDIR=results/raw/sec-0091/s5-sec-ab scripts/run-ab-bench.sh
+    scripts/gpu-clock-pin.sh off
+    # the decisions
+    VK_DRIVER_FILES=out/cand-0091-log/freedreno_icd.hostout.json TU_DEBUG=autotune \
+      RP_SHAPE=5 RP_HASHES=4 RP_CYCLES=4 RP_SECONDARY=1 build/a740-rp-bench
+    # build the arm
+    SRC=/var/home/armada/opencode/trees/cand-0091 OUT=out/cand-0091 scripts/build-candidate.sh
