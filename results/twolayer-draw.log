@@ -1,0 +1,87 @@
+Layered attachment: where a draw lands, and where a clear lands (A740, 2026-12-11)
+=================================================================================
+
+Question.  docs/a740-driver-optimization-backlog.md recorded on 2026-12-10 that a
+dynamic render pass over a two-layer colour attachment writes layer 0 and leaves
+layer 1 untouched, and left it open with two unpriced questions: what the static
+path does with the same shape, and whether the shape is even legal.
+
+Answer.  The shape is legal, the driver is right, and the expectation behind the
+record was wrong: the spec puts the choice of layer in the shader, not in the
+render pass.
+
+    "If the last active pre-rasterization shader stage shader entry point's
+     interface does not include a variable decorated with `Layer`, then the first
+     layer is used."
+        -- Vulkan spec, interfaces.adoc, `Layer` built-in
+
+So a draw through a vertex+fragment pipeline reaches layer 0 of a two-layer pass
+by definition, while a load-op clear and vkCmdClearAttachments cover every layer
+of the attachment.  `layerCount` sizes the render pass instance; it is not a
+promise that every draw writes every layer.  VkRenderingInfo::layerCount is "the
+number of layers rendered to in each attachment when viewMask is 0"
+(renderpass.adoc); my first reading of that sentence, "every draw writes every
+layer", is what the probe was built to test and what it disproved.
+
+Instrument.  tests/a740-twolayer-draw-probe.c, built by scripts/build-test.sh.
+128x128x2 RGBA8 per arm, each image filled with the sentinel 0x11 0x22 0x33, one
+full-area operation per image:
+
+    S-draw    static render pass, VkFramebuffer::layers = 2, one draw
+    D-draw    vkCmdBeginRendering, layerCount = 2, viewMask = 0, one draw
+    D-l1      dynamic, attachment view selects layer 1 alone, layerCount = 1
+              (control: layer 1 is reachable at all)
+    S-clear   static, layers = 2, vkCmdClearAttachments(layerCount = 2), no draw
+    D-clear   dynamic, layerCount = 2, loadOp = CLEAR, no draw
+
+Runs.  Three arms, same binary, one GPU workload at a time:
+
+    VK_DRIVER_FILES=/var/home/armada/opencode/out/$arm/freedreno_icd.hostout.json \
+        ./build/a740-twolayer-draw-probe
+
+    arm = p76-line2   the shipped release stack
+    arm = cand-0086   candidate 0086
+    arm = stock27     the unpatched Mesa 27 base
+
+Result.  Identical output on all three arms, exit code 0:
+
+    image 128x128x2 RGBA8, sentinel 112233, one full-area arm per image
+    arm      op               layer 0        layer 1 expected
+    S-draw   draw       16384/16384 SET      0/16384 blank layer 0 only
+    D-draw   draw       16384/16384 SET      0/16384 blank layer 0 only
+    D-l1     draw           0/16384 blank  16384/16384 SET layer 1 only
+    S-clear  clear      16384/16384 SET  16384/16384 SET both layers
+    D-clear  clear      16384/16384 SET  16384/16384 SET both layers
+    RESULT: OK mismatched_spec_arms=0
+
+Reading.  Draws write layer 0 and nothing else, on the static path and on the
+dynamic one.  Clears write both layers.  D-l1 proves layer 1 is writable through a
+view, so the blank layer 1 is the spec, not a layout or binding bug.  The same
+table on stock27 says the behaviour is upstream mesa's and owes nothing to this
+line, which is consistent with the CTS result: no case in 462 181 changes verdict
+between the shipped bytes and candidate 0086.
+
+Consequences.
+
+  * backlog: the 2026-12-10 item "A dynamic render pass with a multi-layer colour
+    attachment draws into layer 0 only" is closed as not-a-driver-bug.
+  * tests/a740-dyn-tiling-memo-probe.c: ref_fill() filled every layer of a layered
+    image with the drawn colour, so the DTMP_ARRAY=1 arm reported 6 220 800 bad
+    layer-1 bytes as a driver failure.  It now expects layer 0 only, and the arm
+    passes on p76-line2 (RESULT: PASS bad_bytes=0) with and without DTMP_ARRAY=1.
+  * what remains open is only "does a client reach this shape": a layered pass is
+    only interesting when a geometry, tessellation-evaluation or mesh shader
+    writes `Layer`, and no Switch emulator asks for it - their colour attachments
+    are single-layer, and multiview is expressed through viewMask.
+
+Two probe bugs were found and fixed on the way, both in the probe, both worth
+writing down because they cost the first two runs:
+
+  * the VkPipelineRenderingCreateInfoKHR compound literal and its VkFormat array
+    were written inside the `if (a->dyn)` block, so both died at the block's
+    closing brace and vkCreateGraphicsPipelines read freed stack.  ASan named it
+    (stack-use-after-scope, vk_graphics_pipeline_state_fill) after the plain build
+    only crashed with SIGSEGV; the literals are hoisted to function scope now.
+  * the fragment shader's push constant is a uvec4, 16 bytes, and the probe pushed
+    the four-byte colour array, so every draw arm reported blank layers.  The push
+    value is a uint32_t[4] now.

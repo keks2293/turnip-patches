@@ -32,6 +32,10 @@ gcc -O2 -Wall -o /out/a740-blit-regions-probe a740-blit-regions-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-gmem-store-layers-probe a740-gmem-store-layers-probe.c -lvulkan
 # Does a dynamic render pass reuse the tile layout it solved for the same inputs (0080).
 gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-dyn-tiling-memo-probe a740-dyn-tiling-memo-probe.c -lvulkan
+# A draw into a layered attachment: dynamic (VkRenderingInfo::layerCount) against static
+# (VkFramebuffer::layers), and draw against clear.  Closes the comparison the two-layer
+# observation in docs/a740-driver-optimization-backlog.md asks for.
+gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-twolayer-draw-probe a740-twolayer-draw-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-msaa-store-layers-probe a740-msaa-store-layers-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-msaa-store-bench a740-msaa-store-bench.c -lvulkan
 # What a multisample resolve costs, in a render pass and outside it (backlog P2).

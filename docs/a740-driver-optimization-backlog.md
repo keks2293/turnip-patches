@@ -1698,19 +1698,41 @@ rebuild is 45 ns, so the record's ~540 ns is memory traffic and a memo would pay
 decide whether it may skip: not built.  Still unmeasured there: `tu_cmd_buffer.cc:4570-4590` rebuilds
 the MSRTSS temporaries of every dynamic MSAA pass.
 
-## A dynamic render pass with a multi-layer colour attachment draws into layer 0 only (A740, 2026-12-10) - open
+## A draw into a multi-layer colour attachment reaches layer 0 only (A740, 2026-12-10) - closed, not a driver bug
 
 Reproduce: `DTMP_ARRAY=1 ./build/a740-dyn-tiling-memo-probe` against `out/p74`.  Image E is a
 1920x1080x2 `R8G8B8A8_UNORM` attachment; the pass draws its render area and reads back, and all of
 layer 1 keeps the sentinel pattern: 6 220 800 of 8 294 400 bytes differ, x[0,1919] y[0,1079] of
-layer 1, alpha byte matching.  Layer 0 is exact.  Identical on p74 and on cand-0080, so it is not
-the memo, and identical with `TU_AUTOTUNE_ALGO=prefer_gmem`.
+layer 1, alpha byte matching.  Layer 0 is exact.
 
-Unpriced questions: whether `VkRenderingInfo::viewMask = 0` plus a two-layer attachment means "write
-every layer" (the spec treats the layers of an attachment as one image, and `num_views` is
-`util_last_bit(view_mask)`, 0 here), what a static two-layer render pass does for comparison, and
-whether a client reaches this shape.  Needs a small probe of dynamic versus static with the same
-two-layer attachment before any driver change is proposed.
+That was the driver being right and the probe's reference being wrong.  The spec puts the choice of
+layer in the shader: "If the last active pre-rasterization shader stage shader entry point's
+interface does not include a variable decorated with `Layer`, then the first layer is used"
+(interfaces.adoc, `Layer` built-in).  A draw through a vertex+fragment pipeline therefore writes
+layer 0 of a two-layer pass by definition; a load-op clear and `vkCmdClearAttachments` cover every
+layer of the attachment.  `layerCount` sizes the render pass instance, it is not a promise that a
+draw writes every layer - and `viewMask = 0` is not `num_views = 0` in the sense I first read it:
+CTS exercises layered rendering through `viewMask` (`vktDynamicRenderingUnusedAttachmentsTests.cpp`),
+not through `layerCount`.
+
+Measured by `tests/a740-twolayer-draw-probe.c`, 128x128x2 RGBA8, one full-area arm per image, and
+identical on `out/p76-line2`, `out/cand-0086` and `out/stock27` (exit 0, `RESULT: OK
+mismatched_spec_arms=0`; transcript `results/twolayer-draw.log`):
+
+    S-draw    static layers=2, one draw                layer 0 SET, layer 1 blank
+    D-draw    layerCount=2, viewMask=0, one draw       layer 0 SET, layer 1 blank
+    D-l1      view selects layer 1, layerCount=1       layer 1 SET (control)
+    S-clear   static layers=2, vkCmdClearAttachments    both layers SET
+    D-clear   layerCount=2, loadOp = CLEAR, no draw     both layers SET
+
+Same table on `stock27`, so the behaviour owes nothing to this line, which agrees with the CTS
+gate: no verdict changed in 462 181 cases between the shipped bytes and `0086`.  A layered pass is
+only interesting to a client that runs a geometry, tessellation-evaluation or mesh shader writing
+`Layer`, and no Switch emulator asks for that shape.
+
+`tests/a740-dyn-tiling-memo-probe.c` now expects layer 0 only, so its `DTMP_ARRAY=1` arm is a gate
+again instead of a false report (`RESULT: PASS bad_bytes=0` on `p76-line2`, with and without
+`DTMP_ARRAY=1`).
 
 ## Two CPU candidates closed by their own price, and what the autotune census leaves open (A740, 2026-12-10)
 

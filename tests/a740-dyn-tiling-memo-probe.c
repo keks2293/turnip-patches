@@ -26,10 +26,11 @@
  *   12  B                          area (0,0,1024,1024)   back to pass 2's inputs
  *
  * With DTMP_ARRAY=1 image E becomes 1920x1080 with two layers instead.  That shape is
- * a separate question the driver answers wrongly on its own, memo or no memo: the
- * pass writes layer 0 and leaves layer 1 as it was.  It is recorded in
- * docs/a740-driver-optimization-backlog.md, and the default shape keeps this probe
- * usable as a gate.
+ * the layered-draw question, and the answer is that the driver is right: a draw reaches
+ * the layer the `Layer` built-in names, so with no pre-rasterization stage writing it "the
+ * first layer is used" (Vulkan spec, interfaces.adoc), and only layer 0 may change.
+ * `tests/a740-twolayer-draw-probe.c` measures the whole matrix (static and dynamic, draw
+ * and clear); this arm keeps the memo gate honest for a layered image.
  *
  * Every image starts from a sentinel byte pattern, so the pixels no pass touched are
  * checked too.  Not covered: multiview (viewMask), FDM tile constraints, and
@@ -320,7 +321,12 @@ static void
 ref_fill(struct Img *img, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
          const uint8_t *c)
 {
-   for (uint32_t l = 0; l < img->layers; l++) {
+   /* Layer 0 only: a draw reaches the layer the `Layer` built-in names, and with no
+    * pre-rasterization stage writing `Layer` "the first layer is used" (Vulkan spec,
+    * interfaces.adoc), whatever `layerCount` the pass declares.  The DTMP_ARRAY=1 arm
+    * used to expect both layers and therefore reported a driver bug that is not one.
+    */
+   for (uint32_t l = 0; l < 1; l++) {
       for (uint32_t j = y; j < y + h && j < img->h; j++) {
          uint8_t *row = img->ref + ((size_t) l * img->h + j) * img->w * img->bpp;
          for (uint32_t i = x; i < x + w && i < img->w; i++) {
