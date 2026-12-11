@@ -1,0 +1,118 @@
+# Android/Bionic artefact of the p79 line (2026-12-11)
+#
+# Why: the maintainer asked for an Android release of the current line.  This is the Bionic/KGSL
+# build of exactly the 52 files published for Linux as 27.0.0-devel-p79, plus the one cross-build
+# fix that path needs.  Not executed here; the notes say so.
+#
+# Stack: patches/stacks/android-p79.txt, 53 entries = the 52 of patches/RELEASE-STACK.txt +
+# patches/stacks/extras/android.txt (android/0902-android-ndk-r29-cross-build.patch).  Composed
+# and built by `MESA=/var/home/armada/opencode/mesa27-src SDK=36 scripts/build-line.sh android 79`.
+# The composed list the build applied is trees/stacks/release-27.0.0-p79-android.txt, sha256
+# b674de15606714b01264c858aef4b686cbfde55ce2b7de4ab24b58698d1f1add; the committed snapshot
+# patches/stacks/android-p79.txt carries the same 53 entries in the same order (entry-by-entry
+# diff empty) and hashes to 8bbed2f55a670c81776402fa0242ec878da4f0f54dfdb54d0f1885a4f327aae8 with
+# its comments.  Against the android-p71 stack this adds nine files: 0074, 0075, 0077, 0080, 0083,
+# 0086, 0087, 0089, 0090.  Not here: android/0901 and 0903, withdrawn 2026-12-07.
+#
+# Tree: worktree trees/android-release-27.0.0-p79-android at
+# b1d988231cba032cc5d725b1ab5c7770a01711e9 (branch android-p79), base adb5358d556; tree-diff sha256
+# 4ba7ea127243e10991cbf8aa4ab95fc46cc3840f178b7b170fcae767f85b9a26 over 30 files.
+#
+# Its relation to the Linux p79 line, which is the statement that makes the Linux gates about this
+# source rather than about an unrelated binary: `git diff --stat release-27.0.0-p79..HEAD` of this
+# tree is four files, 5 insertions, 6 deletions - include/android_stub/cutils/native_handle.h,
+# meson.build, src/util/u_gralloc/u_gralloc_fallback.c, src/vulkan/runtime/vk_android.c - which is
+# android/0902 and nothing else.  So this tree is the p79 Linux tree plus the cross-build fix.
+#
+# Build: scripts/build-turnip-android.sh, container localhost/mesa-build-fedora44-android-cross;
+# Bionic, -Dfreedreno-kmds=kgsl, -Dplatforms=android, -Dandroid-stub=true, not stripped, compile
+# target API 35 and -Dplatform-sdk-version 36 (NDK r29 sysroot), container clang rather than the
+# NDK's (docs/build.md: the NDK ships its clang only as linux-x86_64 and FEX does not work in the
+# container).  The build printed: `built: android api 35, kgsl, HMI exported, git-b1d988231c`.
+#
+# Library: out/android-p79/libvulkan_freedreno.so, 9 836 864 bytes, sha256
+# 9a6a7d4c805c9419562ebb4223c585a9b2c6d89d7f70b1ffd6b29a44730c797c, identity baked as
+# Mesa 27.0.0-devel (git-b1d988231c).
+#
+# Class checks (docs/build.md's four), host-side with scripts/elf-undefined-symbols.py because this
+# host has no nm/readelf/strings, and reported by the build itself:
+#   e_machine = 0xb7, AArch64
+#   HMI                        DEF OBJECT   (the Android loader opens the library as a hardware
+#                                            module; the desktop vk_icd* entry points are
+#                                            deliberately absent - vulkan-android.sym)
+#   __system_property_get      UND FUNC     (reads debug.mesa.tu.debug through Bionic)
+#   __android_log_write        UND FUNC
+#   0 symbols matching GLIBC_ and no drmGetVersion in .dynsym, i.e. the KGSL backend and not MSM
+#
+# Import-table comparison, the device-free statement that distinguishes the Android artefacts
+# (scripts/elf-undefined-symbols.py --all, sorted names, diff):
+#   android-p79  2 171 undefined
+#   android-p71  2 171 undefined   diff against p79 empty
+#   android-p68  2 171 undefined   diff against p79 empty
+#   android-both-p67-fold  2 173   the two extra names are dlopen and dlsym, which only the
+#                                  withdrawn gralloc/AIMapper import android/0901 needed
+# So the nine patches this artefact adds over android-p71 introduce no new import from outside the
+# library at all.  That is weaker than "behaves the same" and stronger than nothing: nothing in
+# 0074/0075/0077/0080/0083/0086/0087/0089/0090 reaches for a symbol the p71 artefact did not
+# already resolve.
+#
+# What the nine patches are, with the price each was bought on.  Every number in this paragraph is
+# a Linux measurement on the glibc/MSM library at a pinned 680 MHz or pinned to one CPU core, and
+# the release notes repeat those words:
+#   0074 the per-pass samples counter is dead traffic for a pass whose recorded draws never read
+#        their destination: -1.95% gpu_ns on the five-pass vehicle (results/samples-skip-rmw.log)
+#   0075, 0077 the two legal binds to VK_NULL_HANDLE that killed the client: probe 139 -> 0, no
+#        packets, no GPU work (results/test-p73-ship.log)
+#   0080 the tile-width search over the dynamic framebuffer is memoized on every input the walk
+#        reads: -602.9 ns per dynamic Begin+End pair, -43.1% (results/dynamic-begin-tile-search-0080.log)
+#   0083 one chunk of autotune render-pass buffers per command buffer instead of one per pass:
+#        -622.4 ns per tuned render pass, -23.8%, 8 of 8 rounds (results/autotune-chunk-0083.log)
+#   0086 an unsampled render pass answers from the model without reading its history: -513 ns per
+#        pass that records draws, GPU unmoved (results/autotune-unsampled-0086.log)
+#   0087 a pipeline packs the CP_SET_DRAW_STATE block its bind emits: -58.6 and -59.85 ns per
+#        command (results/pipeline-draw-state-block-0087.log)
+#   0089 and 0090 that block is built in a buffer instead of a grow-mode command stream, and the
+#        pipeline pool recycles more than one BO: vkCreateGraphicsPipelines 56 197.7 -> 4 430.1 ns,
+#        median of the paired deltas -51 767.6 (-92.1%), 6 of 6 rounds (results/test-p79-ship.log)
+# Escapes, read out of the shipped tree (the TU_DEBUG flag table in tu_util.cc lists exactly
+# no_eocb_clean, no_lrz_memo, no_pipeline_draw_state, no_samples_skip, no_unsampled_fast,
+# no_zero_draw_fast): of the nine patches this artefact adds over android-p71, 0074 answers to
+# no_samples_skip, 0086 to no_unsampled_fast and 0087 to no_pipeline_draw_state.  0080, 0083, 0089
+# and 0090 have no knob - they move a reservation point or remove work with no second behaviour to
+# fall back to - and 0075/0077 are guards on a path that previously crashed.  On Android these
+# options are read from the system property debug.mesa.tu.debug.
+#
+# Gates that speak about this source but not about these bytes: the probe battery 28 of 28, the
+# curated 953-case Vulkan CTS list 572 Pass / 0 Fail / 381 NotSupported with no shared-case status
+# change against p78, the sparse and layout suite with verdict lines identical to the p78 run, and
+# the command-stream identity 8/8, 8/8, 9/9 at shapes 0, 2 and 5 - all of them run on out/p79, the
+# glibc/MSM library, which is the only one this host can load (results/test-p79-ship.log).  The
+# Android tree differs from that one by 0902's four files, three of which are the NDK's own stub
+# headers and a meson option.
+#
+# Bundle installed before publishing (checklist 7, done by scripts/make-release.sh): the 53 staged
+# files apply to adb5358d556 with plain git apply and give the applied diff
+# 4ba7ea127243e10991cbf8aa4ab95fc46cc3840f178b7b170fcae767f85b9a26 over 30 files, equal to the
+# tree-diff the build recorded, and --line android-p79 reported identical.
+#
+# Assets: Turnip_27.0.0-devel_android-p79.zip
+# 1038a01b4dcf3601e2d6f5ee38f759c54843af60d1e3a6a97416febff92af675 (libvulkan_freedreno.so 9 836
+# 864 bytes + meta.json), turnip-android-p79-source-bundle.tar.gz
+# f2b3fa17b2be0add8c3c5bc845eff51680b9e689145b0620363a3ab4145c935b.  meta.json says
+# "Turnip 27.0.0-devel + android-p79 (A7xx Android)" and "Android/Bionic, KGSL KMD" - the
+# --android case of scripts/make-release.sh, which exists because the published android-p67 zip
+# carries the Linux/MSM sentence on a Bionic library and driver managers read that file.
+#
+# NOT run: no Bionic runtime and no Android device here, so the library was never loaded.  No
+# vulkaninfo, no apiVersion read back, no frame, no CTS, no probe battery, no timing on this
+# artefact.  On a device the first question is whether it loads and renders at all.  Candidate 0091
+# (results/secondary-cb-autotune-0091.log) is not in this artefact either, same decision as p79.
+#
+# Repro:
+#   MESA=/var/home/armada/opencode/mesa27-src SDK=36 scripts/build-line.sh android 79
+#   scripts/elf-undefined-symbols.py ../out/android-p79/libvulkan_freedreno.so \
+#     --want HMI --want __system_property_get --want __android_log_write
+#   scripts/elf-undefined-symbols.py ../out/android-p79/libvulkan_freedreno.so --all
+#   scripts/make-release.sh /var/home/armada/opencode/out/android-p79/libvulkan_freedreno.so \
+#     /var/home/armada/opencode/trees/android-release-27.0.0-p79-android adb5358d556 android-p79 \
+#     --line android-p79 --stack patches/stacks/android-p79.txt --android --vulkan 1.4

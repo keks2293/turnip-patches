@@ -1,0 +1,68 @@
+# Android artefact of the p79 line, published 2026-12-11 as 27.0.0-devel-android-p79.
+# Composed by `scripts/build-line.sh android 79` from patches/RELEASE-STACK.txt (52 files) plus
+# patches/stacks/extras/android.txt (0902).  Against the p71 line this adds nine files: 0074 (the
+# per-pass samples counter is dead traffic), 0075 and 0077 (the two legal binds to
+# VK_NULL_HANDLE that killed the client), 0080 (the dynamic-framebuffer tile-width search is
+# memoized), 0083 (one chunk of autotune render-pass buffers per command buffer), 0086 (an
+# unsampled render pass answers from the model, without its history), 0087 (a pipeline packs the
+# CP_SET_DRAW_STATE block its bind emits), 0089 (that block is built in a buffer, not in a command
+# stream) and 0090 (the pipeline pool recycles more than one BO).  Prices are Linux measurements at
+# a pinned 680 MHz or on one pinned core: docs/release.md and results/.
+# Not here: android/0901 and 0903, withdrawn 2026-12-07 (no difference seen on the device), so
+# this artefact carries no forked gralloc code, only upstream's AHB path.
+# Built by scripts/build-turnip-android.sh: Bionic, freedreno-kmds=kgsl, platforms=android,
+# android-stub=true, api 35 / platform-sdk-version 36, container clang against the NDK r29 sysroot.
+# Never executed on a device by the builder.
+0004-turnip-sparse-residency-gate-lift.patch
+0005-turnip-mutable-uniform-swap-tiling.patch
+0006-turnip-b8g8r8a8-int-compat-type.patch
+0007-turnip-force-props-env.patch
+0008-turnip-gen2-generic-clear.patch
+0009-turnip-nv12-mutable-keep-tiling.patch
+0010-turnip-single-channel-swap-tiling.patch
+0011-turnip-ubwc-compat-r16-and-10bit.patch
+0012-turnip-ubwc-compat-sfloat-int.patch
+0013-turnip-b2i-ccu-clean.patch
+0014-turnip-mutable-no-list-tiling.patch
+0015-turnip-init-hw-clear-ccu-invalidates.patch
+0016-turnip-copy-image-dst-mutable-swap.patch
+0017-turnip-copy-image-dst-mutable-ubwc.patch
+0018-turnip-copy-image-ubwc-compat-staging.patch
+0019-turnip-clear-gmem-loop-swap.patch
+0020-turnip-hoist-gmem-store-sync.patch
+0021-turnip-hoist-gmem-clear-ids.patch
+0022-turnip-unaligned-i2b-row-batch.patch
+0023-turnip-narrow-secondary-dirty.patch
+0024-turnip-hoist-store-sync-batch.patch
+0025-turnip-generic-clear-state-hoist.patch
+0026-turnip-generic-clear-setup-hoist.patch
+0050-turnip-format-decision-naming.patch
+0051-turnip-sparse-consistency-combined.patch
+0053-turnip-gmem-tile-replay-cost.patch
+0056-turnip-tile-replay-charge-default.patch
+0057-turnip-gmem-rmw-coalesce-cost.patch
+0058-turnip-gmem-rmw-coalesce-default.patch
+0059-turnip-small-rp-bandwidth-decide.patch
+0060-turnip-small-rp-decide-default.patch
+0061-turnip-tile-end-wfi-default-off.patch
+0048-turnip-msaa-store-setup-hoist.patch
+0062-turnip-gmem-store-ccu-clean-hoist.patch
+0064-turnip-mutable-list-base-format.patch
+0066-turnip-lrz-keep-after-partial-area-clear.patch
+0036-turnip-copy-buffer-region-setup.patch
+0041-turnip-blit-region-setup.patch
+0037-turnip-buffer-image-region-setup.patch
+0068-turnip-copy-image-region-batch.patch
+0071-turnip-lrz-memory-initialised-memo.patch
+0072-turnip-ccu-clean-only-when-dirtied.patch
+0073-turnip-answer-a-draw-free-render-pass-without-the-autotuner.patch
+0074-turnip-drop-the-samples-metric-when-no-draw-reads-destination.patch
+0075-turnip-sparse-unbind-report-guard.patch
+0077-turnip-sparse-image-unbind-guard.patch
+0080-turnip-keep-dynamic-framebuffer-tile-search.patch
+0083-turnip-one-chunk-of-autotune-render-pass-buffers-per-command-buffer.patch
+0086-turnip-unsampled-rp-no-history.patch
+0087-turnip-pipeline-draw-state-block.patch
+0089-turnip-pipeline-draw-state-block-no-bo.patch
+0090-turnip-pipeline-suballoc-wider-recycle.patch
+android/0902-android-ndk-r29-cross-build.patch
