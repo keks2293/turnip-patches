@@ -1,0 +1,81 @@
+The visibility-stream suballocator pool, counted (A740, 2026-12-11)
+
+Closes the second half of backlog P3.  Arms: `out/diag-0089-bo2` (`trees/diag-0089-bo2`, the ship line
+`fc650e50e8` plus the GEM census and the suballocator counters of `patches/diag/0036`).  Vehicle:
+`tests/a740-rp-bench.c`, which grew `RP_SIMULT_USE` and a `cb_begin_flags=` line in this record.
+Raw: `results/raw/vis-pool-census/`.
+
+The row's claim was `[code]`, from reading: `tu_queue.cc:126-145` takes two suballocations per
+visibility-stream patchpoint CS (`cs_bo` for the patch commands, `fence_bo` for a 4-byte fence), the reuse
+scan walks `cmd->vis_stream_cs_bos` from the start, and the entries are dropped only at
+command-buffer reset (`tu_cmd_buffer.cc:4509-4520`, `:4626-4637`).  That reads like a pool that only grows.
+The question is how many GEM objects the pool actually costs a rendering workload.
+
+## 1. Instrument
+
+Two counters, both from `patches/diag/0036`:
+
+- `bo-census` per kind: GEM objects created and closed, keyed by the name the driver gave them, so
+  `vis_stream_suballoc` (the name passed at `tu_device.cc:3244-3250`) would appear if the pool ever
+  allocated one.
+- `suballoc-diag` per pool: `hit / too_small / rollover / slot_full_lost / slot_full_KiB / live_ref`, plus
+  the run's `ceiling_of_wider_cache` - how many objects a wider cache could have kept.
+
+`RP_SIMULT_USE=1` records the bench's command buffer with
+`VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT`, which is the only way into that pool: the GPU-patchpoint
+path at `tu_queue.cc:236-243` runs only for such a command buffer.  The new `cb_begin_flags=` line proves
+the flag reaches the driver (`cb_begin_flags=4 simult_use=1`).
+
+## 2. Result: the pool is not reached, and no suballocator loses an object
+
+rp-bench, 64 cycles, core 3.  `vis` is the `vis_stream_suballoc` row of the GEM census; `ceiling` is
+`ceiling_of_wider_cache` for every suballocator pool in the process.
+
+    shape  size       simult   gem_new total   vis_stream_suballoc   visibility stream obj   ceiling
+    0      1600x900     no           32              0 new                    none                0
+    0      1600x900     yes          33              0 new                    none                0
+    5      1600x900     no           63              0 new              new=1, 648 KiB           0
+    5      1600x900     yes          60              0 new                    none                0
+    5      1920x1080    yes          60              0 new                    none                0
+
+`ceiling_of_wider_cache=0` and `reclaimable_KiB=0` on every run: across a whole rendering workload - 64
+cycles, 5 to 16 render passes per cycle, up to 34 `vkAllocateMemory` objects - no suballocator pool in the
+driver finished an object whose suballocations had all gone away.  That is the same measurement that made
+the pipeline pool worth taking up (`results/pipe-create-residual-p78.log`), taken on the render path
+instead, and it says there is nothing to win there.
+
+The vis pool is the reason the row was kept: it is only entered when both conditions hold - the command
+buffer is simultaneous-use *and* the driver allocated a visibility stream (`resolve_vis_stream_patchpoints`
+returns at `tu_queue.cc:176` when `max_size`, the command buffer's `vsc_size`, is 0).  In the measured
+shapes the two conditions never hold together: turning `SIMULTANEOUS_USE` on in shape 5 also made the
+`visibility stream` object and the `autotune_suballoc` activity disappear (binning was not chosen), so
+`get_vis_stream_patchpoint_cs` was never entered.  Stated plainly: **the pool's churn is still unmeasured,
+because no rp-bench shape reaches it**; no candidate is built for it, and taking it up would first need a
+workload that bins inside a simultaneous-use command buffer.
+
+## 3. A side signal, not a result
+
+The same pair of runs moves a lot on shape 5 (`out/diag-0089-bo2`, the counting arm, one unpinned run each):
+
+    shape 5, 1600x900, 64 cycles   simult=no   simult=yes
+    gpu_ns median                    5 592 812      6 939 895
+    cpu_ns median                    6 441 615      7 885 312
+    record_ns median                   156 250        139 115
+    visibility stream object        new=1, 648 KiB     none
+
+So recording with `VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT` changes which render path the driver
+takes, and the frame gets more expensive.  Unpinned single runs on the slow counting arm, so the +24% is
+inside nothing measured - it is a lead, not a number.  If it is followed up, the pair needs
+`scripts/gpu-clock-pin.sh`, a clean arm on both sides, and a decision about whether autotune's mode choice
+is what changed (`TU_AUTOTUNE_FLAGS` / `TU_DEBUG=gmem` would pin the mode and separate the two).
+
+## 4. Repro
+
+    podman run --rm -v "$PWD/tests":/work:Z -v ../build:/out:Z localhost/probe-build:1 \
+      bash -c "cd /work && gcc -O2 -Wall -Wextra -Wno-unused-parameter \
+               -o /out/a740-rp-bench.tmp a740-rp-bench.c -lvulkan && \
+               mv /out/a740-rp-bench.tmp /out/a740-rp-bench"
+    for sim in 0 1; do
+      taskset -c 3 VK_DRIVER_FILES=out/diag-0089-bo2/freedreno_icd.hostout.json \
+        RP_SIMULT_USE=$sim RP_SHAPE=5 RP_CYCLES=64 build/a740-rp-bench
+    done   # cb_begin_flags=, suballoc-diag:, bo-census: lines on stderr

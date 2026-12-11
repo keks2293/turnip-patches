@@ -513,6 +513,21 @@ env_u32(const char *name, uint32_t dflt)
    return x ? (uint32_t) x : dflt;
 }
 
+/* RP_SIMULT_USE=1 records the cycle's command buffer with
+ * VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT.  That flag is what makes the
+ * driver write the visibility-stream patchpoints on the GPU instead of patching
+ * them on the CPU (tu_queue.cc:238), which is the only route to
+ * dev->vis_stream_suballocator (tu_queue.cc:126-145) - the pool a command-buffer
+ * reuse candidate would have to be measured on.  The cycle loop waits the queue
+ * before resetting, so re-recording one buffer stays legal.
+ */
+static VkCommandBufferUsageFlags
+cb_begin_flags(void)
+{
+   return env_u32("RP_SIMULT_USE", 0)
+      ? VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT : 0;
+}
+
 /* Draws for pass index `pass`: RP_DRAWS_LIST where given (repeating its last
  * entry), RP_DRAWS otherwise.  Distinguishable counts per pass are what let
  * TU_AUTOTUNE_FLAGS=big_gmem (drawcall_count >= 10) move a subset of the passes
@@ -692,6 +707,7 @@ check_image(struct Ctx *c, VkImage image, VkImageLayout from, uint32_t w,
    CHECK(vkResetCommandBuffer(c->cb, 0));
    CHECK(vkBeginCommandBuffer(c->cb, &(VkCommandBufferBeginInfo) {
       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+   .flags = cb_begin_flags(),
    }));
    transition(c, image, VK_IMAGE_ASPECT_COLOR_BIT, from,
               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -1701,6 +1717,7 @@ main(void)
     */
    CHECK(vkBeginCommandBuffer(c.cb, &(VkCommandBufferBeginInfo) {
       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+   .flags = cb_begin_flags(),
    }));
    transition(&c, c.src, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -1803,6 +1820,7 @@ skip_static:
     * once, before any measurement: the images start in UNDEFINED. */
    CHECK(vkBeginCommandBuffer(c.cb, &(VkCommandBufferBeginInfo) {
       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+   .flags = cb_begin_flags(),
    }));
    for (uint32_t i = 0; i < NUM_GBUF; i++)
       transition(&c, c.gbuf[i], VK_IMAGE_ASPECT_COLOR_BIT,
@@ -1849,6 +1867,7 @@ skip_static:
    if (c.n_many) {
       CHECK(vkBeginCommandBuffer(c.cb, &(VkCommandBufferBeginInfo) {
          .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      .flags = cb_begin_flags(),
       }));
       for (uint32_t i = 0; i < c.n_many; i++) {
          transition(&c, c.many_color[i], VK_IMAGE_ASPECT_COLOR_BIT,
@@ -1878,6 +1897,7 @@ skip_static:
    /* First recording, so nothing cold lands inside the measured window. */
    CHECK(vkBeginCommandBuffer(c.cb, &(VkCommandBufferBeginInfo) {
       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+   .flags = cb_begin_flags(),
    }));
    record_cycle(&c, &e, 0);
    CHECK(vkEndCommandBuffer(c.cb));
@@ -1902,6 +1922,7 @@ skip_static:
       uint64_t t0 = now_ns();
       CHECK(vkBeginCommandBuffer(c.cb, &(VkCommandBufferBeginInfo) {
          .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      .flags = cb_begin_flags(),
       }));
       if (c.timestamps)
          vkCmdWriteTimestamp(c.cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, c.query,
@@ -1980,6 +2001,11 @@ skip_static:
           e.shape == 4 ? e.verts : 0u, e.mesh_heavy,
           e.shape == 5 ? e.hashes : 0u, PROBE_REV);
 
+   /* Its own line: the device= line is parsed by scripts, and this is only
+    * bookkeeping about how the command buffer was recorded.
+    */
+   printf("cb_begin_flags=%u simult_use=%d\n", cb_begin_flags(),
+          cb_begin_flags() == VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT);
    report("cpu_ns", cpu, e.cycles);
    report("record_ns", rec, e.cycles);
    report("sync_ns", sync, e.cycles);

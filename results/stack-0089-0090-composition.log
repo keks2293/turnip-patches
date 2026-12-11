@@ -1,0 +1,100 @@
+Candidates 0089 and 0090 on one build - do the two per-pipeline object families compose? (A740, 2026-12-11)
+
+Arms: `out/cand-0089` (`trees/cand-0089` @ `9f18eab229`, library `8f4bb22f3cd8...`), `out/cand-0090`
+(`trees/cand-0090` @ `3e33565a3c8`, library `871bebf86a82...`), and the stacked arm `out/cand-0089-0090`
+(`trees/cand-0089-0090` @ `9b725ef592b` = `git apply` of
+`patches/candidate/0090-turnip-pipeline-suballoc-wider-recycle.patch` onto `9f18eab229`, built as
+`git-9b725ef592`, library `284b18b91f0d...`), against `out/p78` (`fc650e50e8`).  Counting twin for the
+stack: `out/cand-0089-0090-census` (`trees/cand-0089-0090-census`, the 0089 hunk on top of
+`f221b657eea`, i.e. 0090 plus the GEM-census half of `patches/diag/0036`).
+
+Raw: `results/raw/stack-0089-0090/` (`ab-*.txt` are the paired summaries, `runs-*/round*.txt` the
+individual runs).  Vehicle: `tests/a740-pipe-create-probe.c`, `scripts/run-cmd-cost-ab.sh`, ABBA, core 3.
+
+Why the question matters: 0089 deletes an object (`pipeline_draw_state_block`, a grow-mode command
+stream's GEM object) and 0090 stops churning a different family (`pipeline_suballoc`).  Nothing about a
+pipeline says both at once, so the wins should add - but a ship decision wants the number, not the
+argument.
+
+## 1. Four pairs, ns per pipeline
+
+`med_delta` is the median of the per-round differences, `minmax` the base arm's own min-to-max across
+rounds; a delta inside the minmax is not a result.
+
+    pair                                     shape        kind              base      cand    med_delta  minmax   verdict
+    cand-0089  -> cand-0089-0090 (0090 on 0089)  128 x 9   pipeline_create   7 840.1   4 630.3  -3 216.7    404.0   priced, 6/6 negative
+    (same pair)                                       pipeline_destroy    888.9    448.2    -463.5    323.1   priced, 6/6 negative
+    cand-0090  -> cand-0089-0090 (0089 on 0090)  128 x 9   pipeline_create  52 033.2   4 613.1 -47 538.6  1 912.4   priced, 6/6 negative
+    (same pair)                                       pipeline_destroy    468.8    457.1     -14.4    194.5   inside
+    p78        -> cand-0089-0090                   128 x 9  pipeline_create  57 080.1   4 608.8 -52 041.2  3 564.0   priced, 6/6 negative
+    (same pair)                                       pipeline_destroy    782.2    463.6    -337.3    217.6   priced, 6/6 negative
+    p78        -> cand-0089-0090                 1 500 x 3  pipeline_create  55 399.8   8 224.6 -47 098.1  2 365.2   priced, 4/4 negative
+    (same pair)                                       pipeline_destroy    878.4    839.7     -38.7    231.8   inside
+
+They compose.  At 128 pipelines per cycle the stack removes 52 041 ns of a 57 080 ns create (-91.9%) and
+337 ns of a 782 ns destroy (-43%).
+
+Additivity, which is the part worth reading: 0090 measured against `p78` is -4 306 ns
+(`results/pipe-suballoc-cache-0090.log` sec. 1); measured against cand-0089 it is -3 217 ns.  The
+incremental win shrinks by ~1.1 us, and that is exactly the direction expected - 0089 already deletes one
+GEM object per pipeline creation, so fewer objects reach the pool 0090 recycles.  0089's own win is
+-51 146 ns against p78 (`results/pipe-create-no-bo-0089.log` line 92); -51 146 + -3 217 = -54 363 against
+the measured -52 041, a 2.3 us overlap on a ~57 us total, i.e. the two are close to independent.
+
+At 1 500 pipelines per cycle the stack is -47 098 ns and lands at 8 224.6 ns per pipeline against 4 608.8
+at 128 per cycle: the create is then dominated by something the two candidates do not touch (working-set
+size, not object churn), which is the same place 0090 alone stopped helping.
+
+Absolute create values differ between sessions (cand-0089 reads 4 889 ns in its own record and 7 840 ns in
+the pair here, minmax 404 ns inside this pair): only within-session deltas are read.
+
+## 2. The two object families, counted on the stack
+
+`out/cand-0089-0090-census` (`git-062a75cae6`), `PC_PIPELINES=128 PC_REPEATS=9` = 1 152 pipelines created
+and destroyed, dumped at `vkDestroyDevice` (`results/raw/stack-0089-0090/census-n128-stack.txt`):
+
+    gem_new for the whole process     cand-0090-census 1 186 (BOS=1) / 1 161 (BOS=8)    stack    9
+    kind=pipeline_draw_state_block    1 152 new (that arm has no 0089)                  stack   absent (0)
+    kind=pipeline_suballoc            32 new = 4 096 KiB                                stack    7 new = 896 KiB
+    bo-steps <=256K                   n=32, 73.5 us total                               stack   n=7, total_us=103.5 (gem_new 13.6, bo_init 87.9)
+
+That is the composition mechanism, seen directly: 0089 removes 1 152 objects (one per pipeline) and 0090
+removes 25 of the 32 pool objects, so a pipeline creation on the stack allocates essentially nothing -
+9 GEM objects for the whole process, all of them pool objects, not one per pipeline.  The same run's
+timers read `pipeline_create` 4 692.8 ns and `pipeline_destroy` 427.2 ns per pipeline against the clean
+stack's 4 608.8 / 463.6, i.e. the counters cost little at this shape; the price stays the ABBA number in
+sec. 1.
+
+## 3. Gates on the stacked arm
+
+- Command-stream identity against p78, `scripts/cs-identity-check.sh`, rp-bench shapes 0, 2, 5 at
+  1920x1080: 8/8, 8/8, 9/9 dumps byte-identical - the same result each half had alone.
+- `scripts/probe-battery.sh` on the stack: PASS=27 of 28, and the per-probe file is identical to the p78
+  arm's (`results/raw/battery-0089-0090.txt` vs `results/raw/battery-0090-p78.txt`), the one failure the
+  known `a740-sparse-unbind-probe` flake.
+- Not re-run on the stack: the CTS 953 list and a pinned-clock GPU pair.  Each half passed CTS 953 with no
+  shared-case status changes and no GPU movement, and the frame paths are untouched by both, so the stack's
+  CTS belongs to the ship decision rather than to the composition question.  Say so before shipping the
+  pair as one thing.
+- `git apply` of the 0090 patch onto `9f18eab229` needed no fuzz; the two hunks touch disjoint files
+  (`tu_cmd_buffer.cc` for 0089, `tu_suballoc.{cc,h}` + `tu_device.cc` for 0090).
+
+## 4. Repro
+
+    # the stacked arm
+    git -C /var/home/armada/opencode/trees/cand-0089-0090 log --oneline -1   # 9b725ef592b
+    SRC=/var/home/armada/opencode/trees/cand-0089-0090 OUT=out/cand-0089-0090 scripts/build-candidate.sh
+    # the counting twin of the stack (both object families in one run)
+    git -C /var/home/armada/opencode/trees/cand-0089-0090-census log --oneline -1   # 062a75cae6
+    SRC=/var/home/armada/opencode/trees/cand-0089-0090-census OUT=out/cand-0089-0090-census scripts/build-candidate.sh
+    taskset -c 3 VK_DRIVER_FILES=out/cand-0089-0090-census/freedreno_icd.hostout.json \
+      PC_PIPELINES=128 PC_REPEATS=9 build/a740-pipe-create-probe
+
+    # 0090 incremental, on top of 0089
+    BENCH=../build/a740-pipe-create-probe BASE_ICD=out/cand-0089/freedreno_icd.hostout.json \
+    CAND_ICD=out/cand-0089-0090/freedreno_icd.hostout.json \
+    BASE_ENV="PC_PIPELINES=128 PC_REPEATS=9" CAND_ENV="PC_PIPELINES=128 PC_REPEATS=9" \
+    ROUNDS=6 scripts/run-cmd-cost-ab.sh
+    # the whole thing against the ship line, both shapes
+    ... BASE_ICD=out/p78/freedreno_icd.hostout.json ... PC_PIPELINES=128 PC_REPEATS=9 ROUNDS=6
+    ... BASE_ICD=out/p78/freedreno_icd.hostout.json ... PC_PIPELINES=1500 PC_REPEATS=3 ROUNDS=4
