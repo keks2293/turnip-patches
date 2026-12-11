@@ -1,0 +1,293 @@
+Static-input candidate for the render-mode decision: can `mean_samples` be computed
+instead of measured?  Offline score of the estimator against cells whose faster mode is
+already measured.  No device was run for this record; it reads dumps and medians that
+earlier runs left in results/raw/rp-bench.
+
+Reproduce: `python3 scripts/rp-mode-static-prior.py` (the table below is that output).
+
+1. What is measured already, and what is not
+--------------------------------------------------------------------------------
+The shipped rule, with our 0053/0056 tile-replay charge and 0057/0058 read-modify-write
+credit, is
+
+    sysmem = S_pp * pixels + D
+    gmem   = 11/10 * G_pp * pixels + D - C + R        choose SYSMEM iff sysmem <= gmem
+    D = mean_samples * drawcall_bandwidth_per_sample_sum / drawcall_count
+    C = min(2 * (mean_samples - pixels) * rmw_cpp, D)
+    R = (tiles - 1) * drawcall_count * 2 MiB
+
+`pixels`, `S_pp`, `G_pp` come from the render pass and the framebuffer, `drawcall_count`
+and the two per-sample sums from the draws as they are recorded, `tiles` from the tile
+choice 0080 memoizes.  Exactly one input is not knowable at record time: `mean_samples`,
+the exponential average (alpha 0.1, tu_autotune.cc:1122) of the CP_EVENT_WRITE7 samples
+counter of that identity, which arrives after submit.  So the question the maintainer
+asked - can the decision run off cheaper parameters that change less often - is the
+question whether that one number can be computed.
+
+2. Method
+--------------------------------------------------------------------------------
+Cells: the crossover map's forced-mode runs (results/raw/rp-bench/map: prefer_gmem against
+prefer_sysmem) and the feature matrix's (results/raw/rp-bench/feature), which say which
+mode is faster for a given shape/area/draw count with the same run's own noise floor.  The
+estimator's own inputs for the same cells come from the terms dumps
+(results/raw/rp-bench/map-decisions, .../feature-decisions).  A cell is therefore one
+point of (inputs, measured faster mode), and a rule can be scored without running anything
+- the same method scripts/rp-mode-rmw-rule.py used for the credit itself.
+
+Four rules are scored per cell:
+
+  cold         mean_samples = 0            what an identity's first instances see
+  warm         mean_samples = the dumped converged value, i.e. the shipped rule
+  prior        mean_samples = pixels * drawcall_count, everywhere
+  prior_gated  that prior only where the pass blends and writes no depth or stencil
+
+The reconstruction is checked before any of it is trusted: for every dumped instance the
+script recomputes the two bandwidth sums and the mode, using whichever form of the rule
+reproduces that dump's own printed sums.  394 of 394 printed sums and 394 of 394 printed
+decisions are reproduced.  The dumps' builds predate 0057/0058: 56 of 70 are
+`(11*G_pp*pixels + D)/10` without the replay charge, 14 with it.
+
+3. Score
+--------------------------------------------------------------------------------
+54 cells carry both a terms dump and a separable forced-mode pair.
+
+  cold        : 30/54 right, summed wrong-mode price   5 739 327 ns
+  warm        : 53/54 right, summed wrong-mode price      13 541 ns
+  prior       : 51/54 right, summed wrong-mode price      51 510 ns
+  prior_gated : 53/54 right, summed wrong-mode price      13 541 ns
+
+  prior_gated vs cold : fixes 23 cells (5 725 786 ns of wrong-mode price), breaks 0
+  prior       vs warm : fixes  0 cells,                         breaks 2 (37 969 ns)
+  prior_gated vs warm : fixes  0 cells,                         breaks 0
+
+So: the counter's number is replaceable by `pixels * drawcall_count` exactly where the
+gate holds - there it reproduces the warm answer in every one of the 24 licensed cells and
+never changes an unlicensed one - and the ungated version is wrong in exactly the two
+cells where it should be wrong.
+
+4. Where the estimate is right and where it is not
+--------------------------------------------------------------------------------
+samples/pixel, measured by the counter (the prior would say `draws`):
+
+  licensed (blends, no depth/stencil write)
+    shape 3, blended colour pass      4.00 / 8.00 / 16.00 / 32.00 at draws 4/8/16/32  exact
+    p4, blend + depth test, write off 8.00 at draws 8                                  exact
+  not licensed
+    shape 2, depth test and write     1.00 at draws 4..32   (the depth test rejects)
+    p0, same pipe at 640x512/1280x720 1.00
+    p2, blend + depth test and write  1.00                  (blends, but rejects)
+    p1/p3/p5, no rejection, no blend  8.00 at draws 8       (no credit to earn anyway)
+
+The two cells the ungated prior breaks are p2-1280x720-d8 and p2-640x512-d8: measured
+SYSMEM faster by 17 813 and 20 156 ns, the prior answers GMEM because it credits 8 reads
+per pixel where the counter says 1.  That is the failure mode of the whole idea, and it is
+measured: over-crediting a pass whose samples get killed moves it into the mode that costs
+more.  "Blends and writes no depth or stencil" is what separates the two families in this
+data; the driver can test it (it already marks the blending side per image, 0086's
+`autotune_draw_reads_dst`, tu_cmd_buffer.cc:8977-8987).
+
+5. What is at stake, and what is not
+--------------------------------------------------------------------------------
+210 of 394 logged instances in these dumps were decided with no samples at all - in a
+5-cycle cell the pattern is the first 3 instances.  The price of a wrong mode in these
+cells is 9 531 ns to 1 276 146 ns per pass, and the wrong-direction cost of a wrong mode
+elsewhere is on the same scale as a frame fraction: a pass put in the wrong binning shape
+costs +1 281 978 ns (+22.92%) in the shape-5 1600x900 vehicle
+(results/secondary-cb-autotune-p78.log:50).
+
+What this does NOT claim:
+
+  * It is not a steady-state saving.  Where the gate holds, prior == warm, so nothing
+    changes once an identity has been measured; the gain is the first instances and, if
+    the counter were then dropped for those passes, the 2 counter events per pass and the
+    history entry (the same saving 0074 and 0086 take for other families).
+  * The bench's draws are full-area by construction, so `samples = pixels * draws` is
+    exact there.  A client's blending passes - sprites, particles, decals - measure fewer
+    samples per draw, and the p2 cells above show the cost of over-crediting them.  Any
+    patch therefore needs a coverage precondition the bench cannot supply: the number of
+    primitives per draw, which the driver holds at record time, is the one available.
+  * Margins: the current rule's |sysmem - gmem| at the warm decision has median 1.41 in
+    units of the 2 MiB replay charge and a minimum of 0.03 (63 KB of counted traffic), so
+    cells near the crossover exist and any input change there flips an answer.
+  * One cell is answered wrongly by every rule, warm included: s3-640x512-d4-ts measures
+    GMEM faster by 13 541 ns and all four answer SYSMEM.  The prior neither fixes nor
+    worsens it.
+
+6. If this becomes a candidate
+--------------------------------------------------------------------------------
+  * In the driver: a per-render-pass bit "some draw writes depth or stencil", set where the
+    per-draw autotune stats are filled; the prior applies when the pass has a destination
+    read, that bit is clear, and primitives per draw stay small.
+  * Gates, in order: this score must stay 53/54 with the gate as implemented in code; the
+    decision log on shape 3/4 must show GMEM from instance 1 instead of 3; command-stream
+    identity for the warmed path (8/8, 8/8, 9/9 at shapes 0, 2, 5) must be unchanged, since
+    prior == warm means the same decision and the same packets; then the probe battery, the
+    curated 953-case CTS with no status change, and a paired rp-bench round at the cells
+    this record prices.
+  * An escape so a client can fall back: TU_DEBUG=no_static_samples.
+
+Report: this file.  Script: scripts/rp-mode-static-prior.py.
+
+scored cells: 54
+cell                    fam  area       draws tiles lic  samples/px  measured  cold      warm      prior     prior_gated  price
+s2-1280x720-d16         s2   1280x720      16     4 .         1.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem    48,802
+s2-1280x720-d32         s2   1280x720      32     4 .         1.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem    48,906
+s2-1280x720-d4-ts       s2   1280x720       4     4 .         1.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem    48,125
+s2-1280x720-d8          s2   1280x720       8     4 .         1.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem    48,802
+s2-1600x900-d16         s2   1600x900      16     5 .         1.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem    87,917
+s2-1600x900-d32         s2   1600x900      32     5 .         1.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem   151,979
+s2-1600x900-d4-ts       s2   1600x900       4     5 .         1.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem    65,677
+s2-1920x1080-d16        s2   1920x1080     16    10 .         1.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem    82,240
+s2-1920x1080-d32        s2   1920x1080     32    10 .         1.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem    87,500
+s2-1920x1080-d8         s2   1920x1080      8    10 .         1.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem    79,375
+s2-2560x1440-d16        s2   2560x1440     16    14 .         1.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem    85,573
+s2-2560x1440-d4-ts      s2   2560x1440      4    14 .         1.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem   112,396
+s2-2560x1440-d8         s2   2560x1440      8    14 .         1.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem   105,625
+s2-320x256-d16          s2   320x256       16     1 .         1.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem     8,230
+s2-320x256-d32          s2   320x256       32     1 .         1.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem    10,782
+s2-320x256-d8           s2   320x256        8     1 .         1.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem     4,792
+s2-640x512-d16          s2   640x512       16     2 .         1.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem    37,865
+s2-640x512-d32          s2   640x512       32     2 .         1.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem    64,896
+s2-640x512-d4-ts        s2   640x512        4     2 .         1.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem    13,177
+s2-640x512-d8           s2   640x512        8     2 .         1.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem    22,396
+s3-1280x720-d16         s3   1280x720      16     2 y        16.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem     213,959
+s3-1280x720-d32         s3   1280x720      32     2 y        32.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem     437,240
+s3-1280x720-d8          s3   1280x720       8     2 y         8.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem     103,594
+s3-1600x900-d32         s3   1600x900      32     2 y        32.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem     588,750
+s3-1600x900-d4-ts       s3   1600x900       4     2 y         4.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem      54,636
+s3-1600x900-d8          s3   1600x900       8     2 y         8.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem     138,125
+s3-1920x1080-d16        s3   1920x1080     16     6 y        16.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem     340,053
+s3-1920x1080-d32        s3   1920x1080     32     6 y        32.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem     723,229
+s3-1920x1080-d4-ts      s3   1920x1080      4     6 y         4.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem      18,542
+s3-1920x1080-d8         s3   1920x1080      8     6 y         8.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem     146,146
+s3-2560x1440-d16        s3   2560x1440     16     6 y        16.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem     550,677
+s3-2560x1440-d32        s3   2560x1440     32     6 y        32.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem   1,276,146
+s3-2560x1440-d4-ts      s3   2560x1440      4     6 y         4.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem      70,886
+s3-2560x1440-d8         s3   2560x1440      8     6 y         8.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem     272,188
+s3-320x256-d16          s3   320x256       16     1 y        16.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem      18,854
+s3-320x256-d32          s3   320x256       32     1 y        32.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem      51,510
+s3-320x256-d8           s3   320x256        8     1 y         8.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem       9,531
+s3-640x512-d16          s3   640x512       16     2 y        16.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem      88,125
+s3-640x512-d32          s3   640x512       32     2 y        32.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem     187,292
+s3-640x512-d4-ts        s3   640x512        4     2 y         4.00  gmem      BADsysmem  BADsysmem  BADsysmem  BADsysmem    13,541
+s3-640x512-d8           s3   640x512        8     2 y         8.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem      38,594
+p0-1280x720-d8          p0   1280x720       8     3 .         1.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem    48,021
+p0-640x512-d8           p0   640x512        8     1 .         1.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem    22,604
+p1-1280x720-d8          p1   1280x720       8     3 .         8.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem    75,261
+p1-640x512-d8           p1   640x512        8     1 .         8.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem    12,032
+p2-1280x720-d8          p2   1280x720       8     3 .         1.00  sysmem    ok sysmem  ok sysmem  BADgmem    ok sysmem    17,813
+p2-640x512-d8           p2   640x512        8     1 .         1.00  sysmem    ok sysmem  ok sysmem  BADgmem    ok sysmem    20,156
+p3-1280x720-d8          p3   1280x720       8     2 .         8.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem    12,031
+p4-1280x720-d8          p4   1280x720       8     3 y         8.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem     101,354
+p4-1920x1080-d8         p4   1920x1080      8     6 y         8.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem     263,855
+p4-640x512-d8           p4   640x512        8     1 y         8.00  gmem      BADsysmem  ok gmem    ok gmem    ok gmem      32,500
+p5-1280x720-d8          p5   1280x720       8     3 .         8.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem    83,594
+p5-1920x1080-d8         p5   1920x1080      8     6 .         8.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem   200,625
+p5-640x512-d8           p5   640x512        8     1 .         8.00  sysmem    ok sysmem  ok sysmem  ok sysmem  ok sysmem    17,239
+
+cold        : 30/54 right, summed wrong-mode price 5,739,327 ns
+warm        : 53/54 right, summed wrong-mode price 13,541 ns
+prior       : 51/54 right, summed wrong-mode price 51,510 ns
+prior_gated : 53/54 right, summed wrong-mode price 13,541 ns
+
+prior_gated vs cold: fixes 23 cells (5,725,786 ns), breaks 0 cells (0 ns)
+prior vs warm: fixes 0 cells (0 ns), breaks 2 cells (37,969 ns)
+prior_gated vs warm: fixes 0 cells (0 ns), breaks 0 cells (0 ns)
+
+the prior's error where it is not licensed (measured samples per pixel vs pixels*draws/pixel = draws):
+  s2-1280x720-d16         blends=. measured 1.00 samples/px, prior would say 16
+  s2-1280x720-d32         blends=. measured 1.00 samples/px, prior would say 32
+  s2-1280x720-d4-ts       blends=. measured 1.00 samples/px, prior would say 4
+  s2-1280x720-d8          blends=. measured 1.00 samples/px, prior would say 8
+  s2-1600x900-d16         blends=. measured 1.00 samples/px, prior would say 16
+  s2-1600x900-d32         blends=. measured 1.00 samples/px, prior would say 32
+  s2-1600x900-d4-ts       blends=. measured 1.00 samples/px, prior would say 4
+  s2-1920x1080-d16        blends=. measured 1.00 samples/px, prior would say 16
+  s2-1920x1080-d32        blends=. measured 1.00 samples/px, prior would say 32
+  s2-1920x1080-d8         blends=. measured 1.00 samples/px, prior would say 8
+  s2-2560x1440-d16        blends=. measured 1.00 samples/px, prior would say 16
+  s2-2560x1440-d4-ts      blends=. measured 1.00 samples/px, prior would say 4
+  s2-2560x1440-d8         blends=. measured 1.00 samples/px, prior would say 8
+  s2-320x256-d16          blends=. measured 1.00 samples/px, prior would say 16
+  s2-320x256-d32          blends=. measured 1.00 samples/px, prior would say 32
+  s2-320x256-d8           blends=. measured 1.00 samples/px, prior would say 8
+  s2-640x512-d16          blends=. measured 1.00 samples/px, prior would say 16
+  s2-640x512-d32          blends=. measured 1.00 samples/px, prior would say 32
+  s2-640x512-d4-ts        blends=. measured 1.00 samples/px, prior would say 4
+  s2-640x512-d8           blends=. measured 1.00 samples/px, prior would say 8
+  p0-1280x720-d8          blends=. measured 1.00 samples/px, prior would say 8
+  p0-640x512-d8           blends=. measured 1.00 samples/px, prior would say 8
+  p1-1280x720-d8          blends=. measured 8.00 samples/px, prior would say 8
+  p1-640x512-d8           blends=. measured 8.00 samples/px, prior would say 8
+  p2-1280x720-d8          blends=y measured 1.00 samples/px, prior would say 8
+  p2-640x512-d8           blends=y measured 1.00 samples/px, prior would say 8
+  p3-1280x720-d8          blends=. measured 8.00 samples/px, prior would say 8
+  p5-1280x720-d8          blends=. measured 8.00 samples/px, prior would say 8
+  p5-1920x1080-d8         blends=. measured 8.00 samples/px, prior would say 8
+  p5-640x512-d8           blends=. measured 8.00 samples/px, prior would say 8
+
+reconstruction check - recomputed arithmetic against the sums and the mode the driver printed.
+The dumped builds predate 0053/0056/0057/0058, so the form of the rule is not assumed:
+the form is the one that reproduces the printed sums of that dump, and the decisions are
+then checked against that same form.
+  rule form identified for 70/70 dumps: discount+replay=0: 56, discount+replay=1: 14
+  printed sums reproduced: 394/394
+  printed decisions reproduced with that form: 394/394
+  logged instances with mean_samples=0: 210 of 394
+  |sysmem - gmem| of the current rule at the warm decision, in 2 MiB units: min 0.03, median 1.41, max 434.53
+
+cold start as the dumps show it (instances logged with mean_samples=0):
+  s2-1280x720-d16         3/5 instances decided with no samples
+  s2-1280x720-d32         3/5 instances decided with no samples
+  s2-1280x720-d4-ts       3/5 instances decided with no samples
+  s2-1280x720-d8          3/5 instances decided with no samples
+  s2-1600x900-d16         3/5 instances decided with no samples
+  s2-1600x900-d32         3/5 instances decided with no samples
+  s2-1600x900-d4-ts       3/5 instances decided with no samples
+  s2-1920x1080-d16        3/5 instances decided with no samples
+  s2-1920x1080-d32        3/5 instances decided with no samples
+  s2-1920x1080-d8         3/5 instances decided with no samples
+  s2-2560x1440-d16        3/5 instances decided with no samples
+  s2-2560x1440-d4-ts      3/5 instances decided with no samples
+  s2-2560x1440-d8         3/5 instances decided with no samples
+  s2-320x256-d16          3/5 instances decided with no samples
+  s2-320x256-d32          3/5 instances decided with no samples
+  s2-320x256-d8           3/5 instances decided with no samples
+  s2-640x512-d16          3/5 instances decided with no samples
+  s2-640x512-d32          3/5 instances decided with no samples
+  s2-640x512-d4-ts        3/5 instances decided with no samples
+  s2-640x512-d8           3/5 instances decided with no samples
+  s3-1280x720-d16         3/5 instances decided with no samples
+  s3-1280x720-d32         3/5 instances decided with no samples
+  s3-1280x720-d8          3/5 instances decided with no samples
+  s3-1600x900-d32         3/5 instances decided with no samples
+  s3-1600x900-d4-ts       3/5 instances decided with no samples
+  s3-1600x900-d8          3/5 instances decided with no samples
+  s3-1920x1080-d16        3/5 instances decided with no samples
+  s3-1920x1080-d32        3/5 instances decided with no samples
+  s3-1920x1080-d4-ts      3/5 instances decided with no samples
+  s3-1920x1080-d8         3/5 instances decided with no samples
+  s3-2560x1440-d16        3/5 instances decided with no samples
+  s3-2560x1440-d32        3/5 instances decided with no samples
+  s3-2560x1440-d4-ts      3/5 instances decided with no samples
+  s3-2560x1440-d8         3/5 instances decided with no samples
+  s3-320x256-d16          3/5 instances decided with no samples
+  s3-320x256-d32          3/5 instances decided with no samples
+  s3-320x256-d8           3/5 instances decided with no samples
+  s3-640x512-d16          3/5 instances decided with no samples
+  s3-640x512-d32          3/5 instances decided with no samples
+  s3-640x512-d4-ts        3/5 instances decided with no samples
+  s3-640x512-d8           3/5 instances decided with no samples
+  p0-1280x720-d8          3/7 instances decided with no samples
+  p0-640x512-d8           3/7 instances decided with no samples
+  p1-1280x720-d8          3/7 instances decided with no samples
+  p1-640x512-d8           3/7 instances decided with no samples
+  p2-1280x720-d8          3/7 instances decided with no samples
+  p2-640x512-d8           3/7 instances decided with no samples
+  p3-1280x720-d8          3/7 instances decided with no samples
+  p4-1280x720-d8          3/7 instances decided with no samples
+  p4-1920x1080-d8         3/7 instances decided with no samples
+  p4-640x512-d8           3/7 instances decided with no samples
+  p5-1280x720-d8          3/7 instances decided with no samples
+  p5-1920x1080-d8         3/7 instances decided with no samples
+  p5-640x512-d8           3/7 instances decided with no samples
