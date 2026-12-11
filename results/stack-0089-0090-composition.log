@@ -86,11 +86,35 @@ sec. 1.
 - Not re-run on the stack: the CTS 953 list.  Each half passed CTS 953 with no shared-case status changes
   (`results/pipe-create-no-bo-0089.log`, `results/pipe-suballoc-cache-0090.log`), and the frame paths are
   untouched by both, so the stack's CTS belongs to the ship decision rather than to the composition
-  question.  Say so before shipping the pair as one thing.
+  question.  Say so before shipping the pair as one thing.  Closed: the stack's own run is in sec. 4,
+  572 Pass / 0 Fail / 381 NotSupported, `no shared-case status changes` against p78.
 - `git apply` of the 0090 patch onto `9f18eab229` needed no fuzz; the two hunks touch disjoint files
   (`tu_cmd_buffer.cc` for 0089, `tu_suballoc.{cc,h}` + `tu_device.cc` for 0090).
 
-## 4. Repro
+## 4. CTS 953 on the stack - the gate sec. 3 left open (added 2026-12-11)
+
+Run against the shipped bytes of the stacked arm, `out/cand-0089-0090` (`git-9b725ef592`, library
+`284b18b91f0d1d4c08ba74492493c8fad740d46e8956aa8582c336944fca9ce5`, read back with `sha256sum` after the
+run; the run's own log names the ICD json on its `ICD` line):
+
+    CASEFILE=/var/home/armada/opencode/cts/caselists/selected-a740.txt \
+    ICD=/var/home/armada/opencode/out/cand-0089-0090/freedreno_icd.hostout.json \
+    LABEL=stack-0089-0090-953 \
+    OUTDIR=/var/home/armada/opencode/turnip-patches/results/raw/cts-953-stack-0089-0090 \
+      scripts/run-cts.sh
+
+Result: **572 Pass / 0 Fail / 381 NotSupported** over 953 cases - the same counts `results/raw/cts-953-p78/p78-953.qpa`
+gives, and `scripts/summarize-cts.py --baseline` on the two logs reports `no shared-case status changes`.
+Checked beyond the counts: the two logs hold the same 953 case ids as a set, so the verdict is a diff over
+identical populations, not two summaries that happen to agree.  Raw:
+`results/raw/cts-953-stack-0089-0090/stack-0089-0090-953.{qpa,stdout.log}`.
+
+With the battery 28/28 and the cs-ID pairs already in sec. 3, and each half's own CTS run already clean
+(`results/pipe-create-no-bo-0089.log`, `results/pipe-suballoc-cache-0090.log`), nothing gates 0089+0090 as
+one thing any more.  What is left is the ship decision: neither patch is in `patches/RELEASE-STACK.txt`, and
+no p79 is cut.
+
+## 5. Repro
 
     # the stacked arm
     git -C /var/home/armada/opencode/trees/cand-0089-0090 log --oneline -1   # 9b725ef592b
