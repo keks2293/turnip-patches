@@ -51,13 +51,33 @@ main(int argc, char **argv)
       .pApplicationInfo = &app,
    }, NULL, &instance));
 
-   uint32_t pd_count = 1;
-   VkPhysicalDevice pd;
-   CHECK(vkEnumeratePhysicalDevices(instance, &pd_count, &pd));
+   /* Ask for the count first.  With `pd_count = 1` and a one-element array, a host
+    * that shows more than one physical device makes vkEnumeratePhysicalDevices return
+    * VK_INCOMPLETE (5) - a success code CHECK treats as fatal - so the probe died on
+    * any second ICD (lavapipe, a second render node) rather than on the driver under
+    * test.  results/test-p78-ship.log sec. 1.
+    */
+   uint32_t pd_count = 0;
+   CHECK(vkEnumeratePhysicalDevices(instance, &pd_count, NULL));
    if (!pd_count) {
       fprintf(stderr, "FATAL no Vulkan device\n");
       return 1;
    }
+   VkPhysicalDevice pds[64];
+   if (pd_count > 64)
+      pd_count = 64;
+   VkResult r = vkEnumeratePhysicalDevices(instance, &pd_count, pds);
+   if (r != VK_SUCCESS && r != VK_INCOMPLETE) {
+      fprintf(stderr, "FATAL vkEnumeratePhysicalDevices -> %d, %u devices\n", r,
+              (unsigned) pd_count);
+      return 1;
+   }
+   if (!pd_count) {
+      fprintf(stderr, "FATAL vkEnumeratePhysicalDevices -> %d, 0 devices\n", r);
+      return 1;
+   }
+   printf("devices=%u\n", (unsigned) pd_count);
+   VkPhysicalDevice pd = pds[0];
 
    VkPhysicalDeviceFeatures features;
    vkGetPhysicalDeviceFeatures(pd, &features);

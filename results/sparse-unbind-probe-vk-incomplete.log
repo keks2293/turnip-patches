@@ -1,0 +1,55 @@
+Why a740-sparse-unbind-probe failed the battery (VK_INCOMPLETE), and the probe fix (A740, 2026-12-11)
+
+The p78 gate recorded `PASS=27 of 28` twice, the failure being
+`a740-sparse-unbind-probe ... FATAL a740-sparse-unbind-probe.c:56
+vkEnumeratePhysicalDevices(instance, &pd_count, &pd) -> 5`
+(`results/raw/probe-battery-p78.log`, `results/raw/probe-battery-p78-rerun.log`), and the same line
+appeared against the shipped p77 bytes the next day (`results/raw/probe-battery-p77-rerun-20261211.log`),
+where the p77 gate on 2026-12-11 had been 28 of 28.  The ship record read it as "a physical device
+disappeared between two enumerations".  There is one enumeration in that probe, and the real cause is
+smaller: the probe asks for exactly one device.
+
+## 1. The line, and what VkResult 5 means here
+
+    uint32_t pd_count = 1;
+    VkPhysicalDevice pd;
+    CHECK(vkEnumeratePhysicalDevices(instance, &pd_count, &pd));   /* line 56 */
+
+`VkResult 5` is `VK_INCOMPLETE`, which the loader returns when the driver has **more** physical devices
+than the caller's capacity.  With `pd_count = 1`, a host showing two devices returns `VK_INCOMPLETE`, and
+`CHECK` treats any non-`VK_SUCCESS` as fatal.  The probe therefore dies on the host's device count, not on
+the driver under test.
+
+## 2. Reproduced, on the release bytes
+
+`out/p78` as the only ICD, and the same ICD with lavapipe added:
+
+    ICD=out/p78/freedreno_icd.hostout.json
+        vulkaninfo deviceName count = 1     probe exit=0
+    ICD=out/p78/freedreno_icd.hostout.json:/usr/share/vulkan/icd.d/lvp_icd.aarch64.json
+        vulkaninfo deviceName count = 2     probe exit=1
+        FATAL a740-sparse-unbind-probe.c:56 vkEnumeratePhysicalDevices(instance, &pd_count, &pd) -> 5
+
+so the failing line is reached whenever a second Vulkan device is visible - another ICD in
+`VK_DRIVER_FILES`, a software driver, or a second render node appearing while a battery runs.  Both the
+p77 and the p78 arms were run in the same host state, which is why both showed it; a run with one device
+present shows 28 of 28, which is what the published bytes gave:
+`results/raw/battery-27.0.0-devel-p78-zip.txt`, `PASS=28 of 28`.
+
+## 3. The fix, in the probe
+
+`tests/a740-sparse-unbind-probe.c` now asks for the count first
+(`vkEnumeratePhysicalDevices(instance, &pd_count, NULL)`), then enumerates up to 64, accepts
+`VK_SUCCESS` or `VK_INCOMPLETE`, takes the first device, and prints `devices=N` so the next battery record says what the
+host showed.  Rebuilt with `localhost/probe-build:1`:
+
+    ICD=p78, one device present          devices=1 ... result=0  exit=0
+    ICD=p78 + lvp, two devices present   devices=2 ... result=0  exit=0
+
+Probe battery on the release bytes with the fixed probe: `PASS=28 of 28`
+(`results/raw/battery-27.0.0-devel-p78-zip-fixedprobe.txt`), and with the unfixed probe also 28 of 28 in
+that host state.
+
+Nothing about the driver changed: the probe allocates no device array, and the two binds it exists to test
+(`vkBindBufferMemory2`/`vkBindImageMemory2` with `VK_NULL_HANDLE`) were reached in every run - the marks
+`before/after-buffer-bind`, `before/after-image-bind` are printed before the exit code.

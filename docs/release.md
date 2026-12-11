@@ -1329,7 +1329,7 @@ passes on all 52 staged entries with no failure, the `libvulkan_freedreno.so` ex
 hashes to the `a991650eddc2...` of the built library, and that extracted library passes the 28-probe
 battery.
 
-## Provenance of `27.0.0-devel-p78` (staged 2026-12-11, not published)
+## Provenance of `27.0.0-devel-p78` (published 2026-12-11)
 
 The p77 stack plus exactly one patch, `0087`: a graphics bind builds its `CP_SET_DRAW_STATE`
 packet entry by entry - a header, the ten program-owned groups, one entry per dynamic group
@@ -1348,21 +1348,29 @@ so one `.so` carries both arms.  Grounds: `results/pipeline-draw-state-block-008
 | line | `release-27.0.0-p78` @ `fc650e50e8b34d90e9ab71440a5a4b0a87149226` |
 | stack | 50 files, composed stack `trees/stacks/release-27.0.0-p78.txt` sha256 `4f272f872f882cf20edb8cd2b365b937e987b24d7cdd0268b7eeaca83631a3f5` |
 | applied diff | `54f7c9c0c85ef8f2c45a8cd9407d37067d277466a34bc425e92c60e89339a5bf`, 24 files, 3545 insertions, 623 deletions |
-| assets | none staged - nothing published yet |
+| assets | `Turnip_27.0.0-devel_p78.zip` `3a3d0b54b29ac0da1c682d5007838803f8f154f9f62d05ea7a67b7c37f331941`, `turnip-p78-source-bundle.tar.gz` `a915ca56a120404d73089510fc5dc47a15f12a75d373d5bbd2effd8bce5caaa7` |
 
 `0087` is appended after `0086` at the end of `patches/RELEASE-STACK.txt`, which stays sorted, so the
 recorded order and the sorted loop of `HOW-TO-APPLY.txt` are the same sequence.  It edits
 `tu_cmd_buffer.cc`, `tu_cmd_buffer.h`, `tu_pipeline.cc`, `tu_pipeline.h`, `tu_util.cc` and
 `tu_util.h`; `0073`/`0086` touch the debug-flag table in the last two, `0087` adds bit 45 after bit 44.
 
-What was run on these bytes (`results/test-p78-ship.log`): the probe battery, 27 of 28 - the one
-failure is `a740-sparse-unbind-probe` getting `VK_INCOMPLETE` from its second
-`vkEnumeratePhysicalDevices`, which the shipped p77 bytes reproduce in the same battery today and
-which passes on both arms when run alone; the curated 953-case CTS list, 572 Pass / 0 Fail / 381
-NotSupported with no shared-case status change against p77; `scripts/cs-identity-check.sh` with p77
-as base and p78 as candidate, 8/8, 8/8, 9/9 dumps byte-identical at shapes 0, 2 and 5;
-`rp6-vkd3d-sparse-test --ver fc650e50e8 --checks` at 94 EXACT / 0 MISMATCH; and a second clean build
-(`out/p78-rebuild`, fresh build dir) hashing to the same `.so`.
+What was run on these bytes (`results/test-p78-ship.log`): the probe battery, 27 of 28 against the
+bench bytes - the one failure is `a740-sparse-unbind-probe` asking for exactly one physical device,
+so a second visible ICD makes `vkEnumeratePhysicalDevices` return `VK_INCOMPLETE` and the probe's
+`CHECK` treats that success code as fatal.  The shipped p77 bytes reproduce the same line in the same
+battery, and the probe now asks for the count first, accepts `VK_INCOMPLETE` and prints `devices=N`
+(`results/sparse-unbind-probe-vk-incomplete.log`); against the library extracted from this zip the
+battery reads 28 of 28, with the old probe and with the fixed one.  The curated 953-case CTS list,
+572 Pass / 0 Fail / 381 NotSupported with no shared-case status change against p77, run twice against
+the zip-extracted library as well (`results/raw/cts-953-rel-p78-zip/`,
+`cts-953-rel-p78-zip-fixed/`); `scripts/cs-identity-check.sh` with p77 as base and p78 as candidate,
+8/8, 8/8, 9/9 dumps byte-identical at shapes 0, 2 and 5; `rp6-vkd3d-sparse-test --ver fc650e50e8
+--checks` at 94 EXACT / 0 MISMATCH; and a second clean build (`out/p78-rebuild`, fresh build dir)
+hashing to the same `.so`.  Not run for this release: a wide CTS family run of the kind gated before
+p77 (462 181 cases).  `0087` changes what a pipeline carries and how a bind emits a packet whose
+bytes were proven identical at three shapes, so the coverage here is the 953-case list plus that
+byte-identity pair, and that is what the notes say.
 
 The timing claim, and it is a CPU claim: `a740-cmd-cost-bench` kind `draw_bind_pipeline`, one library,
 `TU_DEBUG=no_pipeline_draw_state` on one arm, pinned to one CPU core, two independent 8-round paired

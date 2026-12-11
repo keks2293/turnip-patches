@@ -1,4 +1,15 @@
-# Linux release 27.0.0-devel-p78 - staged build, gates (Turnip, gen7 / Adreno A740)
+# Linux release 27.0.0-devel-p78 - published build, gates (Turnip, gen7 / Adreno A740)
+# assets:   /tmp/opencode/release-p78/Turnip_27.0.0-devel_p78.zip sha256
+#           3a3d0b54b29ac0da1c682d5007838803f8f154f9f62d05ea7a67b7c37f331941
+#           /tmp/opencode/release-p78/turnip-p78-source-bundle.tar.gz sha256
+#           a915ca56a120404d73089510fc5dc47a15f12a75d373d5bbd2effd8bce5caaa7
+#           staged by scripts/make-release.sh, which re-applies the 50 staged files into a
+#           detached branch at adb5358d556 with plain `git apply` and compares that tree to
+#           the line the library was built from: the applied-diff hash above is that tree, and
+#           the --line check passed, so "these patches rebuild this library" is checked.
+#           The zip was then unpacked into out/rel-p78-zip and its libvulkan_freedreno.so
+#           hashes to the same sha256 as out/p78, and the battery and the CTS list were run
+#           against that extracted file.
 # library:  d2d52c98319a400dbdc5ed9a471d1b94c62d9588fd10fb9fc5773d2123340780  libvulkan_freedreno.so
 #           (11 228 608 bytes; second clean build out/p78-rebuild hashes identical,
 #           BUILD_DIR /tmp/opencode/p78-rebuild-build)
@@ -25,10 +36,12 @@
 #           GPU clock to pin.  The byte-exactness, CTS and probe rows are correctness gates.
 # host:     Fedora Atomic desktop, host Vulkan 1.4 ICD (freedreno_icd.hostout.json)
 #
-# Release bytes gated here are out/p78/libvulkan_freedreno.so.  The zip and the source bundle
-# are NOT staged yet: this release is gated and staged in the repository, and when the assets
-# are made the battery and the CTS arm must be re-run against the library extracted from the
-# zip, as they were for p77.
+# Release bytes gated here are out/p78/libvulkan_freedreno.so.  The assets are staged (header
+# above), and the two gates that read behavior - the probe battery and the 953-case CTS list -
+# were re-run against the library extracted from the zip, into out/rel-p78-zip/, exactly as was
+# done for p77: battery 28 of 28, CTS 572/0/381 with no shared-case status change against the
+# p78 build arm.  The extracted file hashes to the same sha256 as out/p78 (verified after
+# unzip), so the pair is one library.
 #
 # Order check: 0087 is appended after 0086, so patches/RELEASE-STACK.txt stays sorted and the
 # recorded order equals the sorted glob of HOW-TO-APPLY.txt.  It edits tu_cmd_buffer.cc,
@@ -37,20 +50,24 @@
 # debug-flag table; the two hunks 0087 adds to that table sit after bit 44, and the tree the
 # line builds hashes to the diff above, so the order holds as a fact, not as an argument.
 #
-# 1. Probe battery (scripts/probe-battery.sh, 28 probes): PASS=27 of 28, twice
+# 1. Probe battery.  Against the p78 build bytes: PASS=27 of 28, twice
 #    (results/raw/probe-battery-p78.log, results/raw/probe-battery-p78-rerun.log).  The one
 #    exit=1 is a740-sparse-unbind-probe:
 #      FATAL a740-sparse-unbind-probe.c:56 vkEnumeratePhysicalDevices(instance, &pd_count, &pd) -> 5
-#    VkResult 5 is VK_INCOMPLETE - the count returned by the first call was larger than the
-#    second call filled, so a physical device disappeared between the two enumerations.  It
-#    is not a p78 regression: the same battery against the shipped p77 bytes, run today after
-#    the p78 runs, gives the same single failure
-#    (results/raw/probe-battery-p77-rerun-20261211.log), where the p77 gate on 2026-12-11 was
-#    28 of 28.  Run alone, the probe passes on both arms, twice each:
-#      out/p77  result=0    out/p78  result=0   (also result=0 when run straight after
-#      a740-sparse-layout-gate-probe, the probe that precedes it in the battery list)
-#    Follow-up: the probe should tolerate VK_INCOMPLETE in its second enumeration, or the
-#    disappearance should be caught where it happens.
+#    It is not a driver failure and not a p78 regression: the same battery against the shipped
+#    p77 bytes reproduces it (results/raw/probe-battery-p77-rerun-20261211.log), where the p77
+#    gate on 2026-12-11 had been 28 of 28.  The cause is the probe asking for exactly one
+#    physical device - `uint32_t pd_count = 1; VkPhysicalDevice pd;` - so a host that shows a
+#    second Vulkan device makes the call return VK_INCOMPLETE (5), a success code CHECK treats
+#    as fatal.  Reproduced on the p78 bytes: with `out/p78` as the only ICD the host shows one
+#    device and the probe passes, with lavapipe added to VK_DRIVER_FILES it shows two and the
+#    probe dies on line 56.  The probe is fixed (asks for the count first, accepts
+#    VK_INCOMPLETE, prints `devices=N`), the reason and the reproduction are written up in
+#    results/sparse-unbind-probe-vk-incomplete.log, and the battery on the release bytes with
+#    that probe reads PASS=28 of 28 (results/raw/battery-27.0.0-devel-p78-zip-fixedprobe.txt).
+#    Against the library extracted from the zip, before the probe fix, the battery already read
+#    PASS=28 of 28 (results/raw/battery-27.0.0-devel-p78-zip.txt): one device was visible in
+#    that host state.
 #
 # 2. Vulkan CTS 1.4.7, the curated 953-case list
 #    (CASEFILE=/var/home/armada/opencode/cts/caselists/selected-a740.txt):
@@ -59,15 +76,23 @@
 #      diff (scripts/summarize-cts.py --baseline p77.qpa p78.qpa): no shared-case status changes
 #    raw: results/raw/cts-953-p78/, results/raw/cts-953-p77/
 #    The candidate bytes of 0087 passed the same list before the line was built
-#    (results/raw/cts-953-cand-0087/, 572/0/381).
+#    (results/raw/cts-953-cand-0087/, 572/0/381).  Two more arms, both against the library
+#    extracted from the staged zip (out/rel-p78-zip): the same 572 Pass / 0 Failed / 381
+#    NotSupported, "no shared-case status changes" against the p78 build arm, run again after
+#    the probe fix with the same numbers.
+#    raw: results/raw/cts-953-rel-p78-zip/, results/raw/cts-953-rel-p78-zip-fixed/
 #
-# 3. Layout gates on the release bytes:
+# 3. Layout gates on the release bytes.  `out/p78/libvulkan_freedreno.so`, which is the file the
+#    zip carries - the extracted library hashes to the same sha256 (d2d52c98319a...), so these
+#    rows describe the shipped file and not a relative of it:
 #      scripts/cs-identity-check.sh, p77 against p78, 1920x1080: shapes 0, 2, 5 give
 #        8/8, 8/8, 9/9 dumps byte-identical (results/raw/cs-id-p78/) - the patch adds a
-#        packet copy, it does not move a byte, and that is now gated on the release pair too
+#        packet copy, it does not move a byte
 #      rp6-vkd3d-sparse-test --ver fc650e50e8 --checks: 94 EXACT / 0 MISMATCH, DONE
-#      vulkaninfo --summary: deviceName = Turnip Adreno (TM) 740, apiVersion 1.4.368,
-#        driverVersion 26.99.99, driverInfo = Mesa 27.0.0-devel (git-fc650e50e8)
+#      vulkaninfo --summary against the zip-extracted ICD (out/rel-p78-zip): deviceName =
+#        Turnip Adreno (TM) 740, apiVersion 1.4.368, driverInfo = Mesa 27.0.0-devel
+#        (git-fc650e50e8); meta.json in the same zip names that library and reads
+#        "Turnip 27.0.0-devel + p78 (A7xx Linux)"
 #
 # 4. Bench row - the number the patch header names, and it is a CPU claim.  One library
 #    (out/cand-0087, which differs from these bytes only in the baked identity string),
@@ -94,9 +119,9 @@
 #    because the streams are byte-identical.
 #
 # 5. Not run for this release, and what that leaves open:
-#      - the assets (zip, source bundle): not staged, so nothing has been published;
 #      - a wide CTS family run like the 462 181 cases gated before p77: 0087 touches pipeline
 #        creation and the graphics bind, and the 953-case list plus the byte-identity pair are
 #        what cover it here.  A targeted family run (dEQP-VK.pipeline.*, extended dynamic
-#        state) is the wider gate if this line gets a public release.
-#      - the a740-sparse-unbind-probe battery flake, item 1.
+#        state) is the wider gate still outstanding on these bytes.
+#      the a740-sparse-unbind-probe battery flake, item 1, is closed: it was the probe, and the
+#      probe is fixed.
