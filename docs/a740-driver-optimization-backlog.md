@@ -1937,7 +1937,10 @@ Built, priced, kept as a candidate pending the release gates:
   the same day (`results/raw/probe-battery-p77-rerun-20261211.log`), so it is the host enumeration,
   not this patch; CTS 953 at 572/0/381 with no shared-case change against p77;
   `cs-identity-check.sh` p77 vs p78 8/8, 8/8, 9/9; `rp6-vkd3d-sparse-test` 94 EXACT / 0 MISMATCH;
-  second clean build `out/p78-rebuild` hashing identical.  No assets published.
+  second clean build `out/p78-rebuild` hashing identical.  Cross-build A/B on the release pair
+  (`draw_bind_pipeline`, p77 against p78, no knob): medians -58.6 and -59.85 ns, 16/16 rounds
+  negative, base spread 26.0/28.6 ns; the unreachable kind `renderpass_draws` sits at +5.15 ns
+  inside its own 127.5 ns spread (`results/raw/cmd-cost/p78-cross-*`).  No assets published.
 
 What generalises:
 

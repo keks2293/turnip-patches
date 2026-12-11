@@ -1372,3 +1372,9 @@ number mean anything: that kind reaches the packed block on 171 of its 198 binds
 that binds before its first draw never reaches it (0 emissions out of 20, 4 and 64 binds on
 `a740-rp-bench` at shapes 0, 2, 5), which is why no GPU gain is claimed and why the render-pass
 vehicle cannot price this patch at all.
+
+The same measurement across the two builds - `out/p77` as base, `out/p78` as candidate, no environment
+knob, so it is the number a user of the release buys - agrees: **-58.6 ns and -59.85 ns per command**,
+16 of 16 rounds negative, base spread 26.0 and 28.6 ns, with the unreachable control kind
+`renderpass_draws` at +5.15 ns inside its own 127.5 ns spread.
+`results/raw/cmd-cost/p78-cross-r1/`, `p78-cross-r2/`, `p78-cross-ctl/`.

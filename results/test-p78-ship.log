@@ -78,6 +78,16 @@
 #      identical-arms control         553.4 -> 550.8  med_delta  -1.25  base minmax 36.4  mixed
 #    raw: results/raw/cmd-cost/0087-self-flag/, results/raw/cmd-cost/0087-kind-r1/,
 #         results/raw/cmd-cost/0087-kind-r2/, results/raw/cmd-cost/0087-null/
+#    The same kind measured across the two builds, p77 as base and p78 as candidate (two
+#    different libraries, no environment knob), which is the claim a user of the release
+#    actually buys:
+#      draw_bind_pipeline   run 1  546.9 -> 487.0  med_delta -58.6   base minmax 26.0  8/8 negative
+#      draw_bind_pipeline   run 2  550.8 -> 487.0  med_delta -59.85  base minmax 28.6  8/8 negative
+#      control renderpass_draws (0 emissions, path unreachable)  1562.5 -> 1576.8
+#                           med_delta +5.15  base minmax 127.5  -> inside the base spread, nothing
+#    raw: results/raw/cmd-cost/p78-cross-r1/, p78-cross-r2/, p78-cross-ctl/
+#    So the flag A/B and the build A/B agree: -59 to -66 ns per command on the kind that
+#    reaches the packed block, and nothing on the kind that does not.
 #    Hit count, from the instrumented twin trees/diag-0087-count: the kind emits the packet on
 #    171 of 198 binds; a740-rp-bench emits it on 0 of 20, 4 and 64 binds at shapes 0, 2, 5, so
 #    the render-pass vehicle neither gains nor loses, and `gpu_ns` is unchanged by construction
