@@ -116,3 +116,23 @@
 #   scripts/make-release.sh /var/home/armada/opencode/out/android-p79/libvulkan_freedreno.so \
 #     /var/home/armada/opencode/trees/android-release-27.0.0-p79-android adb5358d556 android-p79 \
 #     --line android-p79 --stack patches/stacks/android-p79.txt --android --vulkan 1.4
+#
+# Post-publication check, run against the downloaded files rather than the staged ones
+# (`gh release download 27.0.0-devel-android-p79` into /tmp/opencode/verify-android-p79):
+#
+#   zip    1038a01b4dcf3601e2d6f5ee38f759c54843af60d1e3a6a97416febff92af675  (= staged)
+#   bundle f2b3fa17b2be0add8c3c5bc845eff51680b9e689145b0620363a3ab4145c935b  (= staged)
+#   zip contents: libvulkan_freedreno.so (9 836 864 bytes) + meta.json (556 bytes)
+#   the library inside the zip: 9a6a7d4c805c9419562ebb4223c585a9b2c6d89d7f70b1ffd6b29a44730c797c (= built)
+#   inside the bundle: sha256sum -c SHA256SUMS-patches -> OK on 56 entries (53 patches + PATCHES.md,
+#     INDEX.md, android-p79.txt)
+#   the bundle's own HOW-TO-APPLY.txt loop, from the downloaded files, in a fresh detached worktree
+#   of mesa27-src at adb5358d556 (trees/verify-android-p79, removed afterwards):
+#     applied=53 check_failures=0
+#     git diff adb5358d556 | sha256sum -> 4ba7ea127243e10991cbf8aa4ab95fc46cc3840f178b7b170fcae767f85b9a26
+#     git diff --shortstat adb5358d556  -> 30 files changed, 3657 insertions(+), 650 deletions(-)
+#     git diff android-p79              -> 0 bytes
+#
+# So the published patches rebuild the published Android driver's source, not something close to it.
+# Compare the shortstat with the Linux p79 line's 26 files / 3652+ / 644-: the difference is 0902's
+# four files.

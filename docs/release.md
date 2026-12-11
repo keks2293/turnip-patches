@@ -1440,6 +1440,10 @@ p78 and none against the build arm; `rp6-vkd3d-sparse-test --ver 7194f5261b --ch
 and 5 at 1920x1080; and a second clean build (`out/p79-rebuild`, fresh build dir) hashing to the same
 `.so`.  Not run: a wide CTS family run of the kind gated before p77, `scripts/tile-resolve-gate.sh`,
 the `RP_CHECK=1` frame hashes, any game, and any Android build.
+An Android/Bionic artefact of the same 52-file stack was built and published the same evening as
+`27.0.0-devel-android-p79`; it is a separate artefact class (Bionic, KGSL, `platforms=android`), its
+gate set is `results/android-p79.log`, and the sentence above means only that no Android build sat
+behind the Linux release bytes.
 
 The timing claim, and it is a CPU claim: `scripts/run-cmd-cost-ab.sh` with
 `tests/a740-pipe-create-probe`, p78 against p79, ABBA on one pinned core.  At `PC_PIPELINES=128
