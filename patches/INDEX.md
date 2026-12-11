@@ -9,7 +9,7 @@ column: this table is a map, not a summary.
 - `patches/*.patch` (50) - the release set, applied in the order of
   `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries.
 - `patches/candidate/` (19) - measured, not shipped, in no release.
-- `patches/diag/` (33) - instrumented builds that prove a hypothesis or
+- `patches/diag/` (34) - instrumented builds that prove a hypothesis or
   price a mechanism. Index and verdicts: `patches/diag/README.md`.
 - `patches/armada/` (4) - device-image patches, substituted into the
   mesa spec by `image-build/build.sh`, and the extras of the `armada` build path.

@@ -1,0 +1,330 @@
+diagnostic: time the phases of a graphics pipeline creation
+
+Candidate 0089 removed one per-pipeline GEM object and left the rest of the
+per-pipeline CPU cost unattributed: after it, `tests/a740-pipe-create-probe.c`
+still reports ~5 us per pipeline on a warm pipeline cache, and the suballocator
+counters (patches/diag/0036) say a 128 KiB `pipeline_suballoc` object comes back
+roughly every 34 pipelines of demand.  Nothing in the line says which phase of
+`vkCreateGraphicsPipelines` the rest of the time sits in, so the next candidate
+would be picked by impression.
+
+Set `PIPE_CREATE_STEPS=1` and one line per phase prints at process exit: the
+count, the average per call in microseconds, and the phase's share of the create
+call.  The phases follow the source, and nested ones print indented so a reader
+cannot add a child to its parent twice:
+
+    vkCreateGraphicsPipelines        the whole create, the denominator
+      builder_init                   tu_pipeline_builder_init_graphics(), where the
+                                     common vk state fill and the pipeline key are built
+      builder_finish                 freeing the builder (its blob, its key)
+    pipeline_build TOTAL             tu_pipeline_builder_build()
+      prolog                         object alloc, parse_libraries, the stage mask
+      parse_layout
+      compile_shaders                the cache lookup and, on a miss, the compile
+        shader_keys                    filling tu_shader_key per stage (subgroup size,
+                                        robustness, input attachments, multiview)
+        hash_shaders                   tu_hash_shaders(): blake3 over the layout, the
+                                       per-stage SPIR-V (or NIR, when a library gave us
+                                       one) and the state flags
+        cache_lookup                   the per-stage tu_pipeline_cache_lookup()
+        compile (miss only)            tu_compile_shaders(); near zero on a hit
+        done bookkeeping               empty-stage objects, refs, pipeline->shaders[]
+      allocate_cs                    the blob reservation, with
+        suballoc_alloc                   tu_suballoc_bo_alloc() + tu_bo_map() inside it
+      emit_state                     program state, depth-stencil/blend/MS parse,
+                                     tu_pipeline_builder_emit_state()
+      draw_state_block               0087/0089's block builder
+      tail                           the library state copy or the dynamic-state fill
+    pipeline_finish TOTAL            the destroy side, from tu_pipeline_finish()
+      finish_suballoc_free           with tu_suballoc_bo_free() inside it
+
+Two reading notes this instrument produced.  Averages are over every call, so a
+phase that runs only on cache misses is diluted by the hits: read `n` next to the
+average, and the steady state from a run whose first cycle is over.  And the
+`compile (miss only)` column reads zero for the probe's `PC_FRESH_CACHE=1` arm,
+because a `VkPipelineCache` created for the occasion still finds the device's
+compiled objects: the fresh-cache arm prices a fresh cache, not a cold compile.
+
+Timers only: nothing here changes what the driver emits or allocates.  The
+numbers name a mechanism, they do not price one - the instrumented build is
+slower than the clean one by an amount `results/pipe-create-residual-p78.log`
+measures, so a phase's cost is only a share of the create, and the price of any
+change comes from `scripts/run-cmd-cost-ab.sh` against a built candidate.
+
+Source base: 9f18eab229 (candidate 0089, on top of release-27.0.0-p78).  Built
+as git-9340dfc624, library 8eb4ec7af42f; `git apply --check` is clean on both that
+tree and `fc650e50e8`, so the same instrument can be put on either arm.
+Evidence: results/pipe-create-residual-p78.log
+
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+index bda22b5a147..406f2430565 100644
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -32,6 +32,77 @@
+ #include "tu_pass.h"
+ #include "tu_rmv.h"
+ 
++/* DIAGNOSTIC ONLY (patches/diag/0039): where the CPU time of one graphics pipeline goes.
++ *
++ * Set PIPE_CREATE_STEPS=1 and the table prints at process exit: one line per phase with the
++ * number of times it ran, the average per call in microseconds, and its share of the
++ * vkCreateGraphicsPipelines call.  Phases nest where the source nests - `suballoc_alloc` is
++ * inside `allocate_cs`, `finish_suballoc_free` inside `pipeline_finish` - and the indented
++ * names are printed as such so a reader cannot add them to the parents twice.
++ *
++ * The point is to say which phase a candidate should attack, not what that phase is worth:
++ * the timers sit inside the path they measure, and this build is slower than the clean one.
++ * Price comes from scripts/run-cmd-cost-ab.sh against a built candidate.
++ */
++#include <inttypes.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++enum pipe_step {
++   PC_CREATE_API, PC_BUILDER_INIT, PC_BUILDER_FINISH, PC_BUILD_TOTAL, PC_PROLOG, PC_LAYOUT,
++   PC_SHADERS, PC_SHADER_KEYS, PC_HASH_SHADERS, PC_CACHE_LOOKUP, PC_SHADER_COMPILE,
++   PC_SHADER_DONE, PC_ALLOC_CS, PC_SUBALLOC_ALLOC, PC_EMIT_STATE, PC_DRAW_STATE_BLOCK, PC_TAIL,
++   PC_FINISH_TOTAL, PC_FINISH_SUBALLOC_FREE, PC_STEP_COUNT,
++};
++
++static const char *const pc_name[PC_STEP_COUNT] = {
++   "vkCreateGraphicsPipelines", "  builder_init", "  builder_finish",
++   "pipeline_build TOTAL", "  prolog",
++   "  parse_layout", "  compile_shaders", "    shader_keys", "    hash_shaders",
++   "    cache_lookup", "    compile (miss only)", "    done bookkeeping",
++   "  allocate_cs", "    suballoc_alloc",
++   "  emit_state", "  draw_state_block", "  tail",
++   "pipeline_finish TOTAL", "    finish_suballoc_free",
++};
++
++static uint64_t pc_ns[PC_STEP_COUNT];
++static uint64_t pc_calls[PC_STEP_COUNT];
++
++static bool
++pc_wanted(void)
++{
++   static const bool on = !!getenv("PIPE_CREATE_STEPS");
++   return on;
++}
++
++static inline void
++pc_stop(enum pipe_step step, int64_t t0)
++{
++   if (pc_wanted()) {
++      pc_ns[step] += (uint64_t)(os_time_get_nano() - t0);
++      pc_calls[step]++;
++   }
++}
++
++__attribute__((destructor)) static void
++pc_dump(void)
++{
++   if (!pc_wanted() || !pc_calls[PC_CREATE_API])
++      return;
++
++   fprintf(stderr, "pipe-steps: average per call in microseconds, share of the create call\n");
++   for (unsigned i = 0; i < PC_STEP_COUNT; i++) {
++      if (!pc_calls[i])
++         continue;
++      fprintf(stderr,
++              "pipe-steps: %-26s n=%-7" PRIu64 " avg_us=%-9.2f total_ms=%-8.1f share=%5.1f%%\n",
++              pc_name[i], pc_calls[i], pc_ns[i] / 1000.0 / pc_calls[i],
++              pc_ns[i] / 1e6,
++              100.0 * (double)pc_ns[i] / (double)pc_ns[PC_CREATE_API]);
++   }
++   fflush(stderr);
++}
++
+ /* Emit IB that preloads the descriptors that the shader uses */
+ 
+ static void
+@@ -1515,10 +1586,12 @@ tu_pipeline_allocate_cs(struct tu_device *dev,
+     * can't use its EXTERNALLY_SYNCHRONIZED flag to avoid atomics because
+     * pipeline destroy isn't synchronized by the cache.
+     */
++   const int64_t t_suballoc = os_time_get_nano();
+    mtx_lock(&dev->pipeline_mutex);
+    VkResult result = tu_suballoc_bo_alloc(&pipeline->bo, &dev->pipeline_suballoc,
+                                           size * 4, 128);
+    mtx_unlock(&dev->pipeline_mutex);
++   pc_stop(PC_SUBALLOC_ALLOC, t_suballoc);
+    if (result != VK_SUCCESS)
+       return result;
+ 
+@@ -1796,6 +1869,11 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
+    char *nir_initial_disasm[ARRAY_SIZE(stage_infos)] = { NULL };
+    bool cache_hit = false;
+ 
++   /* Declared here because the path uses goto: a later declaration with an
++    * initialiser would be jumped over.  patches/diag/0039. */
++   int64_t t_sh_keys, t_sh_hash, t_sh_lookup, t_sh_compile = 0, t_sh_done;
++
++   t_sh_keys = os_time_get_nano();
+    struct tu_shader_key keys[ARRAY_SIZE(stage_infos)] = { };
+    for (mesa_shader_stage stage = MESA_SHADER_VERTEX;
+         stage < ARRAY_SIZE(keys); stage = static_cast<mesa_shader_stage>(stage + 1)) {
+@@ -1970,10 +2048,15 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
+          !builder->rasterizer_discard && msaa_info && msaa_info->sampleShadingEnable;
+    }
+ 
++   pc_stop(PC_SHADER_KEYS, t_sh_keys);
++
++   t_sh_hash = os_time_get_nano();
+    unsigned char pipeline_blake3[BLAKE3_KEY_LEN];
+    tu_hash_shaders(pipeline_blake3, builder->create_flags, stage_infos, nir,
+                    &builder->layout, keys, builder->state);
++   pc_stop(PC_HASH_SHADERS, t_sh_hash);
+ 
++   t_sh_lookup = os_time_get_nano();
+    unsigned char nir_blake3[BLAKE3_KEY_LEN + 1];
+    memcpy(nir_blake3, pipeline_blake3, sizeof(pipeline_blake3));
+    nir_blake3[BLAKE3_KEY_LEN] = 'N';
+@@ -2024,7 +2107,9 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
+             VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT;
+       }
+    }
++   pc_stop(PC_CACHE_LOOKUP, t_sh_lookup);
+ 
++   t_sh_compile = os_time_get_nano();
+    if (!cache_hit) {
+       if (builder->create_flags &
+           VK_PIPELINE_CREATE_2_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT_KHR) {
+@@ -2071,7 +2156,10 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
+    }
+ 
+ done:
+-
++   t_sh_done = os_time_get_nano();
++   if (t_sh_compile)
++      pc_stop(PC_SHADER_COMPILE, t_sh_compile);
++   t_sh_compile = 0;
+    /* Create empty shaders which contain the draw states to initialize
+     * registers for unused shader stages.
+     */
+@@ -2197,6 +2285,8 @@ done:
+       }
+    }
+ 
++   pc_stop(PC_SHADER_DONE, t_sh_done);
++
+    return VK_SUCCESS;
+ 
+ fail:
+@@ -4529,12 +4619,15 @@ tu_pipeline_finish(struct tu_pipeline *pipeline,
+                    struct tu_device *dev,
+                    const VkAllocationCallbacks *alloc)
+ {
++   const int64_t t_finish = os_time_get_nano();
+    tu_cs_finish(&pipeline->cs);
+    TU_RMV(resource_destroy, dev, &pipeline->bo);
+ 
++   const int64_t t_free = os_time_get_nano();
+    mtx_lock(&dev->pipeline_mutex);
+    tu_suballoc_bo_free(&dev->pipeline_suballoc, &pipeline->bo);
+    mtx_unlock(&dev->pipeline_mutex);
++   pc_stop(PC_FINISH_SUBALLOC_FREE, t_free);
+ 
+    if (pipeline->type == TU_PIPELINE_GRAPHICS_LIB) {
+       struct tu_graphics_lib_pipeline *library =
+@@ -4566,6 +4659,7 @@ tu_pipeline_finish(struct tu_pipeline *pipeline,
+    }
+ 
+    ralloc_free(pipeline->executables_mem_ctx);
++   pc_stop(PC_FINISH_TOTAL, t_finish);
+ }
+ 
+ static VkGraphicsPipelineLibraryFlagBitsEXT
+@@ -4593,6 +4687,7 @@ tu_pipeline_builder_build(struct tu_pipeline_builder *builder,
+                           struct tu_pipeline **pipeline)
+ {
+    VkResult result;
++   const int64_t t_prolog = os_time_get_nano();
+ 
+    if (builder->create_flags & VK_PIPELINE_CREATE_2_LIBRARY_BIT_KHR) {
+       *pipeline = static_cast<struct tu_pipeline *>(vk_object_zalloc(
+@@ -4632,12 +4727,17 @@ tu_pipeline_builder_build(struct tu_pipeline_builder *builder,
+    (*pipeline)->active_stages = stages;
+    for (unsigned i = 0; i < builder->num_libraries; i++)
+       (*pipeline)->active_stages |= builder->libraries[i]->base.active_stages;
++   pc_stop(PC_PROLOG, t_prolog);
+ 
+    /* Compile and upload shaders unless a library has already done that. */
+    if ((*pipeline)->program.vs_state.size == 0) {
++      const int64_t t_layout = os_time_get_nano();
+       tu_pipeline_builder_parse_layout(builder, *pipeline);
++      pc_stop(PC_LAYOUT, t_layout);
+ 
++      const int64_t t_shaders = os_time_get_nano();
+       result = tu_pipeline_builder_compile_shaders(builder, *pipeline);
++      pc_stop(PC_SHADERS, t_shaders);
+       if (result != VK_SUCCESS) {
+          tu_pipeline_finish(*pipeline, builder->device, builder->alloc);
+          vk_object_free(&builder->device->vk, builder->alloc, *pipeline);
+@@ -4645,10 +4745,13 @@ tu_pipeline_builder_build(struct tu_pipeline_builder *builder,
+       }
+    }
+ 
++   const int64_t t_cs = os_time_get_nano();
+    result = tu_pipeline_allocate_cs(builder->device, *pipeline,
+                                     &builder->layout, builder, NULL);
++   pc_stop(PC_ALLOC_CS, t_cs);
+ 
+ 
++   const int64_t t_emit = os_time_get_nano();
+    if (set_combined_state(builder, *pipeline,
+                           VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT |
+                           VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT)) {
+@@ -4684,7 +4787,9 @@ tu_pipeline_builder_build(struct tu_pipeline_builder *builder,
+    }
+ 
+    tu_pipeline_builder_emit_state<CHIP>(builder, *pipeline);
++   pc_stop(PC_EMIT_STATE, t_emit);
+ 
++   const int64_t t_block = os_time_get_nano();
+    if ((*pipeline)->type == TU_PIPELINE_GRAPHICS) {
+       struct tu_graphics_pipeline *gfx_pipeline =
+          tu_pipeline_to_graphics(*pipeline);
+@@ -4695,7 +4800,9 @@ tu_pipeline_builder_build(struct tu_pipeline_builder *builder,
+                                             builder->alloc,
+                                             &gfx_pipeline->draw_state_block);
+    }
++   pc_stop(PC_DRAW_STATE_BLOCK, t_block);
+ 
++   const int64_t t_tail = os_time_get_nano();
+    if ((*pipeline)->type == TU_PIPELINE_GRAPHICS_LIB) {
+       struct tu_graphics_lib_pipeline *library =
+          tu_pipeline_to_graphics_lib(*pipeline);
+@@ -4721,6 +4828,7 @@ tu_pipeline_builder_build(struct tu_pipeline_builder *builder,
+       gfx_pipeline->feedback_loop_may_involve_textures =
+          builder->graphics_state.feedback_loop_not_input_only;
+    }
++   pc_stop(PC_TAIL, t_tail);
+ 
+    return VK_SUCCESS;
+ }
+@@ -4952,13 +5060,22 @@ tu_graphics_pipeline_create(VkDevice device,
+ 
+    cache = cache ? cache : dev->mem_cache;
+ 
++   const int64_t t_api = os_time_get_nano();
++   const int64_t t_binit = os_time_get_nano();
+    struct tu_pipeline_builder builder;
+    tu_pipeline_builder_init_graphics(&builder, dev, cache,
+                                      pCreateInfo, flags, pAllocator);
++   pc_stop(PC_BUILDER_INIT, t_binit);
+ 
++   const int64_t t_build = os_time_get_nano();
+    struct tu_pipeline *pipeline = NULL;
+    VkResult result = tu_pipeline_builder_build<CHIP>(&builder, &pipeline);
++   pc_stop(PC_BUILD_TOTAL, t_build);
++
++   const int64_t t_bfin = os_time_get_nano();
+    tu_pipeline_builder_finish(&builder);
++   pc_stop(PC_BUILDER_FINISH, t_bfin);
++   pc_stop(PC_CREATE_API, t_api);
+ 
+    if (result == VK_SUCCESS) {
+       TU_RMV(graphics_pipeline_create, dev, tu_pipeline_to_graphics(pipeline));
+-- 
+2.56.0
+

@@ -1,0 +1,132 @@
+# Pipeline creation after 0089, phase by phase (A740, 2026-12-11)
+
+Instrument: `patches/diag/0039-pipeline-create-step-timers.patch`, tree `trees/diag-0090-steps` @
+`9340dfc6245`, built as `out/diag-0090-steps` (`git-9340dfc624`, library
+`8eb4ec7af42f...`).  Source base: candidate 0089 (`9f18eab229`), so the arm being split is the
+current best bytes.  Vehicle: `tests/a740-pipe-create-probe.c`.  Raw: `results/raw/pipe-create-steps/`
+(phase tables, clean arms) and `results/raw/pipe-suballoc-census/` (object counts).
+
+Purpose: 0089 removed one GEM object per pipeline and left ~5 us of CPU per pipeline unattributed
+(`results/pipe-create-no-bo-0089.log`).  This record says where the rest sits, so the next candidate
+is chosen from a table instead of an impression.  Nothing is built here.
+
+## 1. The instrument costs what it measures
+
+    pipelines per cycle            32       128
+    out/cand-0089 (clean)        4 181    7 867   ns per pipeline
+    out/diag-0090-steps          7 139   10 414   ns per pipeline
+
+The instrumented build reads 1.7x / 1.3x slower, so a phase number is a share of the create, never
+a price.  Both arms above ran in one session, `PC_REPEATS=9`, pinned core 3, warm pipeline cache.
+
+## 2. The table (instrumented arm, 128 pipelines x 9 cycles = 1 152 pipelines)
+
+    raw: results/raw/pipe-create-steps/diag-0090-steps-n128-r9.txt
+
+    phase                      avg us/pipeline   share of the create call
+    vkCreateGraphicsPipelines       10.63              100.0%
+      builder_init                   0.35                3.3%
+      builder_finish                 0.08                0.8%
+    pipeline_build TOTAL             9.88               92.9%
+      prolog                         0.54                5.0%
+      parse_layout                   0.09                0.8%
+      compile_shaders                2.60               24.4%
+        shader_keys                  0.13                1.2%
+        hash_shaders                 1.07               10.1%
+        cache_lookup                 0.28                2.7%
+        compile (miss only)          0.16                1.5%
+        done bookkeeping             0.54                5.1%
+      allocate_cs                    2.74               25.8%
+        suballoc_alloc               2.55               24.0%
+      emit_state                     2.90               27.3%
+      draw_state_block               0.23                2.2%
+      tail                           0.15                1.4%
+    pipeline_finish TOTAL            1.10               10.3%
+      finish_suballoc_free           0.69                6.5%
+
+Three buckets of roughly the same size and no fourth: the suballocator (24% of the create, plus 6.5%
+on the destroy side), the state emission (27%), and the shader path on a cache hit (24%).  The 0087/0089
+block builder is 2.2%, so 0089 did not leave a cost behind it.
+
+`compile (miss only)` is ~0 here because every pipeline of cycle 1 is found again in cycles 2-9: the
+average is over all calls, so a phase that runs on misses only is diluted.  In the 32x5 warm run the
+same column reads 6.10 us/pipeline, which is 32 misses in the first cycle (32 x ~30 us), not a
+per-pipeline cost - read `n` next to the average.
+
+## 3. The suballocator bucket is the 128 KiB GEM object, counted
+
+    raw: results/raw/pipe-suballoc-census/diag-0089-count-n128.txt
+         (out/diag-0089-count = candidate 0089 + the GEM/suballoc counters of patches/diag/0036;
+          128 pipelines x 5 cycles = 640 pipelines)
+
+    pipeline_suballoc        new=19   close=19   new_KiB=2432          (128 KiB each)
+    bo-steps: <=256K  n=19  total_us=82.1  iova=0.2  gem_new=9.1  bo_init=71.6  set_name=1.2
+    suballoc-diag: pipeline_suballoc hit=4 too_small=0 rollover=22 slot_full_lost=17
+                   slot_full_KiB=2176 live_ref=625
+    suballoc-diag: ceiling_of_wider_cache=17 reclaimable_KiB=2176
+
+Two independent measurements of the same thing.  19 objects at 82.1 us each is 1 560 us over 640
+pipelines = 2.44 us per pipeline; the phase timer says `suballoc_alloc` is 2.55 us per pipeline.  The
+demand is 2 432 KiB for 640 pipelines = 3.8 KiB per pipeline (the pipeline's command blob plus the
+shader binaries, both from `dev->pipeline_suballoc`, `tu_device.cc:3229`), so one 128 KiB object
+carries ~34 pipelines and then it is gone: `tu_bo_suballocator` keeps one running BO plus one cached
+BO, and every other object that reaches its last reference while the cache slot is taken is finished
+(`slot_full_lost=17`, 2 176 KiB).  That is the P3 row's mechanism, seen happening.
+
+The smaller shape has less to win, in proportion: at 32 pipelines per cycle the same counters see 3
+objects for 160 pipelines, `bo-steps <=256K n=3 total_us=108.0` (`diag-0089-count-n32.txt`), i.e.
+2.0 us per pipeline, and `ceiling_of_wider_cache=1` - there is only one object to keep there, and the
+one cache slot the driver already has keeps it.
+
+## 4. The rest, as far as this instrument sees
+
+- `hash_shaders` 1.07 us (10%): `tu_hash_shaders()` (`tu_pipeline.cc:1641`) blake3-hashes the layout
+  hash, then per stage the SPIR-V code and the stage key (`tu_hash_stage`, `:1619`), twice per
+  pipeline, on every create.  The SPIR-V behind a `VkShaderModule` never changes, so the per-stage
+  part is a candidate for a per-module memo - the same shape as 0088's RP-key memo.  Not counted here:
+  the phase includes the layout and state hashing too.
+- `emit_state` 2.90 us (27%) is the largest single bucket and is still one number.  It covers
+  `tu_emit_program_state()`, the depth-stencil / blend / MS parses and
+  `tu_pipeline_builder_emit_state()`.  Splitting it is the next instrument if 0090 does not come out
+  of the suballocator.
+- `done bookkeeping` 0.54 us and `prolog` 0.54 us: empty-stage shader objects, refs, `pipeline->shaders[]`,
+  the object alloc and the stage mask.  Not sized, just no longer unknown.
+- The destroy side is 10.3% of the create, and two thirds of it (`finish_suballoc_free` 0.69 us) is in
+  the same suballocator: this is where a lost object's `tu_bo_finish()` runs.
+
+## 5. What this seeds, and what it would cost
+
+Candidate 0090, from the P3 row: let `tu_bo_suballocator` keep more than one recycled BO.
+
+- Prize, instrumented: `suballoc_alloc` 2.55 + `finish_suballoc_free` 0.69 = 3.24 us per pipeline.
+  The counters say 17 of the 19 objects were reclaimable, so ~89% of that is in reach: ~2.9 us
+  instrumented, and scaled by the 0.76 ratio of clean to instrumented at this shape, about 2.2 us of
+  the clean 7.9 us per pipeline.
+- Price in memory: keeping those 17 objects is 2.2 MiB of GPU-backed pages for a client that created
+  640 pipelines and destroyed them all (`reclaimable_KiB=2176`).  A wider cache without a cap turns a
+  CPU saving into a retained-pages cost, so the cap and the `rss_kib` ledger are part of the candidate,
+  not a follow-up: this line's rule is a measured memory ledger (`results/mem-candidates-audit.log`).
+- A second knob the same counters expose: `default_size` is 128 KiB (`tu_device.cc:3229`) while a map
+  costs 13.5 us fixed plus 0.965 us per 4 KiB page (`results/bo-cache-census.log` sec. 4), so fewer
+  larger objects would also cost less per byte.  Untested, and it retains more per client.
+
+## 6. One correction this instrument produced
+
+`PC_FRESH_CACHE=1` in the probe is not a cold compile.  In the fresh-cache run (`steps-cold-n8.txt`)
+`compile (miss only)` averages 0.16 us with n=24 while `cache_lookup` averages 6.94 us: a
+`VkPipelineCache` created for the occasion still finds the device's already-compiled objects.  So the
+"cold" row in `results/pipe-create-no-bo-0089.log` sec. 3 prices a fresh cache object, not a shader
+compile, and no compile-side win may be sized from it.  A real cold arm needs a fresh `VkShaderModule`
+per cycle, which the probe does not do yet.
+
+## 7. Repro
+
+    # phase table
+    taskset -c 3 VK_DRIVER_FILES=out/diag-0090-steps/freedreno_icd.hostout.json \
+      PIPE_CREATE_STEPS=1 PC_PIPELINES=128 PC_REPEATS=9 build/a740-pipe-create-probe
+    # objects, sizes, recycle losses
+    taskset -c 3 VK_DRIVER_FILES=out/diag-0089-count/freedreno_icd.hostout.json \
+      PC_PIPELINES=128 PC_REPEATS=5 build/a740-pipe-create-probe
+    # clean arm for the ratio
+    taskset -c 3 VK_DRIVER_FILES=out/cand-0089/freedreno_icd.hostout.json \
+      PC_PIPELINES=128 PC_REPEATS=9 build/a740-pipe-create-probe
