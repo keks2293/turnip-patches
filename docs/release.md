@@ -1317,8 +1317,14 @@ bytes.  Every other command kind stays inside its own base spread; `gpu_ns` is f
 The assets were re-checked from the staged copies: the zip hashes to `707e86a5b63f...` and holds
 exactly two files, `libvulkan_freedreno.so` (hashing to the `a991650eddc2...` above) and `meta.json`
 (Linux/glibc, MSM); the source bundle hashes to `5811ef0c62a1...`, `sha256sum -c SHA256SUMS-patches`
-passes on all 51 staged entries, and its sorted `git apply` loop takes all 49 patches with no `--3way`
+passes on all 52 staged entries, and its sorted `git apply` loop takes all 49 patches with no `--3way`
 and no fuzz, giving the `a8b484e9e7bc...` diff with `git diff release-27.0.0-p77` empty.  The
 extracted library reports `deviceName = Turnip Adreno (TM) 740`, `apiVersion = 1.4.368`,
 `driverVersion = 26.99.99`, `driverInfo = Mesa 27.0.0-devel (git-38f33f321a)` and passes the
 28-probe battery.
+
+Both assets were re-downloaded after publishing and checked: the zip hashes to the `707e86a5b63f...`
+above and the source bundle to `5811ef0c62a1...`, `sha256sum -c SHA256SUMS-patches` inside the bundle
+passes on all 52 staged entries with no failure, the `libvulkan_freedreno.so` extracted from the zip
+hashes to the `a991650eddc2...` of the built library, and that extracted library passes the 28-probe
+battery.

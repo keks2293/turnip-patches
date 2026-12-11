@@ -62,6 +62,6 @@
 # 5. Assets and their hashes:
 #      zip    707e86a5b63f77ebbac6858b4ad8cd006b2984e27ba803b4485c3b1bf6911c19
 #      source 5811ef0c62a12c24010347767f5245e797caf4f0d215b80348254baefad7c517
-#    `sha256sum -c SHA256SUMS-patches` inside the extracted bundle: all 51 staged entries OK
+#    `sha256sum -c SHA256SUMS-patches` inside the extracted bundle: all 52 staged entries OK
 #    (49 patches, PATCHES.md, INDEX.md, RELEASE-STACK.txt).  The zip holds exactly two files:
 #    libvulkan_freedreno.so (a991650eddc2...) and meta.json (Linux/glibc, MSM).
