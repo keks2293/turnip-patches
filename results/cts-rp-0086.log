@@ -102,9 +102,14 @@ Raw: `results/raw/cts-smoke-0086/`, `results/raw/cts-smoke-p76-line/`,
 `results/raw/cts-wide-p76-line/`, the diffs
 `results/raw/gates-0086/cts-wide-smoke-diff.txt`.
 
-One raw directory is junk and stays only until the disk is needed:
-`results/raw/cts-wide-p76-line-partial/` (697 MB) is the first, aborted attempt at the
-same wide baseline arm, stopped when the wrong case set was noticed.  Nothing cites it.
+One raw directory and two files were pruned on 2026-12-11 to keep the disk usable, the
+operator's choice: `results/raw/cts-wide-p76-line-partial/` (697 MB, the aborted first
+attempt at the wide baseline, cited nowhere), and the two wide `.qpa` archives -
+`cts-wide-0086/cand-0086.qpa` (1 280 307 491 bytes) and
+`cts-wide-p76-line/wide-p76-line.qpa` (1 280 305 206 bytes).  What the verdicts rest on
+stays: both wide `.stdout.log` files (73 MB each, every case name and status), the
+`cts-rp`/`cts-smoke` `.qpa` pairs, and the diffs in
+`results/raw/gates-0086/`.
 
 --------------------------------------------------------------------------------
 4. Verdict
