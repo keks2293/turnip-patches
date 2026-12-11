@@ -1,0 +1,100 @@
+The three candidates on one build - what the pipeline-object pair and the secondary-command-buffer fix add (A740, 2026-12-11)
+
+`patches/candidate/0089-*` and `0090-*` remove objects a pipeline creation pays; `0091-*` makes a primary
+hand the autotuner the entry batches of the secondaries it executes.  They touch different files, so the
+question is not whether they compose but what the three of them are worth as one arm, and whether the
+gates of each still hold when all three are in the same library.
+
+Arms: `out/p78` (`release-27.0.0-p78` @ `fc650e50e8b`, library `d2d52c98319a…`) as base, and
+`out/stack-0089-0090-0091` (`trees/stack-0089-0090-0091` @ `bd85e043a50` = `9b725ef592b` + the 0091
+commit `9954a711593` cherry-picked, built as `git-bd85e043a5`, library
+`8478d20ff26bca400ff95958d678b41f2e56ea7264c5055fbd53efe63c37c410`, 11 229 200 bytes).  Composition was
+already checked without building: `git apply --check` of 0091 on `trees/cand-0089-0090` and on
+`trees/cand-0089`, so the three stack in any order (`results/secondary-cb-autotune-0091.log` sec. 4).
+
+Raw: `results/raw/stack-0089-0090-0091/` (`pipe-create-128/`, `s5-sec0-ab/`, `s5-sec1-ab/`,
+`battery.txt`, `cs-id/`) and `results/raw/cts-953-stack-3/`.
+
+## 1. What the three together buy, clocks pinned at 680 MHz or one pinned core
+
+| vehicle | pair | p78 | stack of three | median delta | floor | verdict |
+|---|---|---|---|---|---|---|
+| `a740-pipe-create-probe`, `PC_PIPELINES=128 PC_REPEATS=9`, 6 rounds | `pipeline_create` | 55 314.5 | 4 534.5 | **-50 755.9 (-91.8%)** | 3 733.3 | 6 of 6 rounds negative |
+| same | `pipeline_destroy` | 661.0 | 468.8 | **-250.65 (-29.1%)** | 163.2 | 6 of 6 negative |
+| `a740-rp-bench`, shape 5, 1600x900, 64 cycles, `RP_SECONDARY=1`, 6 rounds | `gpu_ns` | 7 115 207.5 | 5 608 359.0 | **-1 506 848 (-21.18%)** | 50 052 | 30.11x, priced |
+| same with `RP_SECONDARY=0`, the control the 0091 half must not move | `gpu_ns` | 5 592 916.0 | 5 592 682.0 | -234 (-0.00%) | 2 500 | inside the floor |
+
+Two readings of the secondary row.  Against 0091 measured alone (-1 232 578, -18.02%,
+`results/secondary-cb-autotune-0091.log` sec. 2) the trio looks larger, but the candidate arm is the same
+number in both records (5 608 359 here, 5 607 916 there, inside one spread); what moved is the p78 arm,
+7 115 207 against 6 840 494.  The size of this hole is the autotune mode ladder, and which rung a cold
+identity falls to varies between runs of the same library, so the honest statement is the pair's own:
+this pair priced 21.18%, that pair 18.02%, both with the candidate landing on the directly-recorded
+arm's 5 592 0xx.  The pipeline row is a different mechanism and adds to it: it is CPU-side and its
+vehicle never submits.
+
+## 2. Gates on the three-in-one library
+
+- Probe battery: PASS 28 of 28 (`results/raw/stack-0089-0090-0091/battery.txt`).  Worth recording: the
+  first attempt at this row wrote nothing, because `scripts/probe-battery.sh` takes its output path
+  from an argument and the directory did not exist yet - every probe ran, the results went nowhere.  The
+  row above is the re-run with the directory created.
+- Command-stream identity, `scripts/cs-identity-check.sh` with p78 as base and the trio as candidate,
+  `RP_EXTRA="RP_SECONDARY=1"`: shapes 0 and 2 at 1920x1080, 8/8 and 8/8 dumps byte-identical
+  (`results/raw/stack-0089-0090-0091/cs-id/`).  Shape 5 is deliberately absent: 0091's point is that the
+  warmed shape-5 stream changes, from the SYSMEM rung to the GMEM one, and the same thing was shown at
+  the decision level in `results/secondary-cb-autotune-0091.log` sec. 3.
+- CTS 953 (`cts/caselists/selected-a740.txt`): 572 Pass / 0 Fail / 381 NotSupported, `non-pass: none`,
+  and `scripts/summarize-cts.py --baseline results/raw/cts-953-p78/p78-953.qpa` reports `no
+  shared-case status changes` (`results/raw/cts-953-stack-3/stack-3-953.qpa`).  The same 953 case ids,
+  the same split, as the p78 line and as the 0089+0090 stack.
+
+## 3. Ship decision, taken 2026-12-11
+
+`27.0.0-devel-p79` carries the 52-file stack: p78's 50 plus `0089` and `0090`.  It does not carry `0091`.
+Reason, as the operator put it: a release here ships what is gated on the exact combination it is, and
+the trio has never been the ship line.  The evidence above says the trio is safe - battery, CTS 953 and
+the byte-identity pair all hold on it - and says nothing about demand, which is the part still missing:
+no client measured in this repository records render passes into secondary command buffers, and the
+local vkd3d-proton checkout has no `src/`, so it cannot be answered from sources either.
+
+`0091` therefore stays in `patches/candidate/`.  If it is ever shipped, this record plus
+`results/secondary-cb-autotune-0091.log` is its gate set, and the list of open things on it is down to one.
+The cmd-cost arm that records secondaries now exists and has been run: `tests/a740-cmd-cost-bench.c` grew
+`CCB_SEC=1` and `CCB_SEC_BODY=4`, which records the kind's commands into `CCB_PER_CB` secondaries and times the
+`vkCmdExecuteCommands` row alone, i.e. the call the adoption lives in, and it prices the hand-over at
+**+10.6 ns per secondary** - p78 47.2 -> cand-0091 59.4 ns, 8 of 8 rounds positive against a 6.5 ns base
+spread, same-library control 0.0 against a 3.2 ns floor, the direct path (`CCB_SEC=0`) unmoved inside its
+60.3 ns floor.  That is sec. 5b of `results/secondary-cb-autotune-0091.log`, raw
+`results/raw/sec-0091/cmdcost-sec1/`, `cmdcost-sec1-ctl/`, `cmdcost-sec0/`.  What is still open is demand: a
+count of secondary command buffers during a real round on a client, which no measurement in this repository
+has produced.
+
+## 4. Reproduce
+
+    git -C /var/home/armada/opencode/mesa27-src worktree add \
+      /var/home/armada/opencode/trees/stack-0089-0090-0091 -b stack-0089-0090-0091 9b725ef592b
+    git -C /var/home/armada/opencode/trees/stack-0089-0090-0091 cherry-pick 9954a711593
+    SRC=/var/home/armada/opencode/trees/stack-0089-0090-0091 OUT=out/stack-0089-0090-0091 \
+      scripts/build-candidate.sh
+    BENCH=../build/a740-pipe-create-probe BASE_ICD=../out/p78/freedreno_icd.hostout.json \
+      CAND_ICD=../out/stack-0089-0090-0091/freedreno_icd.hostout.json \
+      BASE_ENV="PC_PIPELINES=128 PC_REPEATS=9" CAND_ENV="PC_PIPELINES=128 PC_REPEATS=9" \
+      ROUNDS=6 OUTDIR=results/raw/stack-0089-0090-0091/pipe-create-128 scripts/run-cmd-cost-ab.sh
+    scripts/gpu-clock-pin.sh on
+    BENCH=../build/a740-rp-bench BASE_ICD=../out/p78/freedreno_icd.hostout.json \
+      CAND_ICD=../out/stack-0089-0090-0091/freedreno_icd.hostout.json \
+      BASE_ENV="RP_SHAPE=5 RP_CYCLES=64 RP_SECONDARY=1" \
+      CAND_ENV="RP_SHAPE=5 RP_CYCLES=64 RP_SECONDARY=1" \
+      ROUNDS=6 OUTDIR=results/raw/stack-0089-0090-0091/s5-sec1-ab scripts/run-ab-bench.sh
+    scripts/gpu-clock-pin.sh off
+    scripts/probe-battery.sh ../out/stack-0089-0090-0091 results/raw/stack-0089-0090-0091/battery.txt
+    BASE_ICD=../out/p78/freedreno_icd.hostout.json \
+      CAND_ICD=../out/stack-0089-0090-0091/freedreno_icd.hostout.json \
+      SHAPES="0 2" RP_EXTRA="RP_SECONDARY=1" \
+      OUTDIR=/var/home/armada/opencode/turnip-patches/results/raw/stack-0089-0090-0091/cs-id \
+      scripts/cs-identity-check.sh
+    CASEFILE=/var/home/armada/opencode/cts/caselists/selected-a740.txt \
+      ICD=/var/home/armada/opencode/out/stack-0089-0090-0091/freedreno_icd.hostout.json \
+      LABEL=stack-3-953 OUTDIR=/var/home/armada/opencode/turnip-patches/results/raw/cts-953-stack-3 \
+      scripts/run-cts.sh

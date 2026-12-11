@@ -101,8 +101,53 @@ Per-cycle medians of the bench's own `record_ns`: the secondary arm goes 126 354
 direct arms are 143 438 (p78) and 146 848 (0091).  That is not the patch's cost: the baseline secondary arm was
 running every identity in SYSMEM, which is cheap to record, and the candidate arm runs five of them in GMEM,
 which emits a binning pass and tile stores.  Read against the candidate's own direct arm, a secondary costs
-about 9.8 us of a 16-pass cycle.  A clean price for the adoption itself needs the cmd-cost harness
-(`scripts/run-cmd-cost-ab.sh`), which does not record secondaries yet; nothing is claimed here.
+about 9.8 us of a 16-pass cycle.  That row is not a price for the adoption; the price is taken in sec. 5b,
+which times nothing but the hand-over call.
+
+## 5b. The CPU price of the hand-over, taken 2026-12-11
+
+The adoption runs inside `tu_CmdExecuteCommands`: the secondary's entry batches are spliced onto the primary's
+list there.  So its CPU price is a cost of that call and not of the commands, and the vehicle is
+`tests/a740-cmd-cost-bench.c` with a new arm, `CCB_SEC=1`: the kind's commands are recorded into `CCB_PER_CB`
+secondary command buffers - each without `VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT`, which the autotuner
+refuses, and each holding `CCB_SEC_BODY` render passes, since a pass-free secondary has no entries to hand over -
+and the timed region wraps **only** the row of `vkCmdExecuteCommands` calls.  The secondary's own recording, its
+`vkBeginCommandBuffer`/`vkEndCommandBuffer` and its `vkCmdEndRenderPass` sit outside the stopwatch, so what the
+number divides by `per_cb` is one hand-over.  `CCB_SEC_BODY` is deliberately independent of `CCB_PER_CB` so the
+row reads as "one secondary handed over" rather than as that plus a payload that scales with it.
+
+Arms: `out/p78` as base, `out/cand-0091` as candidate.  `CCB_KIND=renderpass_draws CCB_PER_CB=32
+CCB_ITERS=1600` (50 command-buffer lifetimes per measurement) `CCB_REPEATS=9 CCB_SEC=1 CCB_SEC_BODY=4`,
+`scripts/run-cmd-cost-ab.sh`, ABBA, pinned to core 3.  One direct run of the arm to show the shape of it:
+
+    kind=renderpass_draws per_cmd_ns median=55.3 p5=53.7 p95=61.9 per_cb_ns=53.0 calls_per_iter=11 rss_kib=+64
+    header: cmds=1600 per_cb=32 lifecycles=50 repeats=9 sec=1 sec_body=4
+
+| pair | base ns | cand ns | median of paired deltas | base minmax | verdict |
+|---|---|---|---|---|---|
+| `CCB_SEC=1`, 8 rounds (raw `results/raw/sec-0091/cmdcost-sec1/`) | 47.2 | 59.4 | **+10.6 (+25.8%)** | 6.5 | 8 of 8 rounds positive, outside the base arm's own spread |
+| same `.so` on both sides, `CCB_SEC=1` (raw `.../cmdcost-sec1-ctl/`) | 58.6 | 58.6 | 0.0 | 3.2 | the pair drifts by nothing |
+| `CCB_SEC=0`, the direct path, 8 rounds (raw `.../cmdcost-sec0/`) | 1555.2 | 1582.0 | +21.15 | 60.3 | inside the floor: the patch leaves the recorded-directly path alone |
+
+So the price of 0091 on the record side is **+10.6 ns per secondary command buffer handed over**, against
+-1 232 578 ns of GPU time saved on shape 5 (sec. 2).  The two numbers are on different axes and the exchange
+rate is not close to interesting: at 10.6 ns a hand-over, the GPU win of that one cycle would need roughly
+116 000 secondaries in a frame to be paid for.  What decides whether the patch matters is not its price but
+whether a client records passes in secondaries at all (sec. 6).
+
+Two things this does not price, stated so the row is not over-read:
+
+- The submit-side half.  `on_submit` walks the adopted list and gives those batches the cycle's fence; that
+  runs at submit, and this bench never submits, so it is outside what the vehicle can see.  No submit-side
+  number is claimed here, in either direction.
+- The `calls_per_iter=11` the arm still prints describes the direct kind's call count, not the secondary arm's;
+  in `CCB_SEC=1` the denominator is `per_cb` `vkCmdExecuteCommands` calls.  Reading that column as the
+  denominator would understate the price elevenfold.
+
+The bench arm needed a rebuild: `../build/a740-cmd-cost-bench` predated `CCB_SEC_BODY`, and the first pair run
+against it printed `0.0` for both arms because that intermediate build measured a different region.  The binary
+now comes from `scripts/build-test.sh`, which previously had no compile line for this bench at all - the line is
+added with it.
 
 ## 6. Not claimed
 
@@ -130,3 +175,10 @@ about 9.8 us of a 16-pass cycle.  A clean price for the adoption itself needs th
       RP_SHAPE=5 RP_HASHES=4 RP_CYCLES=4 RP_SECONDARY=1 build/a740-rp-bench
     # build the arm
     SRC=/var/home/armada/opencode/trees/cand-0091 OUT=out/cand-0091 scripts/build-candidate.sh
+    # the CPU price of the hand-over (sec. 5b); the bench itself comes from scripts/build-test.sh
+    BENCH=../build/a740-cmd-cost-bench BASE_ICD=../out/p78/freedreno_icd.hostout.json \
+      CAND_ICD=../out/cand-0091/freedreno_icd.hostout.json \
+      BASE_ENV="CCB_SEC=1" CAND_ENV="CCB_SEC=1" \
+      CCB_KIND=renderpass_draws CCB_PER_CB=32 CCB_ITERS=1600 CCB_SEC_BODY=4 \
+      ROUNDS=8 OUTDIR=results/raw/sec-0091/cmdcost-sec1 scripts/run-cmd-cost-ab.sh
+    # the control that says the pair does not drift: same ICD on both sides, same command

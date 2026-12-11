@@ -47,6 +47,10 @@ gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-msaa-resolve-sample-pro
 # What one graphics pipeline costs the CPU to create and to destroy, and how much of that is
 # the GEM object the 0087 block builder allocates for bytes it copies out to host memory.
 gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-pipe-create-probe a740-pipe-create-probe.c -lvulkan
+# The per-command record-cost census (scripts/run-cmd-cost-ab.sh's vehicle).  CCB_SEC=1 records the
+# kind into secondary command buffers and times only the vkCmdExecuteCommands row, which is where
+# candidate 0091's hand-over runs.
+gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-cmd-cost-bench a740-cmd-cost-bench.c -lvulkan
 gcc -O2 -Wall -o /out/a740-cp-store-bench a740-cp-store-bench.c -lvulkan
 gcc -O2 -Wall -o /out/a740-image-clear-ranges-probe a740-image-clear-ranges-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-depth-clear-mips-probe a740-depth-clear-mips-probe.c -lvulkan

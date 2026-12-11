@@ -46,6 +46,12 @@
  *   CCB_PER_CB=<n>   commands per command buffer (default 20)
  *   CCB_REPEATS=<n>  cycles per measurement (default 7)
  *   CCB_KIND=<name>  run one kind instead of the table
+ *   CCB_SEC=0|1     1 records the commands into CCB_PER_CB secondary command buffers and has
+ *                   the primary only execute them, one per counted command; the timed region is
+ *                   then the row of vkCmdExecuteCommands, which is where a secondary's autotune
+ *                   batch is handed over to the primary (candidate 0091).  CCB_PER_CB <= 64.
+ *   CCB_SEC_BODY=n  render passes each of those secondaries holds, independent of CCB_PER_CB
+ *                   (default 4)
  *
  * Output is one line per kind:
  *   kind=<name> per_cmd_ns median= p5= p95= per_cb_ns= calls_per_iter= rss_kib=
@@ -261,6 +267,24 @@ static struct Buf buf_src, buf_dst, buf_storage;
 static uint32_t push_seed;
 static VkCommandPool pool;
 static VkCommandBuffer secondary;
+
+/* CCB_SEC=1: the kind's commands are recorded into SEC_MAX secondary command buffers and the
+ * primary only executes them, one per counted command, so the timed region is a row of
+ * vkCmdExecuteCommands - the call through which a secondary's autotune batch reaches the
+ * primary (candidate 0091).  Unlike the `secondary` above, these carry no
+ * VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT and do contain render passes: a flagged
+ * secondary is refused by the autotuner and a pass-free secondary has no entries to hand over,
+ * so either would measure an empty path.  Each one is executed exactly once per cycle, which is
+ * what a client does and what keeps the one-shot status of a command buffer intact.
+ *
+ * CCB_SEC_BODY is the passes each secondary holds; it is deliberately independent of CCB_PER_CB,
+ * so a per_cmd_ns row reads as "one secondary handed over" and not as "one secondary handed over,
+ * with its content growing alongside the count".
+ */
+#define SEC_MAX 64
+static VkCommandBuffer sec_arr[SEC_MAX];
+static int sec_mode;
+static uint32_t sec_body = 4;
 
 /* A kind whose commands have to be recorded inside a render pass. */
 static bool
@@ -600,35 +624,26 @@ make_secondary(void)
    vkCmdCopyBuffer(secondary, buf_src.buf, buf_dst.buf, 1,
                    &(VkBufferCopy){ .size = 64 });
    CHECK(vkEndCommandBuffer(secondary));
+
+   CHECK(vkAllocateCommandBuffers(device,
+                                  &(VkCommandBufferAllocateInfo){
+                                     .sType =
+                                        VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+                                     .commandPool = pool,
+                                     .level = VK_COMMAND_BUFFER_LEVEL_SECONDARY,
+                                     .commandBufferCount = SEC_MAX },
+                                  sec_arr));
 }
 
 /* One command-buffer lifecycle: begin, the kind's preamble, `per_cb` commands of the kind,
  * end.  Nothing is submitted.  Returns the elapsed ns of the whole lifecycle.
  */
-static uint64_t
-record_cb(const char *kind, uint32_t per_cb)
+/* The render pass the draw kinds are recorded inside.  Recorded before the timed region,
+ * so a kind's per-command number never includes opening the pass.
+ */
+static void
+record_preamble(VkCommandBuffer cb)
 {
-   static VkCommandBuffer cb;
-   if (!cb) {
-      CHECK(vkAllocateCommandBuffers(device,
-                                     &(VkCommandBufferAllocateInfo){
-                                        .sType =
-                                           VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-                                        .commandPool = pool,
-                                        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-                                        .commandBufferCount = 1 },
-                                     &cb));
-   } else {
-      CHECK(vkResetCommandBuffer(cb, 0));
-   }
-
-   CHECK(vkBeginCommandBuffer(cb,
-                              &(VkCommandBufferBeginInfo){
-                                 .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO }));
-
-   const bool in_rp = kind_in_renderpass(kind);
-
-   if (in_rp) {
       vkCmdBeginRenderPass(cb,
                            &(VkRenderPassBeginInfo){
                               .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
@@ -648,10 +663,14 @@ record_cb(const char *kind, uint32_t per_cb)
        */
       push_seed = 0;
       vkCmdPushConstants(cb, gfx_pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4, &push_seed);
-   }
+}
 
-   const uint64_t t0 = now_ns();
-
+/* The kind's per_cb commands, into the command buffer the caller names: the primary, or the
+ * secondary when CCB_SEC is set (see record_cb).
+ */
+static void
+record_body(VkCommandBuffer cb, const char *kind, uint32_t per_cb)
+{
    if (strcmp(kind, "nothing") == 0) {
       /* the floor: a command buffer that records no commands at all */
    } else if (strcmp(kind, "draw") == 0) {
@@ -831,14 +850,93 @@ record_cb(const char *kind, uint32_t per_cb)
       fprintf(stderr, "unknown kind %s\n", kind);
       exit(1);
    }
+}
+
+static uint64_t
+record_cb(const char *kind, uint32_t per_cb)
+{
+   static VkCommandBuffer cb;
+   if (!cb) {
+      CHECK(vkAllocateCommandBuffers(device,
+                                     &(VkCommandBufferAllocateInfo){
+                                        .sType =
+                                           VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+                                        .commandPool = pool,
+                                        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+                                        .commandBufferCount = 1 },
+                                     &cb));
+   } else {
+      CHECK(vkResetCommandBuffer(cb, 0));
+   }
+
+   CHECK(vkBeginCommandBuffer(cb,
+                              &(VkCommandBufferBeginInfo){
+                                 .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO }));
+
+   const bool in_rp = kind_in_renderpass(kind);
+
+   /* CCB_SEC=1: record the commands in a secondary and let the primary only execute it.
+   *
+   * Why this arm exists: the hand-over of a secondary's autotune batch to the primary (candidate
+   * 0091) runs inside tu_CmdExecuteCommands, so the record-side price of it is a cost of the
+   * execute call and not of the commands.  Nothing here is ever submitted, so the submit-side half
+   * - on_submit walking the adopted list and giving those batches the fence - is outside what this
+   * bench can measure and is not priced here.
+   *
+   * This secondary carries no VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT and does hold a render
+   * pass: a flagged secondary is refused by the autotuner, and a pass-free secondary has no entries
+   * to hand over, so either would measure an empty path.
+   */
+   if (sec_mode) {
+      for (uint32_t s = 0; s < per_cb; s++) {
+         CHECK(vkResetCommandBuffer(sec_arr[s], 0));
+
+         /* A secondary needs pInheritanceInfo even when it inherits nothing
+          * (VUID-vkBeginCommandBuffer-commandBuffer-00051).
+          */
+         CHECK(vkBeginCommandBuffer(sec_arr[s],
+                                    &(VkCommandBufferBeginInfo){
+                                       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                                       .pInheritanceInfo =
+                                          &(VkCommandBufferInheritanceInfo){
+                                             .sType =
+                                                VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO,
+                                             .renderPass = VK_NULL_HANDLE,
+                                             .subpass = 0,
+                                             .framebuffer = VK_NULL_HANDLE } }));
+
+         if (in_rp)
+            record_preamble(sec_arr[s]);
+         record_body(sec_arr[s], kind, sec_body);
+
+         /* A pass opened in the secondary has to close there, before its end; outside the
+          * timed region below, the same placement the direct arm uses.
+          */
+         if (in_rp)
+            vkCmdEndRenderPass(sec_arr[s]);
+         CHECK(vkEndCommandBuffer(sec_arr[s]));
+      }
+   } else if (in_rp) {
+      record_preamble(cb);
+   }
+
+   const uint64_t t0 = now_ns();
+
+   if (sec_mode) {
+      for (uint32_t i = 0; i < per_cb; i++)
+         vkCmdExecuteCommands(cb, 1, &sec_arr[i]);
+   } else {
+      record_body(cb, kind, per_cb);
+   }
 
    const uint64_t t1 = now_ns();
 
    /* Close the render pass after the stopwatch: the measured region is inside it, and
     * vkEndCommandBuffer must not be issued inside an active render pass
-    * (VUID-vkEndCommandBuffer-commandBuffer-00060).
+    * (VUID-vkEndCommandBuffer-commandBuffer-00060).  In sec_mode the pass was opened in the
+    * secondary and closed there.
     */
-   if (in_rp)
+   if (in_rp && !sec_mode)
       vkCmdEndRenderPass(cb);
 
    CHECK(vkEndCommandBuffer(cb));
@@ -868,6 +966,12 @@ main(void)
       (uint32_t) (getenv("CCB_REPEATS") ? atoi(getenv("CCB_REPEATS")) : 7);
    const uint32_t lifecycles = total / per_cb ? total / per_cb : 1;
    const char *only = getenv("CCB_KIND");
+   sec_mode = getenv("CCB_SEC") ? atoi(getenv("CCB_SEC")) : 0;
+   sec_body = (uint32_t) (getenv("CCB_SEC_BODY") ? atoi(getenv("CCB_SEC_BODY")) : 4);
+   if (per_cb > SEC_MAX) {
+      fprintf(stderr, "CCB_PER_CB must stay <= %d with CCB_SEC=1\n", SEC_MAX);
+      return 1;
+   }
 
    static const char *kinds[] = { "nothing",           "draw",
                                   "draw_bind_pipeline", "set_viewport",
@@ -1018,8 +1122,8 @@ main(void)
                        VK_NULL_HANDLE));
    CHECK(vkQueueWaitIdle(queue));
 
-   printf("device=%s cmds=%u per_cb=%u lifecycles=%u repeats=%u\n", props.deviceName, total,
-          per_cb, lifecycles, repeats);
+   printf("device=%s cmds=%u per_cb=%u lifecycles=%u repeats=%u sec=%d sec_body=%u\n",
+          props.deviceName, total, per_cb, lifecycles, repeats, sec_mode, sec_body);
 
    uint32_t ran = 0;
    for (uint32_t k = 0; k < nkinds; k++) {
