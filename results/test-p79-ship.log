@@ -129,14 +129,23 @@
 #    HOW-TO-APPLY.txt loop applied to a clean tree at adb5358d556 with plain `git apply`, its
 #    resulting `git diff adb5358d556 | sha256sum` compared with the applied-diff hash this header
 #    carries.
-#    (result) Both were downloaded back from the release page and hashed: the zip to b6aa6bbec53f91ff8134dd7572311823e7510fbdd05a46f58c5c5e470c74ab91
-#    and the source bundle to 1d7f47168b3a23dbb0bf8cca07939e8ad3f1bcc5853dab189f139d1a881cd5a4, both
-#    equal to the staged files above; the zip holds exactly libvulkan_freedreno.so and meta.json;
-#    the .so inside it hashes to 3bb79edf70d79b108ef326cd376c6a7ddf122560ceafdb01318ca4ac40515dca.
-#    The bundle's own HOW-TO-APPLY.txt loop was run against a clean tree at adb5358d556 from the
-#    downloaded bundle: 52/52 patches pass plain `git apply` with no --3way and no fuzz, and the
-#    resulting `git diff adb5358d556 | sha256sum` is
-#    f1493e4d6cf84d5ea656deb12afae78a9049a603efd4d0d62062534e8f4d8fac with `git diff
-#    release-27.0.0-p79` empty - the number HOW-TO-APPLY.txt carries.
+#    (result) Both were downloaded back from the release page with `gh release download
+#    27.0.0-devel-p79` into /tmp/opencode/verify-p79 and hashed: the zip to
+#    b6aa6bbec53f91ff8134dd7572311823e7510fbdd05a46f58c5c5e470c74ab91 and the source bundle to
+#    1d7f47168b3a23dbb0bf8cca07939e8ad3f1bcc5853dab189f139d1a881cd5a4, both equal to the staged
+#    files above.  The zip holds exactly two files, libvulkan_freedreno.so (11 228 704 bytes) and
+#    meta.json, and the library inside it hashes to
+#    3bb79edf70d79b108ef326cd376c6a7ddf122560ceafdb01318ca4ac40515dca - the built library.
+#    Inside the bundle `sha256sum -c SHA256SUMS-patches` reports OK for all 55 entries (the 52
+#    patches plus PATCHES.md, INDEX.md and RELEASE-STACK.txt).  Its HOW-TO-APPLY.txt loop was run
+#    from the downloaded files in a fresh worktree of mesa27-src at adb5358d556
+#    (trees/verify-p79, removed after the check): applied=52, check_failures=0, and
+#
+#      git diff adb5358d556 | sha256sum   -> f1493e4d6cf84d5ea656deb12afae78a9049a603efd4d0d62062534e8f4d8fac
+#      git diff --shortstat adb5358d556   -> 26 files changed, 3652 insertions(+), 644 deletions(-)
+#      git diff release-27.0.0-p79        -> 0 bytes
+#
+#    which is the number HOW-TO-APPLY.txt carries and says the published patches rebuild the
+#    published driver's source, not something close to it.
 #    Commands and raw output of every row above: the paths in this header.  To re-measure the CPU
 #    row: the two run-cmd-cost-ab.sh invocations in section 5.

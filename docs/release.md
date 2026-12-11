@@ -1457,3 +1457,12 @@ recorded in secondaries) is **not** in this release, by the operator's decision 
 gated on its own arm and it composes cleanly with this stack, but no client measured in this
 repository records passes in secondary command buffers, and a release here ships what is gated on the
 combination it is.
+
+Both assets were re-downloaded from the release page after publishing and hashed: the zip to
+`b6aa6bbec53f…` and the source bundle to `1d7f47168b3a…`, equal to the staged files; the zip holds
+exactly `libvulkan_freedreno.so` (11 228 704 bytes) and `meta.json`, and the library inside it hashes
+to the `3bb79edf70d7…` above; `sha256sum -c SHA256SUMS-patches` inside the bundle passes on all 55
+entries.  The bundle's own `HOW-TO-APPLY.txt` loop was then run from the downloaded files in a fresh
+worktree at `adb5358d556`: 52 applied, 0 check failures, `git diff adb5358d556 | sha256sum` =
+`f1493e4d6cf8…`, 26 files, and `git diff release-27.0.0-p79` empty - the number the bundle carries.
+Raw commands and output: `results/test-p79-ship.log` section 7.
