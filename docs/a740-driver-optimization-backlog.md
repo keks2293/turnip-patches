@@ -1928,7 +1928,9 @@ Built, priced, kept as a candidate pending the release gates:
 - **Gates so far.** Probe battery 27 of 28 (`results/raw/probe-battery-cand-0087.log`);
   the one exit=1 is the known `a740-sparse-unbind-probe` enumeration transient, which
   passes against both p77 and the candidate when run alone.  `git apply --check` against
-  `trees/release-27.0.0-p77` clean.  The CTS smoke list has not been run against it.
+  `trees/release-27.0.0-p77` clean.  CTS 1.4.7 on the curated 953-case list: 572 Pass,
+  381 NotSupported, 0 Failed (`results/raw/cts-953-cand-0087/`), the same split as the p77
+  gate with no case changed.
 
 What generalises:
 

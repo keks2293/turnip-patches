@@ -5,8 +5,10 @@ Date: 2026-12-11. Machine: A740 (RK, aarch64), Mesa 27.0.0-devel.
 Line under test: release-27.0.0-p77 (line `release-27.0.0-p77` @ 38f33f321a3f...,
 library a991650eddc2d392...).  Candidate tree `trees/cand-0087` (branch `cand-0087`)
 @ ae726d2831af, built as git-ae726d2831, library 80d24c155727281704df0346f819a21f43ac46bd1a90c0ab7c3611afd8f38587.
-Instrumented tree `trees/diag-0087-count` (same commit + three counters), library
-5f43e65ac0dadc65c0d6385d2fd12dfdce8b33db9f94c852568a5a4ff0adf885.
+Instrumented tree `trees/diag-0087-count` (same commit + counters), library
+5f43e65ac0dadc65c0d6385d2fd12dfdce8b33db9f94c852568a5a4ff0adf885 for the bind counters,
+bdcffe54cfe9b5682ef6b428e23a0f1743cbb12d5f855937008fc3a5f2ae7dad after the block-size print
+was added.
 
 What the patch does, in one line: at pipeline creation, run the ten fixed
 `tu_cs_emit_draw_state()` calls plus one per dynamic group through the same emitter the
@@ -52,7 +54,7 @@ corrected in `docs/a740-driver-optimization-backlog.md`:
     render-pass vehicle the bind emits nothing at all: the pass' first draw emits the full
     reload (9155-9190) and clears the bit.
   * the p75 map's "440-850 ns of the ~530 ns" attributed to bind emits was never logged;
-    on this line the bind's emit path is 21 entries (10 fixed + 11 dynamic for the
+    on this line the bind's emit path is 20 entries (10 fixed + 10 dynamic for the
     bench's pipelines), and only some binds run it.
 
 What the counters also correct, in this session: my first reading said "38 emissions of
@@ -101,9 +103,10 @@ runs:
 Both deltas are outside the base arm's min-to-max and both runs are negative in every
 round, so this is a result by the rule in docs/a740-code-audit-2026-12-01.md 12.6.  The
 kind's unit is one command of a bind+draw pair (`calls_per_iter=2`), and 171 of its 198
-binds emit, so per bind that emits the saving is on the order of 130-150 ns for 21
-entries, about 6-7 ns per entry - a call, a switch over the group id and two reserve
-steps taken back.
+binds emit, so per iteration (one bind plus one draw) the saving is -125 to -133 ns and per
+bind that emits it is -145 to -155 ns, measured against the 20 entries and 61 dwords those
+pipelines carry: about 7-8 ns per entry - a call, a switch over the group id and two
+reserve steps taken back.
 
 Null control, both arms with the flag set (identical arms, same harness path):
 
@@ -143,12 +146,23 @@ notes; run against both arms in this session it passes:
     out/p77        mark=after-image-bind result=0
     out/cand-0087  mark=after-image-bind result=0
 
-Cost the patch adds, stated rather than measured: one allocation of
-`1 + 3 * (10 + bitcount(set_state_mask))` dwords per graphics pipeline - 94 dwords
-(376 B) for the bench's pipelines, 127 dwords at the mask's 32-bit ceiling - plus one
-`tu_cs` init/finish at pipeline creation.  `TU_PIPELINE_GRAPHICS_LIB` objects get no
-block; the mask they contribute is folded into the linked pipeline before the block is
-built, which is why the build call sits after `tu_pipeline_builder_emit_state()`.
+Cost the patch adds, measured rather than guessed: one allocation of
+`1 + 3 * (10 + bitcount(set_state_mask))` dwords per graphics pipeline.  The instrumented
+build prints it at pipeline creation: every pipeline `a740-rp-bench` and
+`a740-cmd-cost-bench` build carries `mask_bits=10`, so `block dwords=61` (244 B), and the
+ceiling with all 13 dynamic groups is 70 dwords (280 B).  Plus one `tu_cs` init/finish per
+graphics pipeline at creation.  `TU_PIPELINE_GRAPHICS_LIB` objects get no block; the mask
+they contribute is folded into the linked pipeline before the block is built, which is why
+the build call sits after `tu_pipeline_builder_emit_state()`.
+
+CTS 1.4.7 on the candidate bytes, the curated 953-case list
+(`/var/home/armada/opencode/cts/caselists/selected-a740.txt`):
+
+    Passed 572/953, Failed 0, Not supported 381, Warnings 0
+    raw: results/raw/cts-953-cand-0087/
+
+identical to the p77 gate (`results/raw/cts-953-p77/`: 572 Pass, 381 NotSupported, no
+status change), so nothing in the pipeline-creation or bind path moved a case.
 
 --------------------------------------------------------------------------------
 5. Verdict

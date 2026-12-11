@@ -2,7 +2,7 @@ A graphics pipeline packs the draw-state block its bind emits
 
 A graphics bind builds a CP_SET_DRAW_STATE packet entry by entry: a header, then the ten
 program-owned groups, then one entry for every dynamic group `pipeline->set_state_mask`
-names - 21 entries for a bench pipeline.  Each entry runs
+names - 20 entries, 61 dwords, for the pipelines these vehicles build.  Each entry runs
 `tu_cs_emit_draw_state()`, which switches on the group id to derive the enable mask,
 ORs in DIRTY and DISABLE, and emits three dwords.  Every one of those values depends only
 on the pipeline and the device, so compute them once at pipeline creation, with the same
@@ -24,7 +24,8 @@ identical flag-on arms -1.25 ns), i.e. on the order of 140 ns per bind that emit
 Command streams byte-identical against p77 on shapes 0, 2 and 5 at two draw counts.
 No GPU claim: the packets do not move, and the render-pass vehicle never reaches the path.
 Cost: one allocation of `1 + 3 * (10 + bitcount(set_state_mask))` dwords per graphics
-pipeline (94 dwords for a bench pipeline) and one `tu_cs` init/finish at creation.
+pipeline: 61 dwords, 244 B, for the pipelines these vehicles build, 70 dwords at the
+ceiling of all 13 dynamic groups) and one `tu_cs` init/finish at creation.
 
 Relations: 0078 and 0079 change how many entries that packet carries; 0081 priced a table
 for its enable mask and found the switch was already a jump table.  This patch changes who
