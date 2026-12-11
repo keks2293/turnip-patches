@@ -57,7 +57,7 @@ These were considered during audit and should not be planned as wins without new
 | P2 | **A draw into a multi-layer colour attachment reaches layer 0 only** - *closed 2026-12-11, not a driver bug* | correctness | `[measured]` `tests/a740-twolayer-draw-probe.c`, 128x128x2 RGBA8, five arms: a draw writes layer 0 on the static path and on the dynamic one, a layer-1 view writes layer 1 (control), and a load-op clear or `vkCmdClearAttachments` writes both - identical on `out/p76-line2`, `out/cand-0086` and `out/stock27`. The spec puts the layer in the shader: with no pre-rasterization stage writing `Layer`, "the first layer is used" (interfaces.adoc), and `layerCount` sizes the pass rather than promising a draw covers every layer. The 2026-12-10 sentinel on layer 1 was the probe's reference filling every layer. | Nothing to fix; the old `a740-dyn-tiling-memo-probe.c` expectation is corrected and its `DTMP_ARRAY=1` arm passes again. | None. | `results/twolayer-draw.log`. A client only reaches the shape through a geometry/tess/mesh shader writing `Layer`, which no Switch emulator asks for. |
 | P2 | **Unconditional dirty triggers on the bind paths** | perf/cpu | `[code]` eight sites OR dirty bits without comparing to the previous value (`tu_cmd_buffer.cc:5067`/`5176`/`5191`/`5831`/`8751`/`4883`/`3943`/`8996`, `tu_cs.cc:150`), plus a descriptor memset done twice (`tu_descriptor_set.cc:1151` + `fdl/fd6_view.cc:621`) and a tail-zero loop (`:1207`); per-site reachability in the sweep doc. | Bounded by measurement: a reload boundary is 103 ns CI [+49, +137] and the whole record path is 0.66 ms of a 25-33 ms frame, so the class wins under 1%. | Low per site; R1 (one place decides dirtiness) is the only class-removing version and it touches every bind. | `scripts/draw-state-inventory.py` plus the record-cost census on a real frame first; only R3 (range-scoped VB) is local enough now. |
 | P2 | **`vkGetQueryPoolResults(WAIT)` busy-spun a core per query** | perf/cpu | `[measured]` `wait_for_available` (`tu_query_pool.cc:616-631`) polled the availability bit with no delay to a 5 s timeout, per query (caller `:697`); RADV `radv_query.c:1991` and ANV `genX_query.c:582` spin the same way, v3dv sleeps 250 us from the first read. Candidate **0076** spins 1 ms, then sleeps 1->32 us: 87 ms of GPU behind one WAIT goes 87 904 -> 4 767 us of CPU (user+sys, 18x) for +93 us of wall, and waits under 1 ms are unchanged (4 MiB and 24 MiB copies flat, user/sys 0 both arms). 200 us of spin was not enough - a 0.95 ms wait lost 52 us of wall. | 87.9 ms of a core per waited query removed; price is a bounded ~60 us of latency on a wait longer than the spin. | Low and measured: the wait is after the submit, so no packet changes; VK_TIMEOUT still fires (4.99 s -> 43 ms of CPU). Kept a candidate: a core freed is not frame time. | Portable form done, and it must stay until the 1 ms window is shown to be reached by a client. Next is `MSM_IOVA_WAIT` if the kernel grows it, which would leave the sleep as the KGSL-only fallback. |
-| P2 | **Command-buffer reset frees every CS BO but one** | perf/cpu+kernel | `[code]` `tu_cs_reset` keeps only `bos[bo_count-1]` (`tu_cs.cc:552-580`), so the next recording re-allocates through `tu_cs_add_bo`; seven streams per command-buffer reset (`tu_cmd_buffer.cc:4554-4560`). | 2 ioctls and an mmap per multi-MB BO per stream per recycle, plus IOMMU traffic and a longer BO table in every submit. | Medium: keeping BOs across a reset needs the in-flight/fence rule written first. | `cpu_ns` for `vkResetCommandBuffer` from the record-cost census, then a retained-BO variant behind a debug knob, diffed with `scripts/bo-census.sh`. |
+| P2 | **Command-buffer reset frees every CS BO but one** | perf/cpu+kernel | `[measured]` CLOSED 2026-12-11, as a count: the churn does not run. `tu_cs_reset` keeps `bos[bo_count-1]`, which is the largest BO, and `next_bo_size` keeps doubling and is not reset (`tu_cs.cc:549-589`), so the next recording fits the retained object and `tu_cs_add_bo` is not reached. Counted with `scripts/bo-census.sh` on p78 bytes over four vehicles (`results/pipe-create-no-bo-0089.log` sec. 1, raw `results/raw/bo-census-p78-vehicles.txt`): `cmd-cost` kind `draw` 5 CS-stream objects over 1 800 command-buffer lifecycles and none of them closed, rp-bench 3 (one per stream, one command buffer, 0 per cycle), `candidates-cmdbuf` 64 for 32 command buffers re-recorded 200 times and none closed, and only `renderpass_draws` at 200 draws per command buffer churns at all - 14 new / 9 closed over 1 800 lifecycles, 0.0078 per lifecycle, because the stream grows past the BO it retains. | Nothing measured: the 2 ioctls and mmap the row predicts are absent. | None: no retention variant is built. The in-flight/fence rule stays unneeded for this. | Done: the count asked for at the end of the previous cell. What did churn was a different per-object family - 0089 (`results/pipe-create-no-bo-0089.log`). |
 | P3 | **Suballocator holds one BO, and the vis-stream pool only grows** | perf/cpu+kernel | `[code]` `tu_suballoc.cc:116` caches one BO, so a set past `os_page_size` re-allocates per cycle; `tu_queue.cc:128` takes two suballocs per entry, walks the pool from the start on reuse, and frees entries only at command-buffer reset (`tu_cmd_buffer.cc:4509-4520`, `:4626-4637`). | Fewer ioctls and mmaps per frame, and a shorter BO table in every submit; magnitude unmeasured. | Medium: same in-flight prerequisite as the CS BO row. | BOs per frame and suballocator misses first (`scripts/bo-census.sh`), then a bucketed free-list behind a knob. |
 | P2 | **Sparse unbind: a bind to `VK_NULL_HANDLE` memory crashed the client, two sites** | correctness | `[measured]` both sites of one family, found by the 2026-12-09 sweep and reproduced by one probe (`tests/a740-sparse-unbind-probe.c`). Buffer: `tu_BindBufferMemory2` sets `buffer->bo = NULL` and then reports `buffer->bo->iova` unconditionally - `0075`, in the stack from p72, `results/sparse-unbind-crash-0075.log`. Image: `tu_image_bind` reads a NULL memory as the no-memory path, so it looks for `VkBindImageMemorySwapchainInfoKHR`, which an unbind does not carry, and a release build calls `wsi_common_get_memory()` on a NULL swapchain - `0077`, in the stack from p73, `results/sparse-image-unbind-crash-0077.log`. Both binds are legal (VUID only asks for the sparse-binding create bit, and `sparseBinding` is advertised). Probe rc 139 -> 0 in both `ext` and `noext` arms; CTS `sparse_resources` + `memory.binding` 6444 Pass / 0 Fail / 13294 NotSupported on both sides with no shared-case change. | A client that unbinds a tiled resource stops dying. No GPU price and no memory price: an unbind records no packets. | Low: one guard on a path that previously faulted, and it needs the sparse create flag, so swapchain binds and deferred ANB images keep the old path. | Both shipped. Left in the family: `vkQueueBindSparse` residency binds are a separate path this did not test, and no Android build was run (no Bionic runtime here). |
 | P3 | **Sweep bug list: FDM `size == 0` sub-stream division, dead dynamic-state entry points** | correctness | `[code]` `tu_pipeline.cc:3025` calls `tu_cs_begin_sub_stream(&cmd->sub_cs, size, cs)` before `if (size == 0) return;`, and `tu_cs_begin_sub_stream_aligned` evaluates `(size - offset) % size` (`tu_cs.cc:369`); `size` is 0 when `vp->scissor_count == 0` (`tu6_scissor_size`, :2890). Also `tu_cmd_dynamic_state` (`tu_cmd_buffer.cc:4811`) and `tu_cmd_end_dynamic_state` (:4831) have no callers anywhere in `src/freedreno`. The third and fourth bugs of the same sweep, both sparse-unbind NULL derefs, are fixed and shipped: 0075 from p72 (`results/sparse-unbind-crash-0075.log`) and 0077 from p73 (`results/sparse-image-unbind-crash-0077.log`). | Nothing for vkd3d (the FDM path is unreachable for it); the dead code is hygiene. | Low. | Fix upstream by moving the `size == 0` test above the sub-stream call. No local build: the path needs a fragment density map, and the sweep measured that our client never creates one. |
@@ -1909,7 +1909,9 @@ Built, priced, kept as a candidate pending the release gates:
 `patches/candidate/0087-turnip-pipeline-draw-state-block.patch`, evidence
 `results/pipeline-draw-state-block-0087.log`.  Tree `trees/cand-0087` @ `ae726d2831`
 (built as git-ae726d2831, library `80d24c155727...`), instrumented twin
-`trees/diag-0087-count` (library `5f43e65ac0da...`).
+`trees/diag-0087-count` (library `5f43e65ac0da...`).  Shipped into the release line
+`release-27.0.0-p78` (library `d2d52c98319a...`, gate `results/test-p78-ship.log`); its
+builder also created one GEM object per graphics pipeline, which is candidate 0089 below.
 
 - **What it does.** At pipeline creation, run the bind's whole draw-state packet -
   header, ten program-owned groups, one entry per dynamic group of `set_state_mask` -
@@ -2049,3 +2051,53 @@ What generalises:
 3. **A census needs a suspect list, not just counts.** The adjacency list is what made this row a
    negative result rather than a pile of numbers: it names the doubled-looking pairs, and each one is then
    either legitimate in the source or, for the doubled-same-event case, simply absent.
+
+## Candidate 0089: the pipeline draw-state block is built in a buffer, not in a command stream (A740, 2026-12-11)
+
+Built, priced, gated, kept as a candidate: `patches/candidate/0089-turnip-pipeline-draw-state-block-no-bo.patch`,
+evidence `results/pipe-create-no-bo-0089.log`.  Tree `trees/cand-0089` @ `9f18eab229` (built as
+`git-9f18eab229`, library `8f4bb22f3cd8...`), base `fc650e50e8` (release-27.0.0-p78), instrumented
+twins `trees/diag-0089-bo` (the base with the counters) and `trees/diag-0089-count` (the candidate
+with the same counters).
+
+- **What it does.** 0087 builds the block at pipeline creation by running it through a
+  `TU_CS_MODE_GROW` command stream.  Grow mode allocates a GEM object and maps it into the GPU page
+  table; the builder then memcpy's the dwords into host memory and finishes the object, and a bind
+  copies the dwords into the real stream - so the object is created, bound and destroyed for nothing.
+  Emit into a stack buffer through an external stream instead (`tu_cs_init_external` + `tu_cs_begin` +
+  `tu_cs_reserve_space`), sized by the same bound the grow stream was given.  A `set_state_mask` wider
+  than the buffer returns 0, which leaves the bind's entry-by-entry path rather than overrunning it.
+- **The census named it before it was priced.** `scripts/bo-census.sh` reports a GEM kind called
+  `pipeline_draw_state_block`: 4 KiB each, `new=96 close=96` for 96 pipelines, and absent on the
+  candidate (`gem_new` 101 -> 5, the 5 left are `pipeline_suballoc` x3, `global`, `device sub cs`).
+  The same build's step timers price the `<=16K` class at 29.6 us per object, 24.2 us of it
+  `tu_bo_init()`, i.e. one `GEM_NEW` plus one `VM_BIND` map per graphics pipeline.
+- **Price.**  New vehicle `tests/a740-pipe-create-probe.c` - the first probe in this line that prices
+  anything at pipeline creation - prints cmd-cost-shaped lines, so `scripts/run-cmd-cost-ab.sh` drives
+  it with `BENCH=`.  `pipeline_create` 54 862 -> 4 877 ns, median of the per-round deltas -50 088 ns
+  (-91.1%), 6 of 6 rounds negative, base arm's own min-to-max 4 201 ns; on the shipped bytes of the
+  candidate -51 146 ns.  A fresh `VkPipelineCache` per cycle: -52 261 ns.  Identical-arms control
+  +1 476 ns with min-to-max 2 268, so the effect is 20-25x the drift floor of this vehicle.  It is per
+  pipeline, not warm-up: 8 / 32 / 128 pipelines per cycle cost 54 368 / 55 667 / 55 988 ns on p78
+  against 7 129 / 4 240 / 7 291 on the candidate.  1 000 pipelines: ~55 ms of CPU -> ~6 ms.
+  `pipeline_destroy` -28..-40 ns, inside its own floor.
+- **Nothing the frame loop sees.** `scripts/cs-identity-check.sh` p78 vs cand-0089, shapes 0, 2, 5:
+  8/8, 8/8, 9/9 dumps byte-identical.  All 17 kinds of the record-cost census move within their own
+  floors (largest `renderpass_draws` +13.05 against a 114.6 ns floor).  `rss_kib=+308` on both arms at
+  64 pipelines x 5 cycles, reproduced in both orders.  Probe battery 27 of 28 on both arms, identical
+  verdicts (the known `a740-sparse-unbind-probe` flake).  CTS 953: 572 Pass / 0 Fail / 381
+  NotSupported, `no shared-case status changes` against `results/raw/cts-953-p78/p78-953.qpa`.
+- **What it does not touch.** `pipeline_suballoc` (one 128 KiB object per ~3 pipelines, the shader
+  binaries) and the suballocator pool (the P3 row above) are untouched and stay unpriced.
+
+What generalises:
+
+1. **A grow-mode command stream is an allocator, not a string builder.**  Anything that only needs
+   somewhere to emit dwords into - a block that is copied out, a packet built for a query - should use
+   `tu_cs_init_external` over a caller-owned buffer.  Any per-API-object path that builds a stream is
+   worth one `scripts/bo-census.sh` run for this reason: the kind name comes from the `tu_cs_init`
+   label, so the census names the path that allocated.
+2. **A step timer prices a mechanism, an ABBA pair prices the change.**  The timers said 29.6 us per
+   object; the paired A/B removed ~50 us per pipeline and the gap is not attributed in the record.  The
+   instrumented arm also reads far slower than the clean one (135 us against 57 us per pipeline), which
+   is why the counter build is used to name the object and never to price it.

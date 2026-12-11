@@ -1,0 +1,154 @@
+# One GEM object per graphics pipeline, found by the census and removed (A740, 2026-12-11)
+
+Candidate **0089** - `patches/candidate/0089-turnip-pipeline-draw-state-block-no-bo.patch`, tree
+`trees/cand-0089` @ `9f18eab229` (built as `git-9f18eab229`, library
+`8f4bb22f3cd819e42efba005a40cb291242ba71b2d08dc31aa2b677a9963ba36`).  Base: `fc650e50e8`
+(release-27.0.0-p78).  Status: priced and gated as a candidate; not in `patches/RELEASE-STACK.txt`.
+
+## 1. Where it came from
+
+Two open rows met in one place.  The P2 row "command-buffer reset frees every CS BO but one"
+(`docs/a740-driver-optimization-backlog.md`) says a command-buffer reset throws away buffer objects
+that the next recording has to re-create, and asks for the count first.  0087 added a new
+per-pipeline object at the same time.  Counting both with `scripts/bo-census.sh` on p78 bytes answers
+both questions, and the second one is the one with a prize.
+
+    raw: results/raw/bo-census-p78-vehicles.txt  (diag ICD out/diag-0089-bo = p78 + the GEM counting
+         commits, trees/diag-0089-bo @ c4339ab15d)
+
+    workload (units)                         gem_new  gem_close  per unit
+    rp-bench 64 cycles of 5 passes           32       14         0.5000 per cycle
+    cmd-cost kind draw (1800 cb lifecycles)  18       2          0.0100 per cb lifecycle
+    candidates-cmdbuf (200 x 32 re-records)  69       0          0.3450 per iteration
+    cmd-cost renderpass_draws, 200 draws per CB, 1800 lifecycles: 27 new / 11 close, 0.0150
+
+    by kind, the CS streams a reset recycles (the raw file lists every kind whose objects add up to
+    the totals - `BO_CENSUS_KINDS` in the script, raised from 6 for this run because the rp row was
+    cut off at six kinds and hid its `cmd cs`):
+      rp-bench (one command buffer)  cmd cs new=1 close=0, draw cs new=1 close=0, draw sub cs new=1 close=0
+      cmd-cost draw                  cmd cs new=3 close=0, draw cs new=1 close=0, draw sub cs new=1 close=0
+      candidates-cmdbuf              cmd cs new=32 close=0, draw cs new=32 close=0
+                                     (one per command buffer, allocated at create, none closed)
+      renderpass_draws               cmd cs new=6 close=3, draw cs new=5 close=4, draw sub cs new=3 close=2
+
+So the P2 premise does not reproduce on p78.  `tu_cs_reset()` keeps `bos[bo_count-1]`, which is the
+largest BO (`tu_cs.cc:549-589`), and `next_bo_size` only grows (`tu_cs.cc:526-527`) and is not
+touched by the reset, so the next recording fits the retained object:
+
+      rp-bench          3 stream objects for the whole run, one per stream, none closed: 0 per cycle
+      cmd-cost draw     5 stream objects over 1 800 cb lifecycles, none closed: 0 per lifecycle
+      candidates-cmdbuf 64 over 200 re-records of 32 command buffers, none closed: 0 churn
+      renderpass_draws  14 new and 9 closed over 1 800 cb lifecycles = 0.0078 per lifecycle, the only
+                        vehicle where a reset re-allocates anything at all: 200 draws in one command
+                        buffer sometimes grow a stream past the largest BO it retains
+
+Everything else in those totals is start-up: `vkAlloc()`, `global`, `query pool`, `descriptor pool`,
+`pipeline_suballoc`, and the `pipeline_draw_state_block` objects below.  Nothing is built on that
+count; the row stays a count.
+
+The object that really is created once per object of the API is the one 0087 introduced:
+
+    rp-bench                    pipeline_draw_state_block  new=14   close=14   (4 KiB each)
+    cmd-cost / pipe probe       pipeline_draw_state_block  new=96   close=96   (96 pipelines)
+
+## 2. The mechanism
+
+`tu_build_pipeline_draw_state_block()` (`tu_cmd_buffer.cc:1406`) builds the block by running it
+through `tu_cs_init(&cs, device, TU_CS_MODE_GROW, bound, "pipeline_draw_state_block")`.  Grow mode
+allocates a GEM object and maps it (`tu_bo_init` -> `msm_allocate_vm_bind` ->
+`tu_map_vm_bind(MSM_VM_BIND_OP_MAP)`), the builder memcpy's the dwords to host memory and calls
+`tu_cs_finish()`, which finishes the object.  The block's only consumer is
+`tu_cs_emit_array(cs, gfx_pipeline->draw_state_block, dwords)` at the bind (`tu_cmd_buffer.cc:5978`),
+so the object is never submitted.
+
+The step timers in the same diag build price it on p78 bytes:
+
+    bo-steps: <=16K  n=97  total_us=29.6  iova=0.1  gem_new=4.4  bo_init=24.2  set_name=0.9
+
+One `GEM_NEW` plus one `VM_BIND` map per graphics pipeline, 82% of it the map.  The earlier per-object
+table (`results/bo-cache-census.log` sec. 3, measured on p70 through `vkAllocateMemory`) said 28.5 us
+for this class, so that number was about right for the object; what the A/B below removes is bigger
+than the step table and that difference is not attributed here.
+
+The patch keeps the byte producer identical and changes only the storage: an external command stream
+over a stack buffer sized by the same bound (`1 + 3 * (10 + TU_DYNAMIC_STATE_COUNT)` = 70 dwords =
+280 bytes).  A `set_state_mask` wider than the buffer returns 0, which takes the bind's
+entry-by-entry path rather than overrunning the buffer in a release build.
+
+## 3. Price
+
+Vehicle: `tests/a740-pipe-create-probe.c`, new in this candidate.  It creates `PC_PIPELINES` distinct
+graphics pipelines per cycle from the same two shader modules (distinct by blend factor and depth
+bias, so the driver cannot merge them and from the second cycle on the shader binary is a cache hit)
+and reports one cmd-cost-shaped line per phase, which is what lets `scripts/run-cmd-cost-ab.sh` (ABBA,
+pinned core 3, per-round medians) drive it with `BENCH=`.  Harness raw:
+`results/raw/pipe-create-0089-warm/`, `results/raw/pipe-create-0089-warm2/`,
+`results/raw/pipe-create-0089-cold/`, `results/raw/pipe-create-0089-control/`.
+Arms: `out/p78` (`d2d52c98319a...`) against `out/cand-0089` (`8f4bb22f3cd8...`); 24 pipelines x 11
+cycles per run, 6 rounds.  No GPU work is involved, so no clock is pinned; the vehicle never submits.
+
+    arm pair                                             kind              base_ns   cand_ns  med_delta  base minmax  rounds negative
+    p78 vs cand-0089 (candidate git-67d002d85d)          pipeline_create   54 862    4 877    -50 088    4 201         6/6
+    p78 vs cand-0089 (final bytes git-9f18eab229)        pipeline_create   56 009    4 889    -51 146    7 533         6/6
+    same, PC_FRESH_CACHE=1 (cache per cycle, cold)       pipeline_create   57 823    5 471    -52 261    3 646         6/6
+    out/p78 against itself (drift control)               pipeline_create   54 838    57 045    +1 476    2 268         1/4, mixed signs
+    p78 vs cand-0089                                    pipeline_destroy     342      312       -28.2..-40.2  17.3     6/6
+
+Against a drift floor of ~2 us this is 20-25x, and every round of every real pair is negative while
+the control's are mixed.  It is a per-pipeline cost, not a start-up cost:
+
+    pipelines per cycle              8        32       128
+    p78         pipeline_create  54 368   55 667   55 988
+    cand-0089   pipeline_create   7 129    4 240    7 291
+
+For scale: 1 000 pipelines created by a client costs ~55 ms of CPU on p78 and ~6 ms on the candidate.
+Nothing in the frame loop changes - the block and every command stream that copies it are byte for
+byte what they were.
+
+## 4. Census, after the patch
+
+    raw: results/raw/bo-census-0089/p78.txt, results/raw/bo-census-0089/cand-0089.txt
+         (out/diag-0089-bo2 = p78 + counts + step timers, trees/diag-0089-bo @ a52be420c2;
+          out/diag-0089-count = cand-0089 + the same, trees/diag-0089-count @ a52be420c2 lineage)
+
+    96 pipelines, PC_PIPELINES=32 PC_REPEATS=3
+    p78        gem_new=101  gem_close=101   pipeline_draw_state_block new=96 close=96  (384 KiB)
+    cand-0089  gem_new=5    gem_close=5     pipeline_draw_state_block absent
+
+The remaining 5 objects are the ones every client pays: 3 `pipeline_suballoc` (shader binaries), 1
+`global`, 1 `device sub cs`.  Memory ledger unchanged: `rss_kib=+308` at 64 pipelines x 5 cycles on
+both arms, reproduced twice in both orders (one +2 356 KiB reading on the candidate did not reproduce).
+
+## 5. Gates
+
+- **Command-stream identity.** `scripts/cs-identity-check.sh`, `out/p78` against `out/cand-0089`,
+  shapes 0, 2 and 5 at 1920x1080: 8/8, 8/8, 9/9 dumps byte-identical.  Raw: `results/raw/cs-id-0089/`.
+  Re-run after the final rebuild, same result.
+- **Probe battery.** `scripts/probe-battery.sh` against both arms: PASS=27 of 28 on each, diff clean.
+  The single failure is the known `a740-sparse-unbind-probe` flake
+  (`vkEnumeratePhysicalDevices -> 5`), the same one recorded in `results/test-p78-ship.log`.
+  Raw: `results/raw/battery-0089-p78.txt`, `results/raw/battery-0089-cand-0089.txt`.
+- **Vulkan CTS 1.4.7, curated 953-case list** (`CASEFILE=cts/caselists/selected-a740.txt`) against the
+  candidate bytes: 572 Pass / 0 Fail / 381 NotSupported, and against the p78 `.qpa`
+  (`results/raw/cts-953-p78/p78-953.qpa`) the diff reports `no shared-case status changes`.
+  Raw: `results/raw/cts-953-cand-0089-v2/` (the first run on the pre-rebuild bytes is
+  `results/raw/cts-953-cand-0089/`, same verdict).
+- **No-harm on the recording paths.** `scripts/run-cmd-cost-ab.sh` over all 17 kinds of
+  `tests/a740-cmd-cost-bench.c`, p78 vs cand-0089, 6 rounds: every kind's median-of-per-round-deltas
+  sits inside that kind's own base minmax.  Largest movement: `renderpass_draws` +13.05 against a
+  114.6 ns floor, `push_constants` +2.55 against 2.7, `draw_bind_pipeline` -2.65 against 15.7.
+  Raw: `results/raw/cmd-cost-0089-noharm/`.
+- `git apply --check` of the patch file on `fc650e50e8` is clean.
+
+## 6. What this changes elsewhere
+
+- Backlog: the P2 CS-BO row is closed as a count (section 1) - the mechanism it describes does not
+  run on this host's workloads, so the retention variant is not built.  The 0087 entry gains the note
+  that the builder's object was a per-pipeline cost of ~50 us.
+- Instrument that stays: `tests/a740-pipe-create-probe.c` (built by `scripts/build-test.sh`) is the
+  pipeline-creation CPU number for the line, and it is the first probe that prices anything at
+  pipeline creation at all.  It also carries the fresh-cache arm, which is the shape a PSO-streaming
+  client has.
+- Not done, and left as it was found: the other per-pipeline object family (`pipeline_suballoc`, one
+  object per ~3 pipelines here, 128 KiB) and the suballocator pool (backlog P3) still share the
+  in-flight prerequisite the P2 row named; nothing in this candidate touches them.

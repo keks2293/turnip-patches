@@ -44,6 +44,9 @@ gcc -O2 -Wall -o /out/a740-msaa-store-bench a740-msaa-store-bench.c -lvulkan
 gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-msaa-resolve-bench a740-msaa-resolve-bench.c -lvulkan
 # Does an out-of-renderpass resolve average the samples, or read one per pixel (backlog P2).
 gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-msaa-resolve-sample-probe a740-msaa-resolve-sample-probe.c -lvulkan
+# What one graphics pipeline costs the CPU to create and to destroy, and how much of that is
+# the GEM object the 0087 block builder allocates for bytes it copies out to host memory.
+gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-pipe-create-probe a740-pipe-create-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-cp-store-bench a740-cp-store-bench.c -lvulkan
 gcc -O2 -Wall -o /out/a740-image-clear-ranges-probe a740-image-clear-ranges-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-depth-clear-mips-probe a740-depth-clear-mips-probe.c -lvulkan

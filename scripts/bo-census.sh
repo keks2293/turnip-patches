@@ -12,7 +12,9 @@
 #   scripts/bo-census.sh --list
 #
 # Env: DIAG_ICD (default ../out/diag-bo/freedreno_icd.hostout.json), BENCH_DIR
-# (default ../build), CORE (default 3).
+# (default ../build), CORE (default 3), BO_CENSUS_KINDS (default 10: how many kinds per
+# workload are printed, and which - a run whose totals do not add up to the kinds shown has
+# kinds below the cut, which is what hid `cmd cs` under the rp-bench row once).
 #
 # Each workload is reported against a unit of work - a frame cycle, or a command-buffer
 # lifecycle - so the number reads as "objects per frame".  A total that equals the warmup
@@ -96,7 +98,7 @@ for sel in "${sels[@]}"; do
         "$label" "$total_new" "$total_close" "$unit" "$per" "$units"
 
     # The kinds that churn, most first, so a candidate has a name attached to it.
-    grep -E '^bo-census:   ' "$out" | head -6 | sed 's/^bo-census: /      /'
+    grep -E '^bo-census:   ' "$out" | head -${BO_CENSUS_KINDS:-10} | sed 's/^bo-census: /      /'
     echo
 done
 
