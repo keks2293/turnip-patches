@@ -2161,8 +2161,12 @@ Priced: `results/stack-0089-0090-composition.log`.  Stacked arm `trees/cand-0089
 - Mechanism counted: 1 152 created-and-destroyed pipelines need 9 GEM objects in the whole process on the
   stack (all pool objects) - `pipeline_draw_state_block` 1 152 -> 0, `pipeline_suballoc` 32 -> 7.
 - Gates on the stack: rp-bench command streams byte-identical to p78 (shapes 0, 2, 5: 8/8, 8/8, 9/9), probe
-  battery identical to the p78 arm (27 of 28, the known sparse-unbind flake).  CTS 953 and a pinned-clock
-  frame pair were run per half, not on the stack; run them before shipping the pair as one thing.
+  battery identical to the p78 arm (27 of 28, the known sparse-unbind flake), a pinned-clock frame pair at
+  -312 ns against a 1 094 ns floor with 12/12 runs at the top pstate, and all 17 recording kinds of
+  `a740-cmd-cost-bench` inside their own floors except `renderpass_dynamic` at +9.15 against a 5.2 ns floor -
+  re-taken alone that kind is -41.6 against a 67.8 ns floor (8/10 negative) and the same library against
+  itself moves -14.25 inside 52.1, so its noise is tens of ns and the +9.15 was drift.  CTS 953 was run per
+  half, not on the stack; run it before shipping the pair as one thing.
 
 ## Lead: SIMULTANEOUS_USE changes the render path (A740, 2026-12-11)
 

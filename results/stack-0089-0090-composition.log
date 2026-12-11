@@ -72,10 +72,21 @@ sec. 1.
 - `scripts/probe-battery.sh` on the stack: PASS=27 of 28, and the per-probe file is identical to the p78
   arm's (`results/raw/battery-0089-0090.txt` vs `results/raw/battery-0090-p78.txt`), the one failure the
   known `a740-sparse-unbind-probe` flake.
-- Not re-run on the stack: the CTS 953 list and a pinned-clock GPU pair.  Each half passed CTS 953 with no
-  shared-case status changes and no GPU movement, and the frame paths are untouched by both, so the stack's
-  CTS belongs to the ship decision rather than to the composition question.  Say so before shipping the
-  pair as one thing.
+- No GPU movement on a frame: `scripts/run-ab-bench.sh` with `scripts/gpu-clock-pin.sh on` (restored after),
+  rp-bench 64 cycles, 6 rounds, p78 against the stack: 687 994.0 -> 687 682.0 ns (-312 ns, -0.05%) against
+  a 1 094 ns floor, 12 of 12 runs at the top pstate with `below_top_pct=0.0`.
+  Raw: `results/raw/rp-ab-0089-0090-pinned/`.
+- No movement on the recording paths: `scripts/run-cmd-cost-ab.sh` over all 17 kinds of
+  `tests/a740-cmd-cost-bench.c`, p78 against the stack, 6 rounds: every kind's median-of-per-round-deltas
+  inside its own base minmax except `renderpass_dynamic` (+9.15 against a 5.2 ns minmax, 4 of 6 rounds
+  positive).  That kind re-measured alone at 10 rounds: -41.6 ns against a 67.8 ns base minmax, 8 of 10
+  rounds negative, and the same library against itself on that kind gives -14.25 inside a 52.1 ns minmax -
+  the kind's own noise is tens of ns, so the +9.15 was drift, not the stack.
+  Raw: `results/raw/stack-0089-0090/ab-cmdcost-family.txt`, `ab-renderpass-dynamic-{cand,self}.txt`.
+- Not re-run on the stack: the CTS 953 list.  Each half passed CTS 953 with no shared-case status changes
+  (`results/pipe-create-no-bo-0089.log`, `results/pipe-suballoc-cache-0090.log`), and the frame paths are
+  untouched by both, so the stack's CTS belongs to the ship decision rather than to the composition
+  question.  Say so before shipping the pair as one thing.
 - `git apply` of the 0090 patch onto `9f18eab229` needed no fuzz; the two hunks touch disjoint files
   (`tu_cmd_buffer.cc` for 0089, `tu_suballoc.{cc,h}` + `tu_device.cc` for 0090).
 
@@ -98,3 +109,13 @@ sec. 1.
     # the whole thing against the ship line, both shapes
     ... BASE_ICD=out/p78/freedreno_icd.hostout.json ... PC_PIPELINES=128 PC_REPEATS=9 ROUNDS=6
     ... BASE_ICD=out/p78/freedreno_icd.hostout.json ... PC_PIPELINES=1500 PC_REPEATS=3 ROUNDS=4
+    # the frame gate on the stack, with the clock rule
+    scripts/gpu-clock-pin.sh on
+    BENCH=../build/a740-rp-bench BASE_ICD=out/p78/freedreno_icd.hostout.json \
+    CAND_ICD=out/cand-0089-0090/freedreno_icd.hostout.json RP_CYCLES=64 ROUNDS=6 scripts/run-ab-bench.sh
+    scripts/gpu-clock-pin.sh off
+    # the one cmd-cost kind that read outside its floor, re-taken alone and with a drift control
+    BENCH=../build/a740-cmd-cost-bench BASE_ICD=out/p78/freedreno_icd.hostout.json \
+    CAND_ICD=out/cand-0089-0090/freedreno_icd.hostout.json CCB_KIND=renderpass_dynamic ROUNDS=10 \
+      scripts/run-cmd-cost-ab.sh
+    ... CAND_ICD=out/p78/freedreno_icd.hostout.json ...   # same library both sides
