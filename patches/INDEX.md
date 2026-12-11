@@ -8,7 +8,7 @@ column: this table is a map, not a summary.
 
 - `patches/*.patch` (50) - the release set, applied in the order of
   `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries.
-- `patches/candidate/` (17) - measured, not shipped, in no release.
+- `patches/candidate/` (18) - measured, not shipped, in no release.
 - `patches/diag/` (33) - instrumented builds that prove a hypothesis or
   price a mechanism. Index and verdicts: `patches/diag/README.md`.
 - `patches/armada/` (4) - device-image patches, substituted into the
@@ -129,6 +129,7 @@ the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 | **0076-turnip-query-wait-sleep** | wait_for_available() polled the availability bit with no delay and no sleep until a five second | n/a | `08f2049767a`; — | `results/query-wait-spin-0076.log` `tests/a740-query-wait-spin-probe.c` |
 | **0078-turnip-draw-state-noop-groups** | Draw state entries that cannot change the group table | n/a | `9c5eee34b0b`; — | `results/draw-state-noop-0078.log` `results/draw-state-shader-groups-0079.log` |
 | **0079-turnip-draw-state-shader-groups** | Draw state entries for shader stages a pipeline has no shader for | n/a | `64682bfea6`; — | `results/draw-state-shader-groups-0079.log` |
+| **0088-turnip-rp-identity-hash-memo** | An RP identity hash is memoised per command buffer | n/a | `fc650e50e8`; 0073 and 0086 remove whole calls to this path (a draw-free pass and an unsampled pass never build a key), so they bound what this memo can reach; 0083 sits in… | `results/rp-key-memo-0088.log` |
 
 A candidate that names another line is a file kept as it was measured: that commit is the tree it was written against, so the `applies onto the base` column is the answer to "what has to happen before this can be measured again" - most of them need nothing beyond a prefix of the release set, and the one marked `not on this base` needs its hunks redone.
 
@@ -171,7 +172,7 @@ gap is a decision:
   checks. They were built into `27.0.0-devel-android-p67` and withdrawn from the
   recipes on 2026-12-07: no measured difference (docs/a740-safety-review-2026-12-07.md).
   `patches/android/0902`, which is upstream cross-build fixes only, stays.
-- The next free number is `0088` (the highest in use, `0087`).
+- The next free number is `0089` (the highest in use, `0088`).
 
 `patches/diag/` numbers are a separate series and may repeat a release number -
 `0028-`, `0029-` and `0031-` each name two diagnostic files - because nothing orders

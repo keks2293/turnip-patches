@@ -1,0 +1,163 @@
+# The rp_key hash, memoised per command buffer (A740, 2026-12-11)
+
+Question taken from the open list in `docs/a740-driver-optimization-backlog.md` (the section
+following 0083): the per-pass autotune region still costs ~450 ns and one of its named parts is
+"the `rp_key` rebuild (130-160 ns)".  Can that part be taken?  Answered with counters, an in-driver
+window map, and four paired runs.  Candidate:
+`patches/candidate/0088-turnip-rp-identity-hash-memo.patch` (not shipped).
+
+## What was built
+
+`0088` caches the unsalted identity hash per command buffer.  `generate_rp_key()` splits into
+`rp_key_hash()` - pack the attachment array, `XXH3_64bits`, and remember what it was computed from -
+and the instance-map code, which is left exactly as it was.  The memo compares values, not pointers:
+the framebuffer's three extents, and per attachment the image id, the view offset and the pass' four
+load/store flags, because dynamic rendering reuses one pass and framebuffer object across begins and
+rewrites those fields.  The salt is deliberately not memoised - it is a counter per hash inside the
+batch, so every instance of an identity in one command buffer still gets its own key and the keys,
+the histories and the packets are what they were.  Passes with more than 8 attachments skip the memo;
+`TU_DEBUG=no_rp_key_memo` (bit 46) turns it off, so one `.so` carries both arms.
+
+Candidate tree `trees/cand-0088` @ `ed54e7084f4` (branch `cand-0088` off `fc650e50e8b`, the p78
+line), built as `git-ed54e7084f`, library `d3c420ac88d15d17c68bb7afccf90bcd6cca0d113b5191447be469677bf86bc9`.
+Instrumented twin `trees/diag-0088-count` (same base + counters, then + region windows, then + the
+memo with hit counters): libraries `77ec6615e7907b60e1d1629e91c7b5df1c64ae937dee59da463aee4219b0ed4a`,
+`460b8e2015bb4aeed778f8fe889e009f3349cb4395bd8d441d0dde3c418342c3`,
+`931af1a6bb72b95c7b88f7a1d891d4f5744907bf068499cd1cd2848085641c4f`.
+
+## 1. Who calls it, and how often (diag twin, p78 code, no memo)
+
+    vehicle                                  calls  mode_calls  mode_key  entry  map_hit map_miss salted
+    a740-rp-bench shape 0, 3 cycles             20          20        20      0       0        20      0
+    a740-rp-bench shape 2, 3 cycles              4           4         4      0       0         4      0
+    a740-rp-bench shape 5, 3 cycles             64          64        64     32       0        64      0
+    a740-rp-bench shape 5, 10 cycles           176         176       176     88       0       176      0
+    cmd-cost kind=renderpass_draws             180         180       180      0     171         9    171
+    cmd-cost kind=draw_bind_pipeline             9          18         9      0       0         9      0
+    cmd-cost kinds renderpass, renderpass_big,
+         renderpass_dynamic, set_viewport,
+         push_constants, clear, dispatch          0           -         -      -       -         -      -
+
+Reading, before any price:
+
+- One key per tuned pass, not one per draw.  `use_sysmem_rendering()` returns early once
+  `cmd->state.rp.disable_gmem` is set, so the later draws of a pass do not ask again; that is why
+  `draw_bind_pipeline` shows `mode_calls=18` and only `mode_key=9`.
+- rp-bench never hits the instance map (`map_miss` = every call): its identities differ by
+  construction (`RP_SHAPE=5` is built out of distinct attachment images), so every call inserts a
+  fresh node in `batch->all_renderpasses` and nothing is ever salted.
+- `renderpass_draws` is the opposite: one identity per command buffer, so 171 of 180 calls hit and
+  get salted, and only 9 insert.
+- Half of the census's kinds never reach the autotuner at all, which makes them free controls.
+
+## 2. What the region is made of (same twin, clock windows, pair cost 66-87 ns subtracted)
+
+    vehicle                        key      pack      map    hist    entry     est
+    rp-bench shape 5, 30 cycles   494.1     21.6    142.3   132.2     82.7     5.6
+    rp-bench shape 5, 10 cycles   479.9     37.8    167.4   150.4     79.8     0.5
+    cmd-cost renderpass_draws     430.2     47.6     46.2       -        -       -
+    cmd-cost renderpass_draws, with the memo installed   -6.2     16.9       -        -       -
+
+The `pack` column is the `rp_key` constructor - read the attachment array, pack 16 bytes per
+attachment, `XXH3_64bits` - and installing the memo drives it to zero on `renderpass_draws`, which
+is the mechanism working.  The `map` column is the `all_renderpasses` instance map: it costs 142-167
+ns where every call inserts a node and 17-46 ns where 95% of calls only probe it.
+
+These windows order the parts; they do not measure them absolutely.  `os_time_get_nano()` costs
+66-87 ns for a pair on this host, the same order as the regions being split, and a nested window
+puts two more pairs inside its parent (the `key_self` residual of 275-390 ns is mostly that).  The
+p75 map in `results/autotune-pass-map-p75.log` quoted 130-160 ns for the whole region by
+duplication; `pack + map` here is 66-205 ns, which agrees with it as an ordering.
+
+## 3. Where the memo can hit at all (diag twin with the 0088 code)
+
+    vehicle                        memo hit  memo miss
+    cmd-cost kind=renderpass_draws      179         1
+    cmd-cost kind=draw_bind_pipeline       8         1
+    a740-rp-bench shape 0, 10 cycles       0        55
+    a740-rp-bench shape 5, 10 cycles       0       176
+
+So the memo earns on a command buffer that records the same render pass identity twice, and earns
+nothing where the identities differ - which is what both rp-bench shapes are built out of.
+
+## 4. Price (one `.so`, `out/cand-0088`, base arm with `TU_DEBUG=no_rp_key_memo`, pinned cpu 3, ABBA)
+
+    run   rounds   base_ns   cand_ns   med_delta   base minmax   rounds negative
+    r1        8     1634.1    1558.7      -50.75          67.7                7/8
+    r2        8     1651.0    1562.5      -71.60         166.7                8/8
+    r3       16     1651.0    1573.0      -75.60         184.9               14/16
+    r4       16     1630.2    1571.7      -62.55         171.9               16/16
+    null control, both arms flag-on       +3.90          59.9              mixed
+
+raw: `results/raw/cmd-cost/0088-memo-r1/` .. `0088-memo-r4/`, `0088-null/`, `0088-allkinds/`.
+
+By the rule in `docs/a740-code-audit-2026-12-01.md` 12.6 no single run is a result: every
+`med_delta` sits inside that kind's own min-to-max across rounds.  The case is cumulative: 45 of 48
+rounds negative across four runs, a null control of two identical arms at +3.9 ns with mixed signs,
+a hit counter that says the path ran 179 of 180 times, and an independent window measurement of
+exactly the work removed (`pack` 47.6 ns, and 47.6 x 179/180 = 47 ns is the same order as the
+-50..-76 ns observed).  Real, and small.
+
+The same pair run over every kind, 8 rounds, shows what it does not do:
+
+    kind                    base_ns  cand_ns  med_delta  base minmax   reaches the memo?
+    renderpass_draws         1635.4   1543.0     -76.85          78.0   yes, 179/180
+    renderpass                617.2    614.5      -5.20          33.8   no
+    renderpass_big            614.6    612.0      -1.35          20.9   no
+    renderpass_dynamic        789.0    796.9      +1.30          18.3   no
+    draw_bind_pipeline        487.0    479.1     -10.45          39.1   no (9 keys, 9 misses)
+    set_viewport              205.8    194.0     -10.45          13.0   no
+    push_constants            197.9    187.5      -9.10          10.5   no
+    copy_buffer               153.7    144.5      -1.30          20.8   no
+    clear_color_image         376.4    380.1      +1.30          26.1   no
+    dispatch                  139.4    143.2      +2.50          10.4   no
+    execute_commands           78.2     78.2       0.00          10.4   no
+
+Kinds that never build a key move by up to 10.45 ns, so ~10 ns is this harness's own drift floor on
+this machine, and the `set_viewport` / `push_constants` rows are that floor, not a win.
+
+## 5. Correctness gates on `out/cand-0088`
+
+- `scripts/cs-identity-check.sh`, p78 as base: shapes 0, 2, 5 at 1920x1080, 8/8, 8/8, 9/9 dumps
+  byte-identical (`results/raw/cs-id-0088/`).  The keys, the salts and the history identities are
+  unchanged, which is what the patch claims, so this is the gate that matters most here.
+- `scripts/probe-battery.sh`: PASS=27 of 28 (`results/raw/probe-battery-cand-0088.log`).  The one
+  exit=1 is `a740-sparse-unbind-probe` taking `VK_INCOMPLETE` from its second
+  `vkEnumeratePhysicalDevices`, the same flake the shipped p77 and p78 bytes reproduce in the same
+  battery (`results/raw/probe-battery-p77-rerun-20261211.log`, `probe-battery-p78-rerun.log`).
+- Vulkan CTS 1.4.7, the curated 953-case list: 572 Pass / 0 Failed / 381 NotSupported, and
+  `scripts/summarize-cts.py --baseline results/raw/cts-953-p78/p78-953.qpa` reports no shared-case
+  status changes (`results/raw/cts-953-cand-0088/`).
+- `git apply --check` against `trees/release-27.0.0-p78`: clean.  Cost the patch adds: one 160-byte
+  memo per command buffer, inside `tu_autotune::cmd_buf_ctx`, no per-pipeline or per-pass memory.
+
+## 6. Verdict
+
+Kept as a candidate, not shipped, and not part of `27.0.0-devel-p78`.  The saving is real but lives
+in a narrow place - a command buffer that records the same render pass identity twice - and on the
+vehicle that reaches it the number never clears that vehicle's own spread.  Against the p78 line it
+is a free ~50-76 ns per pass on one synthetic kind and nothing anywhere else.  What would change
+that is a client trace with repeated identical passes per command buffer, which this machine does not
+have; the counters say the rp-bench shapes cannot show it even in principle.
+
+The other half of the region, the instance map, stays unpursued on numbers: it costs 142-167 ns
+where every call is a fresh `std::unordered_map` insert (both rp-bench shapes) and 17-46 ns where
+calls mostly probe (`renderpass_draws`, the only kind priceable here), so a cheaper container would
+pay exactly where it cannot be measured and buy nothing where it can.
+
+## 7. What generalises
+
+1. **A memo's ceiling is its hit count.** Three counters answered this in one build: 179/180 on the
+   one kind and 0/176 on the shape that tunes the most.  Read that before pricing anything, and
+   before deciding a lever is worth a line of code.
+2. **A clock window can rank parts but not price them.** On this host a clock pair costs 66-87 ns,
+   the same size as the regions being split, and nesting multiplies it.  Windows say "the map is the
+   big half", paired runs say whether the ship is worth it.
+3. **The bench's construction decides which micro-levers exist.** `RP_SHAPE=5` gives every pass
+   distinct attachments on purpose, so any lever keyed on identity repetition is invisible there;
+   `renderpass_draws` repeats one identity twenty times per command buffer, so it shows only that
+   class.  Neither is a game.  Name the vehicle a number belongs to.
+4. **Kinds the patch cannot reach are the floor.** `set_viewport` and `push_constants` moved by
+   10.45 ns on a pair whose only difference is a flag in the render-pass tuner; that is the drift
+   floor any sub-20 ns claim has to beat, and it disqualifies several historical micro-numbers in
+   this file's own census rows.

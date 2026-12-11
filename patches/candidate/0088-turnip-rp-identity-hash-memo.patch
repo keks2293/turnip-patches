@@ -1,0 +1,191 @@
+An RP identity hash is memoised per command buffer
+
+Building a render pass identity costs more than hashing it looks like: `generate_rp_key()` packs
+the framebuffer extents and, per attachment, the bound view's image id and offset and the pass' four
+load/store flags into a stack array, hashes that with XXH3, then looks the hash up in the batch's
+`all_renderpasses` counter map to salt it.  Inside one command buffer the packed inputs usually do
+not change - `use_sysmem_rendering()` asks once per pass and the next pass of the same shape asks
+again - so keep the last hash and the values it was computed from, in the per-command-buffer
+`cmd_buf_ctx`, and a call that matches all of them takes the stored number.  Values are compared,
+not pointers: dynamic rendering reuses one pass and framebuffer object across begins and rewrites
+exactly those fields.  Passes with more than 8 attachments skip the memo.  The per-instance salt is
+deliberately not memoised - it is a counter per hash inside the batch and each instance of an
+identity needs its own value - so the map lookup, the salt and the resulting keys, histories and
+packets stay byte for byte as they were.  `TU_DEBUG=no_rp_key_memo` (bit 46) rebuilds every hash, so
+one `.so` carries both arms.
+
+What it buys depends entirely on how often a command buffer repeats an identity, and that was counted
+rather than assumed: 179 of 180 calls hit on `a740-cmd-cost-bench` kind `renderpass_draws`, 8 of 9 on
+`draw_bind_pipeline`, and 0 of 176 on `a740-rp-bench` shape 5, whose identities are distinct by
+construction.  Price on the kind that hits, same library with the flag on the base arm, pinned to one
+core, four paired runs: medians -50.75, -71.6, -75.6 and -62.55 ns per command, 45 of 48 rounds
+negative, identical-arms control +3.9 ns; no run's median clears that kind's own min-to-max
+(67.7-184.9 ns), so this is not a result by the house rule, only a consistent one, and it matches the
+47.6 ns an in-driver window measures for exactly the work removed.  Kinds that never build a key move
+by at most 10.45 ns, which is the harness's drift floor.  Command streams byte-identical against p78
+on shapes 0, 2 and 5; CTS 953 unchanged.  Cost: one 160-byte memo per command buffer.
+
+Relations: 0073 and 0086 remove whole calls to this path (a draw-free pass and an unsampled pass
+never build a key), so they bound what this memo can reach; 0083 sits in the same per-pass region.
+Nothing here changes the salt or the key values, so it composes with all three.
+Evidence: results/rp-key-memo-0088.log
+Source base: fc650e50e8 (release-27.0.0-p78).  Built as git-ed54e7084f.
+
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index e93c4717db8..3936192dd7f 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -2153,13 +2153,75 @@ tu_autotune::cmd_buf_ctx::attach_rp_entry(struct tu_device *device,
+    return new_entry.get();
+ }
+ 
++/* The hash half of an RP identity, memoised per command buffer.
++ *
++ * The comparison reads the same fields the hash reads - one indirection per attachment to
++ * the image, then the render pass's own flags - so a hit saves the packing and the hash,
++ * not the reads.  Values are compared rather than pointers because dynamic rendering reuses
++ * one pass and framebuffer object across begins and rewrites those fields.
++ */
++uint64_t
++tu_autotune::cmd_buf_ctx::rp_key_hash(const struct tu_render_pass *pass,
++                                      const struct tu_framebuffer *framebuffer,
++                                      const struct tu_cmd_buffer *cmd)
++{
++   const uint32_t att_count = pass->attachment_count;
++
++   if (TU_DEBUG(NO_RP_KEY_MEMO) || att_count > cmd_buf_ctx::KEY_MEMO_ATTACHMENTS)
++      return rp_key(pass, framebuffer, cmd).hash;
++
++   if (key_memo.valid && key_memo.attachment_count == att_count &&
++       key_memo.width == framebuffer->width && key_memo.height == framebuffer->height &&
++       key_memo.layers == framebuffer->layers) {
++      bool same = true;
++      for (unsigned i = 0; i < att_count; i++) {
++         const struct tu_image_view *view = cmd->state.attachments[i];
++         const struct tu_render_pass_attachment *att = &pass->attachments[i];
++         const cmd_buf_ctx::rp_key_memo::att &m = key_memo.attachments[i];
++
++         if (m.img_id != view->image->id || m.view_offset != view->view.offset ||
++             m.load != att->load || m.store != att->store ||
++             m.load_stencil != att->load_stencil || m.store_stencil != att->store_stencil) {
++            same = false;
++            break;
++         }
++      }
++
++      if (same)
++         return key_memo.hash;
++   }
++
++   uint64_t hash = rp_key(pass, framebuffer, cmd).hash;
++
++   key_memo.valid = true;
++   key_memo.hash = hash;
++   key_memo.width = framebuffer->width;
++   key_memo.height = framebuffer->height;
++   key_memo.layers = framebuffer->layers;
++   key_memo.attachment_count = att_count;
++   for (unsigned i = 0; i < att_count; i++) {
++      const struct tu_image_view *view = cmd->state.attachments[i];
++      const struct tu_render_pass_attachment *att = &pass->attachments[i];
++      cmd_buf_ctx::rp_key_memo::att &m = key_memo.attachments[i];
++
++      m.img_id = view->image->id;
++      m.view_offset = view->view.offset;
++      m.load = att->load;
++      m.store = att->store;
++      m.load_stencil = att->load_stencil;
++      m.store_stencil = att->store_stencil;
++   }
++
++   return hash;
++}
++
+ tu_autotune::rp_key
+ tu_autotune::cmd_buf_ctx::generate_rp_key(const struct tu_render_pass *pass,
+                                           const struct tu_framebuffer *framebuffer,
+                                           const struct tu_cmd_buffer *cmd,
+                                           bool record_instance)
+ {
+-   rp_key key(pass, framebuffer, cmd);
++   rp_key key(rp_key_hash(pass, framebuffer, cmd));
+    /* When nearly identical renderpasses appear multiple times within the same command buffer, we need to generate a
+     * unique hash for each instance to distinguish them. While this approach doesn't address identical renderpasses
+     * across different command buffers, it is good enough in most cases.
+diff --git a/src/freedreno/vulkan/tu_autotune.h b/src/freedreno/vulkan/tu_autotune.h
+index 6b990af5432..5c7c217dab2 100644
+--- a/src/freedreno/vulkan/tu_autotune.h
++++ b/src/freedreno/vulkan/tu_autotune.h
+@@ -309,6 +309,30 @@ struct tu_autotune {
+       /* A batch of all entries from RPs within this CB. */
+       std::shared_ptr<rp_entry_batch> batch;
+ 
++      /* What the last RP identity hash was computed from: every value rp_key's
++       * constructor reads, which is the framebuffer's three extents and, per attachment,
++       * the image id and view offset of the bound view plus the four load/store flags of
++       * the render pass.  A later call that matches all of them hashes to the same number,
++       * so the packing and the hash are skipped.  A render pass created by dynamic
++       * rendering is one object reused across begins with these fields rewritten, so the
++       * values are compared, not the pointers.  The per-instance salt is deliberately not
++       * memoised: it is a counter per hash inside the batch, and every instance of an
++       * identity within one command buffer needs its own value, so the instance map below
++       * is still consulted on every call and the keys stay exactly what they were.
++       */
++      static constexpr uint32_t KEY_MEMO_ATTACHMENTS = 8;
++      struct rp_key_memo {
++         struct att {
++            uint64_t img_id;
++            uint32_t view_offset;
++            bool load, store, load_stencil, store_stencil;
++         };
++         bool valid = false;
++         uint64_t hash = 0;
++         uint32_t width = 0, height = 0, layers = 0, attachment_count = 0;
++         att attachments[KEY_MEMO_ATTACHMENTS];
++      } key_memo;
++
+       /* Creates a new RP entry attached to this CB. */
+       rp_entry *
+       attach_rp_entry(struct tu_device *device, rp_history_handle &&history, config_t config, uint32_t draw_count);
+@@ -326,6 +350,14 @@ struct tu_autotune {
+                              const struct tu_cmd_buffer *cmd,
+                              bool record_instance = true);
+ 
++    private:
++      /* The memoised half of generate_rp_key(): the unsalted identity hash. */
++      uint64_t rp_key_hash(const struct tu_render_pass *pass,
++                           const struct tu_framebuffer *framebuffer,
++                           const struct tu_cmd_buffer *cmd);
++
++    public:
++
+       void snapshot_preempt_data(struct tu_cs *cs);
+ 
+       /* Resets the internal context, should be called when tu_cmd_buffer state has been reset. */
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 3001d7093ad..031a35c8108 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -64,6 +64,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "no_samples_skip", TU_DEBUG_NO_SAMPLES_SKIP },
+    { "no_unsampled_fast", TU_DEBUG_NO_UNSAMPLED_FAST },
+    { "no_pipeline_draw_state", TU_DEBUG_NO_PIPELINE_DRAW_STATE },
++   { "no_rp_key_memo", TU_DEBUG_NO_RP_KEY_MEMO },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index 0c5f83f149f..123d090d740 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -99,6 +99,10 @@ enum tu_debug_flags : uint64_t
+     * 0087 packed it into the pipeline.  The way back from the packed block in tu_cmd_buffer.cc.
+     */
+    TU_DEBUG_NO_PIPELINE_DRAW_STATE     = BITFIELD64_BIT(45),
++   /* Rebuild the render pass identity hash on every call, the way the driver did before it
++    * was memoised per command buffer in tu_autotune.cc.
++    */
++   TU_DEBUG_NO_RP_KEY_MEMO            = BITFIELD64_BIT(46),
+ };
+ 
+ struct tu_env {
