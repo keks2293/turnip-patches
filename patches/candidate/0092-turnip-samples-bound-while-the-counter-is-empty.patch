@@ -1,0 +1,251 @@
+turnip: give the render-mode estimator a bound on samples while its counter is empty
+
+The bandwidth estimator charges a pass that reads its colour attachment back the
+read-modify-write traffic the tiled path keeps on-chip:
+
+    sysmem = S + D          gmem = 11/10 * G + D - C + R
+    C = MIN2(2 * (mean_samples - pixels) * rmw_per_sample, D)
+
+`mean_samples` is an exponential average of a GPU counter read back after submit, and it is the
+only one of those quantities the driver does not hold at record time.  So an identity's first
+instances decide with C = 0, and the pass the credit exists for - a loaded attachment drawn on
+several times per pixel - runs its first three frames in SYSMEM.  Three frames is the whole
+transient: it does not grow with area or with frame length, because the counter's first usable
+read-back lands on frame 4.  Priced at the top pstate on one library, three cycles of a blended
+pass at 1600x900 with the mode the counter later settles on: -119 896 ns, -23.6% gpu.
+
+What a pass' draws can reach is in hand at record time: each draw's scissor clipped to the render
+area, per view, summed over the draws.  Against the counter that bound is exact for the passes
+this substitutes it for - 10 of 10 sampled decisions in eight cells spanning full, half, quarter
+and one-sixteenth coverage - because the counter counts the samples the rasteriser keeps and the
+scissor is what clips them.
+
+It is a bound, not a measurement, so the substitution is applied only where the counter has
+nothing to say (mean_samples == 0), only to a pass that reads the destination (the credit's own
+condition), and never to a pass with a depth or stencil write, because a discarded sample never
+reaches memory and the bound would over-credit: those passes measure SYSMEM faster by 17 813 and
+20 156 ns in the two p2 cells of results/rp-mode-static-prior.log, and +42.6% gpu when GMEM is
+forced onto shape 2.  Assuming the render area instead of reading the scissor is the error this
+form does not make: at one-sixteenth coverage `pixels * drawcall_count` flips every decision
+toward GMEM, and that mode measures +108.1% gpu.
+
+The sum is in hand only where the command buffer owns the render pass instance.  A secondary
+command buffer that records draws into an instance begun elsewhere has no framebuffer and no
+render areas of its own, and reading through that pointer is what
+dEQP-VK.renderpasses.dynamic_rendering.partial_secondary_cmd_buff.local_read.mapping_not_affecting_blend_state
+found: deqp-vk segfaulted in tu6_draw_common on the first revision of this patch.  The bound is
+therefore gated on cmd->state.framebuffer, and the whole partial_secondary_cmd_buff.local_read
+family then runs 41 Pass / 0 Fail / 4 NotSupported.
+
+Once the counter answers, it answers: the bound is never used again for that identity, so there
+is no new steady-state decision and no new transition, and no packet changes after the transient.
+TU_DEBUG=no_static_samples takes the previous cold answer on the same library, which is the arm
+an A/B needs.
+
+Generated-by: LLM
+
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index e93c4717db8..3d1a157bafd 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -1308,8 +1308,45 @@ struct tu_autotune::rp_history {
+          uint64_t sysmem_bandwidth = static_cast<uint64_t>(pass->sysmem_bandwidth_per_pixel) * pass_pixel_count;
+          uint64_t gmem_bandwidth = static_cast<uint64_t>(pass->gmem_bandwidth_per_pixel) * pass_pixel_count;
+ 
++         /* The counter's value is the only input this model does not have at record time, so an
++          * identity's first instances decide with `mean_samples` at 0: the credit C is 0 and the
++          * pass that repeats a loaded attachment several times per pixel - the case the credit
++          * exists for - goes to SYSMEM for its first three frames.  That transient is exactly
++          * three frames per identity, independent of area and of frame length, and the whole
++          * three-frame run measured against the mode the counter later settles on is
++          * -119 896 ns (-23.6%) at 1600x900 (results/rp-cold-samples-bound-0092.log).
++          *
++          * What a pass' draws can cover is in hand here: the sum of their scissors clipped to the
++          * render area, recorded per draw in tu_cmd_buffer.cc.  Against the counter that bound is
++          * exact for the passes it is used for, in 10 of 10 sampled decisions of eight cells
++          * spanning full, half, quarter and one-sixteenth coverage
++          * (results/raw/rp-bench/coverage-census-diag0040/census.txt), because the counter counts
++          * the samples the rasteriser keeps and the scissor is what clips them.
++          *
++          * It is a bound, not a measurement, and two of its over-credits are measured, which is
++          * why the test is as narrow as it is:
++          *
++          *   - a depth or stencil write discards samples: the two p2 cells of
++          *     results/rp-mode-static-prior.log answer SYSMEM faster by 17 813 and 20 156 ns once
++          *     the depth test kills the samples, and shape 2 measured at the top pstate is
++          *     +42.6% gpu when GMEM is forced on it.  `draw_writes_ds` excludes those passes.
++          *   - geometry smaller than the scissor samples fewer pixels than the bound says: at
++          *     one-sixteenth coverage the credit built from `pixels * drawcall_count` flips every
++          *     decision toward GMEM and that mode costs +108.1% gpu
++          *     (results/rp-coverage-static-prior.log).  The scissor sum does not carry that error,
++          *     because it reads the clip rather than assuming the area, but the driver cannot see
++          *     the geometry, so the substitution stays where the counter has nothing to say and
++          *     TU_DEBUG=no_static_samples takes the previous answer on the same library.
++          */
++         uint64_t credited_samples = mean_samples;
++         if (credited_samples == 0 && !TU_DEBUG(NO_STATIC_SAMPLES) &&
++             rp_state->drawcall_rmw_bandwidth_per_sample_sum > 0 &&
++             !rp_state->draw_writes_ds &&
++             rp_state->draw_cover_pixels > pass_pixel_count)
++            credited_samples = rp_state->draw_cover_pixels;
++
+          uint64_t total_draw_call_bandwidth = 0;
+-         if (rp_state->drawcall_count && mean_samples > 0.0) {
++         if (rp_state->drawcall_count && credited_samples > 0.0) {
+             /* The total draw call bandwidth is estimated as the average samples (collected via tracking samples passed
+              * within the CS) multiplied by the drawcall bandwidth per sample, divided by the amount of draw calls.
+              *
+@@ -1317,7 +1354,8 @@ struct tu_autotune::rp_history {
+              * is used to determine whether to use SYSMEM or GMEM.
+              */
+             total_draw_call_bandwidth =
+-               (mean_samples * rp_state->drawcall_bandwidth_per_sample_sum) / rp_state->drawcall_count;
++               (credited_samples * rp_state->drawcall_bandwidth_per_sample_sum) /
++               rp_state->drawcall_count;
+          }
+ 
+          /* Drawcalls access the memory in SYSMEM rendering (ignoring CCU). */
+@@ -1374,11 +1412,11 @@ struct tu_autotune::rp_history {
+           */
+          uint64_t coalesced_rmw_bandwidth = 0;
+          if (credit_rmw) {
+-            if (rp_state->drawcall_count && mean_samples > pass_pixel_count) {
++            if (rp_state->drawcall_count && credited_samples > pass_pixel_count) {
+                const uint64_t rmw_bandwidth_per_sample =
+                   rp_state->drawcall_rmw_bandwidth_per_sample_sum /
+                   rp_state->drawcall_count;
+-               const uint64_t repeated_samples = mean_samples - pass_pixel_count;
++               const uint64_t repeated_samples = credited_samples - pass_pixel_count;
+                coalesced_rmw_bandwidth =
+                   MIN2(2 * repeated_samples * rmw_bandwidth_per_sample,
+                        total_draw_call_bandwidth);
+@@ -1444,12 +1482,13 @@ struct tu_autotune::rp_history {
+          UNUSED const VkExtent2D &extent = cmd_state->render_areas[0].extent;
+          at_log_bandwidth_h(
+             "%" PRIu32 " selecting %s\n"
+-            "   mean_samples=%" PRIu64 ", draw_bandwidth_per_sample=%.2f, total_draw_call_bandwidth=%" PRIu64
++            "   mean_samples=%" PRIu64 ", credited_samples=%" PRIu64 ", draw_bandwidth_per_sample=%.2f, total_draw_call_bandwidth=%" PRIu64
+             ", render_areas[0]=%" PRIu32 "x%" PRIu32 ", sysmem_bandwidth_per_pixel=%" PRIu32
+             ", gmem_bandwidth_per_pixel=%" PRIu32 ", sysmem_bandwidth=%" PRIu64 ", gmem_bandwidth=%" PRIu64
+             ", vsc_tile_count=%" PRIu32 ", tile_replay_bandwidth=%" PRIu64
+             ", coalesced_rmw_bandwidth=%" PRIu64 ", rmw_bandwidth_per_sample=%" PRIu32,
+             hash, rp_state->drawcall_count, render_mode_str(mode), mean_samples,
++            credited_samples,
+             static_cast<float>(rp_state->drawcall_bandwidth_per_sample_sum) / rp_state->drawcall_count,
+             total_draw_call_bandwidth,
+             extent.width, extent.height, pass->sysmem_bandwidth_per_pixel, pass->gmem_bandwidth_per_pixel,
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 258532d460e..e126091a2c8 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -8970,6 +8970,55 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+    /* Fill draw stats for autotuner */
+    rp->drawcall_count++;
+ 
++   /* A sample discarded by a depth or stencil write never reaches memory, so the coverage bound
++    * below over-credits the pass this marks; the estimator reads the bit and keeps out.
++    */
++   if (cmd->vk.dynamic_graphics_state.ds.depth.write_enable ||
++       cmd->vk.dynamic_graphics_state.ds.stencil.front.write_mask ||
++       cmd->vk.dynamic_graphics_state.ds.stencil.back.write_mask)
++      rp->draw_writes_ds = true;
++
++   if ((cmd->state.bandwidth.color_rmw_bandwidth_per_sample ||
++        rp->drawcall_rmw_bandwidth_per_sample_sum) &&
++       cmd->state.framebuffer) {
++      /* Only for a pass that reads the destination, which is the only pass the credit exists
++       * for: a pass that never blends adds nothing here and is answered without it.  The view
++       * and layer convention is the model's own (tu_autotune.cc), so a draw whose scissor is the
++       * whole render area adds exactly pass_pixel_count.
++       *
++       * `cmd->state.framebuffer` is the gate that keeps this out of a secondary command buffer
++       * which records draws into a render pass instance begun by someone else: that command
++       * buffer has no framebuffer and no render areas of its own (see tu_CmdBeginRenderPass2 and
++       * tu_setup_dynamic_inheritance), so the quantity is not in hand there and the bound is
++       * simply not taken.
++       */
++      const struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
++      const bool per_layer = cmd->state.per_layer_render_area;
++      const unsigned views = per_layer ? cmd->state.pass->num_views : 1u;
++      const unsigned layer_mult =
++         per_layer ? 1u : MAX2(cmd->state.pass->num_views, cmd->state.framebuffer->layers);
++      uint64_t covered = 0;
++      for (unsigned v = 0; v < views; v++) {
++         const VkRect2D area = cmd->state.render_areas[v];
++         const int32_t ax1 = area.offset.x + (int32_t) area.extent.width;
++         const int32_t ay1 = area.offset.y + (int32_t) area.extent.height;
++         uint64_t view = 0;
++         for (unsigned i = 0; i < dyn->vp.scissor_count; i++) {
++            const VkRect2D s = dyn->vp.scissors[i];
++            const int32_t x0 = MAX2(area.offset.x, s.offset.x);
++            const int32_t y0 = MAX2(area.offset.y, s.offset.y);
++            const int32_t x1 = MIN2(ax1, s.offset.x + (int32_t) s.extent.width);
++            const int32_t y1 = MIN2(ay1, s.offset.y + (int32_t) s.extent.height);
++            if (x1 > x0 && y1 > y0)
++               view += (uint64_t) (x1 - x0) * (uint64_t) (y1 - y0);
++         }
++         if (dyn->vp.scissor_count == 0)
++            view = (uint64_t) area.extent.width * area.extent.height;
++         covered += MIN2(view, (uint64_t) area.extent.width * area.extent.height);
++      }
++      rp->draw_cover_pixels += covered * layer_mult;
++   }
++
+    rp->drawcall_bandwidth_per_sample_sum +=
+       cmd->state.bandwidth.color_bandwidth_per_sample;
+    rp->drawcall_rmw_bandwidth_per_sample_sum +=
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index daecbdd11dd..dcede973a0e 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -361,6 +361,21 @@ struct tu_render_pass_state
+ 
+    uint32_t drawcall_count;
+ 
++   /* What the draws of this pass instance could write, summed over the draws: each draw's
++    * scissor clipped to the render area, times the number of views the pass renders.  The
++    * render-mode estimator's one measured input is the samples counter, whose value only
++    * arrives after submit, so an identity's first instances decide without it; this is the
++    * quantity the estimator can substitute there, and tu_autotune.cc says what it is worth and
++    * where it is only an upper bound.
++    */
++   uint64_t draw_cover_pixels;
++
++   /* Whether any draw of this pass instance writes depth or stencil.  A sample a depth or
++    * stencil write discards never reaches memory, so the bound above over-credits exactly the
++    * passes this bit marks, and the estimator keeps out of them.
++    */
++   bool draw_writes_ds;
++
+    /* A calculated "draw cost" value for renderpass, which tries to
+     * estimate the bandwidth-per-sample of all the draws according
+     * to:
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 3001d7093ad..8d69472cf04 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -64,6 +64,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "no_samples_skip", TU_DEBUG_NO_SAMPLES_SKIP },
+    { "no_unsampled_fast", TU_DEBUG_NO_UNSAMPLED_FAST },
+    { "no_pipeline_draw_state", TU_DEBUG_NO_PIPELINE_DRAW_STATE },
++   { "no_static_samples", TU_DEBUG_NO_STATIC_SAMPLES },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index 0c5f83f149f..a1a9cb5d045 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -99,6 +99,12 @@ enum tu_debug_flags : uint64_t
+     * 0087 packed it into the pipeline.  The way back from the packed block in tu_cmd_buffer.cc.
+     */
+    TU_DEBUG_NO_PIPELINE_DRAW_STATE     = BITFIELD64_BIT(45),
++   /* Take the render-mode estimator's cold answer from the samples counter alone, as before
++    * 0092: no substitution of the pass' scissor-area sum for a counter that has not arrived
++    * yet.  The way back from the bound in tu_autotune.cc, and the arm an A/B needs to compare
++    * the two on one library.
++    */
++   TU_DEBUG_NO_STATIC_SAMPLES          = BITFIELD64_BIT(46),
+ };
+ 
+ struct tu_env {

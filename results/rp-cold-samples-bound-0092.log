@@ -1,0 +1,166 @@
+Candidate 0092: a bound on samples for the frames where the samples counter is still empty (2026-12-12)
+
+Question
+--------------------------------------------------------------------------------
+The render-mode estimator charges a pass that reads its colour attachment back the read-modify-write
+traffic the tiled path keeps on-chip:
+
+    sysmem = S_pp*pixels + D
+    gmem   = 11/10*G_pp*pixels + D - C + R,   C = MIN2(2*(mean_samples - pixels)*rmw_cpp, D)
+
+`mean_samples` is the exponential average of a GPU counter read back after submit, and it is the only
+one of those quantities the driver does not have at record time.  So an identity's first instances
+decide with C = 0.  `results/rp-mode-startup-transient.log` measured how long that lasts: three
+decisions, independent of area and of frame length, because the counter's first usable read-back lands
+on the fourth decision.  `results/rp-coverage-static-prior.log` then closed the cheap form of fixing it
+- substituting `pixels * drawcall_count` - because that over-credits any pass whose draws do not fill
+the render area, and the direction of the error (toward GMEM) measures +108.1% gpu on a pass with 1/16
+coverage.
+
+Candidate 0092 substitutes the other quantity: the sum over the pass' draws of their scissor clipped to
+the render area, per view, which that census showed matches the counter in 10 of 10 sampled decisions of
+all eight cells.  It applies it only where the counter has nothing to say (`mean_samples == 0`), only to
+a pass that reads the destination (the credit's own condition), never to a pass with a depth or stencil
+write, and never when the bound is not above the render area.  This record asks: does the substitution
+fire where intended and nowhere else, what does it buy, what does it change in the command stream, and
+does it survive the render-pass CTS family?
+
+Patch and libraries
+--------------------------------------------------------------------------------
+`patches/candidate/0092-turnip-samples-bound-while-the-counter-is-empty.patch`, tree `trees/cand-0092`
+@ `f4134f19ecd`, branched from the shipped p79 tip `7194f5261b1`.  Three files: two per-pass fields in
+`tu_cmd_buffer.h`, their update in `tu6_draw_common`, the substitution and its `credited_samples` name in
+`tu_autotune.cc`.  `TU_DEBUG=no_static_samples` (bit 46) returns the previous cold answer on the same
+library, which is the arm an A/B needs.
+
+Two libraries were measured.  The first (`out/cand-0092`, sha256 `1e9f5af890a8`, identity
+`git-637e3855df`) lacked one gate and crashed the CTS run described in section 4; it is reported because
+its numbers are in `results/raw/rp-bench/cold-*` and warm-* directories.  The shipped candidate is the
+second (`out/cand-0092`, sha256 `2f9dbc403865`, identity `git-8b213bfb55`, which differs from
+`f4134f19ecd` only in commit text).  A third build, the same tree plus the single compile-time flag
+`TU_AUTOTUNE_DEBUG_LOG_BANDWIDTH=1` (`out/cand-0092-log`, sha256 `31f4a9ed0e56`, identity
+`git-f4134f19ec`), produces the decision lines of section 1 and ships nowhere.
+
+1. The gate does what the design says, on the decision line
+--------------------------------------------------------------------------------
+`results/raw/rp-mode/0092-credited-samples.log`, from the log build, 1600x900, `RP_DRAWS=8`,
+`RP_CYCLES=3` (so every decision shown is a transient one):
+
+| cell | decisions | `credited_samples == 0` | SYSMEM | GMEM |
+|---|---:|---:|---:|---:|
+| shape 3 (blended, attachment loaded, no depth attachment), cover 0 | 4 | 0 | 0 | 4 |
+| shape 3, `RP_COVER_H=56` (1/16 coverage) | 4 | 3 | 4 | 0 |
+| shape 2 (depth-tested, depth-writing) | 4 | 4 | 4 | 0 |
+| shape 5 (mixed, depth pass and blended pass) | 64 | 32 | 32 | 32 |
+
+The lines themselves carry the arithmetic.  Shape 3 at full coverage reads `mean_samples=0,
+credited_samples=11520000, coalesced_rmw_bandwidth=80640000, selecting GMEM`: the bound is
+1600*900*8 = the scissor sum, and the shipped answer for that same decision is SYSMEM while the
+counter's answer from decision 4 on is GMEM.  At `RP_COVER_H=56` the bound (716 800) is below
+`pass_pixel_count` (1 440 000), so `credited_samples=0`, `coalesced_rmw_bandwidth=0` and the cold answer
+equals the counter's later answer.  Shape 2 shows `credited_samples=0` in all four decisions - the
+`draw_writes_ds` gate.  Shape 5's 64 decisions split exactly in two: the depth passes get nothing, the
+blended passes get the credit.  At decision 4 of every cell `credited_samples == mean_samples`, so once
+the counter answers, the bound is not used again.
+
+2. What it buys, at the pinned top pstate
+--------------------------------------------------------------------------------
+`scripts/run-rp-bench-ab.sh` (ABBA, `ROUNDS=5`) with `scripts/gpu-clock-pin.sh` (`min_freq` 220000000
+-> 680000000, restored after); every run of both series reports `gpu_clock dominant_mhz=680 top_mhz=680
+below_top_pct=0.00`.  1600x900, `RP_DRAWS=8`.  `RP_CYCLES=3` is the whole transient; 24 cycles is the
+steady state.  Raw: `results/raw/rp-bench/{cold-s3-cover0-f2,cold-s3-cover56-f2,cold-s2-unlicensed-f2,
+cold-s5-mixed-f2,warm-s3-cover0-f2,knob-s3-cover0-f2}` (fixed library) and the same names without `-f2`
+(first library).
+
+| cell | arms | fixed library gpu_ns | spread | first library gpu_ns | spread |
+|---|---|---|---|---|---|
+| cold, shape 3, cover 0 | p79 -> 0092 | 526 614 -> **388 020** (-138 594 = **-26.3%**) | 65 156 / 8 593 | 498 906 -> 388 020 (-22.2%) | 42 553 / 9 531 |
+| cold, shape 3, cover 56 | p79 -> 0092 | 38 645 -> 43 854 (+13.5%) | 7 656 / 11 979 | 35 364 -> 35 312 (-0.1%) | 9 688 / 7 812 |
+| cold, shape 2 (depth write) | p79 -> 0092 | 158 124 -> 158 124 (+0 = +0.0%) | 2 083 / 573 | 158 124 -> 157 916 (-0.1%) | 729 / 416 |
+| cold, shape 5 (mixed) | p79 -> 0092 | 6 787 604 -> **5 601 718** (-1 185 886 = **-17.5%**) | 153 333 / 6 667 | 6 785 051 -> 5 600 572 (-17.5%) | 168 021 / 11 093 |
+| 24 cycles, shape 3, cover 0 | p79 -> 0092 | 387 499 -> 387 395 (-0.0%) | 261 / 104 | 387 447 -> 387 447 (+0) | 208 / 208 |
+| cold, shape 3, cover 0 | 0092 -> 0092 `no_static_samples` | 387 708 -> 492 135 (**+104 427 = +26.9% for turning the bound off**) | 10 261 / 14 479 | 387 968 -> 502 656 (+29.6%) | 10 469 / 19 688 |
+
+The control rows are the load-bearing ones.  At 1/16 coverage the candidate does not change the mode, and
+its +13.5% sits inside the two spreads (5 209 against spreads of 7 656 and 11 979, and the same cell on
+the first library read -0.1%) - it is noise, and the decision line of section 1 says the mode never
+moved.  At a depth-writing pass the two medians are the same number.  In the steady state they are the
+same number again.  The last row is the effect measured on one library with the knob as the only
+difference.
+
+The transient priced without any candidate, on `out/p79` alone, by forcing the mode the counter settles
+on: `results/raw/rp-bench/cold-s3-cover0-p79` gpu 507 968 (58 073) -> 388 072 (8 802) = -119 896 =
+-23.6%, repeated as `cold-s5-p79` (name kept as recorded; that run used `RP_SHAPE=3` because the script
+left it exported) at 511 197 (78 020) -> 387 760 (7 605) = -24.1%.  Its negative control is
+`cold-s2-p79`, shape 2 with GMEM forced onto the depth-tested pass: 157 968 (833) -> 225 208 (15 729) =
+**+42.6%**, which is why `draw_writes_ds` keeps out of those passes.  Four independent measurements of
+the same effect - forced mode, candidate against shipped on two libraries, and the knob on one library -
+land between -22.2% and -26.9%.
+
+Record-side cost: `record_ns` for the candidate is within the baseline spread in every cell (for example
+17 760 vs 18 333 at cold shape 3, 13 750 vs 12 812 in the steady cell), so the per-draw scissor sum is
+not measurable next to the pass it runs in.
+
+3. The command stream: nothing changes except the transient's mode
+--------------------------------------------------------------------------------
+`scripts/cs-identity-check.sh` (RD dumps per submit, byte comparison after gunzip), 1600x900,
+`RP_CYCLES=8`, `RP_DRAWS=8`:
+
+  - p79 against 0092, shape 2: **10/10 dumps byte-identical** - the gate never fires on a depth-writing
+    pass, so the stream does not move at all.
+  - p79 against 0092, shape 3: 2/10 identical.  The three cold submits differ in size (205 336 ->
+    213 576, the GMEM stream is longer), and the seven steady submits are the **same length** with 192
+    differing bytes each.  Read as dwords (`scripts/rd-dword-diff.sh`, added with this record), those
+    differences are relocated addresses shifted by the cold frames' different allocation: the same values
+    and the same deltas repeat in every submit - `03394080 -> 03393080` (-4096), `032d0600 ->
+    032d2600` (+8192), `032f1000 -> 032d0000` (-135168).  No packet appears, disappears or changes opcode
+    after the transient.
+  - 0092 with `TU_DEBUG=no_static_samples` against itself: **shape 3 10/10, shape 5 11/11, shape 2 10/10,
+    shape 0 10/10 byte-identical** - the dump is deterministic, so the previous bullet's differences are
+    the cold decision and not measurement.
+  - 0092 with `TU_DEBUG=no_static_samples` against p79 (fixed library, same four shapes): also 10/10,
+    11/11, 10/10, 10/10.  With the substitution switched off, the added code - two fields, their per-draw
+    update, the model test - emits nothing at all.
+
+4. Correctness: one crash found and fixed, then the render-pass family green
+--------------------------------------------------------------------------------
+The first library was run against `dEQP-VK.renderpasses*` and `dEQP-VK.dynamic_rendering.*` and died at
+case 12 428: `dEQP-VK.renderpasses.dynamic_rendering.partial_secondary_cmd_buff.local_read.mapping_not_affecting_blend_state`
+segfaulted, and `coredumpctl` put the fault in `tu6_draw_common` with `tu_CmdDraw` above it.  Reproduced
+as a single case on the candidate and passed on p79, which localised it: a secondary command buffer that
+records draws into a render pass instance begun elsewhere (`pass_continue` with inheritance rendering
+info, or a `pInheritanceInfo->renderPass` of NULL) has no `cmd->state.framebuffer` and no render areas of
+its own, and the scissor sum had dereferenced that pointer.  The fix is the gate on
+`cmd->state.framebuffer` in the update: where the command buffer does not own the pass instance, the
+quantity is not in hand and the bound is simply not taken.
+
+After the fix, that family runs 41 Pass / 0 Fail / 4 NotSupported of 45
+(`/tmp/opencode/cts-repro2-0092`).  Both arms then ran the whole render-pass family - `CASES=dEQP-VK.renderpasses*`,
+CTS `05ca62dcffe1353d8e058a6a9d759e3fa1007449`, headless pbuffer, base seed 0, raw
+`results/raw/cts-rp-p79/rp-p79.qpa` and `results/raw/cts-rp-0092b/rp-0092b.qpa`, diff
+`results/raw/cts-rp-0092-diff/summary.txt`:
+
+    p79      total 81952: Pass 53778, Fail 22, NotSupported 28152
+    0092     total 81952: Pass 53778, Fail 22, NotSupported 28152
+    diff:    no shared-case status changes
+
+All 22 failures are the fragment-density-map family (`FragSizeEXT exceeds max allowed by texel size
+formula`), present identically on both arms.
+
+5. Reading: what this is worth and where it is still a bound
+--------------------------------------------------------------------------------
+The win is one-off per render-pass identity: three frames, ~139 us at 1600x900 shape 3 (-26.3%), and
+-17.5% on the mixed shape where the same identity is recorded again.  It is not a steady-state
+improvement, and the steady-state cell is measured at 0.0% to say so.  Its value in a real client is
+therefore that amount times how fast the client churns render-pass identities, which is the measurement
+the cold-start census was built for and which is still unmet while the games drive is unmounted
+(`results/rp-chain-census-0040.log`).
+
+The residual risk is the one the design cannot see: the scissor sum bounds coverage by the clip, not by
+the geometry, so a client that blends small quads inside a full-area scissor over-credits exactly as the
+closed naive form did.  The cost of that error is priced in `results/rp-coverage-static-prior.log`
+(+108.1% gpu for a GMEM answer where the counter says SYSMEM), and 0092 limits its exposure to three
+frames per identity, only for passes with a destination read, no depth or stencil write, and a framebuffer
+of the command buffer's own.  `diag 0040`'s `samples_prior` measured/scissor histogram answers that case
+in a client (its `>=4` bucket is over-credit), and that is the measurement to read before this is stacked
+into a release.
