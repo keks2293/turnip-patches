@@ -75,7 +75,7 @@ cold-s5-mixed-f2,warm-s3-cover0-f2,knob-s3-cover0-f2}` (fixed library) and the s
 | cell | arms | fixed library gpu_ns | spread | first library gpu_ns | spread |
 |---|---|---|---|---|---|
 | cold, shape 3, cover 0 | p79 -> 0092 | 526 614 -> **388 020** (-138 594 = **-26.3%**) | 65 156 / 8 593 | 498 906 -> 388 020 (-22.2%) | 42 553 / 9 531 |
-| cold, shape 3, cover 56 | p79 -> 0092 | 38 645 -> 43 854 (+13.5%) | 7 656 / 11 979 | 35 364 -> 35 312 (-0.1%) | 9 688 / 7 812 |
+| cold, shape 3, cover 56 | p79 -> 0092 | 38 645 -> 43 854 (+13.5%, does not reproduce, see below) | 7 656 / 11 979 | 35 364 -> 35 312 (-0.1%) | 9 688 / 7 812 |
 | cold, shape 2 (depth write) | p79 -> 0092 | 158 124 -> 158 124 (+0 = +0.0%) | 2 083 / 573 | 158 124 -> 157 916 (-0.1%) | 729 / 416 |
 | cold, shape 5 (mixed) | p79 -> 0092 | 6 787 604 -> **5 601 718** (-1 185 886 = **-17.5%**) | 153 333 / 6 667 | 6 785 051 -> 5 600 572 (-17.5%) | 168 021 / 11 093 |
 | 24 cycles, shape 3, cover 0 | p79 -> 0092 | 387 499 -> 387 395 (-0.0%) | 261 / 104 | 387 447 -> 387 447 (+0) | 208 / 208 |
@@ -87,6 +87,24 @@ the first library read -0.1%) - it is noise, and the decision line of section 1 
 moved.  At a depth-writing pass the two medians are the same number.  In the steady state they are the
 same number again.  The last row is the effect measured on one library with the knob as the only
 difference.
+
+That +13.5% is worth more than an appeal to the spread, because a control that moves is a finding, so it
+was measured twice more, pinned, with per-round medians paired by round
+(`results/raw/rp-bench/cover56-noise`, `results/raw/rp-bench/cover56-p79-vs-0092-r9`):
+
+  - the cell's noise floor, one library on both arms and the same `RP_COVER_H=56` on both, 5 rounds:
+    per-round deltas -6 615, +781, -1 718, -6 302, -468, median -1 718 on a cell of ~35 000 ns.  With no
+    driver difference at all the cell moves by up to 6 615 ns, ~19% of its own size.
+  - the same control at 9 rounds: baseline run medians 34 114-42 343, candidate 34 791-43 593, median of
+    run medians 35 468 -> 35 624 = +156 ns = +0.4%, median per-round delta +677 with 6 of 9 rounds
+    positive.
+
+The cell is bimodal in both arms: runs cluster near 35 000 and near 42 000-47 000 ns, and each arm
+produces both clusters.  That is what a three-cycle GPU cell of 35 us looks like - the number is
+submit and first-frame overhead more than the pass.  So the reading to carry from this cell is +0.4% over
+9 rounds, and the floor to read other cells of this shape against is ~7 000 ns, established by a
+same-library both-arms run rather than assumed.  The decision line is independent of all of it: in that
+cell `credited_samples=0` in every cold decision and the answer is SYSMEM in 4 of 4, the same as p79.
 
 The transient priced without any candidate, on `out/p79` alone, by forcing the mode the counter settles
 on: `results/raw/rp-bench/cold-s3-cover0-p79` gpu 507 968 (58 073) -> 388 072 (8 802) = -119 896 =
