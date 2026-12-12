@@ -1,0 +1,174 @@
+# Linux release 27.0.0-devel-p80 -> the Android artefact android-p80: gates (Turnip, gen7 / Adreno A740)
+#
+# Published: 27.0.0-devel-android-p80 (Android/Bionic + KGSL).  The glibc/MSM library of the same
+# stack (out/p80) was gated on this host and is what carries the measurements; no Linux release was
+# published at this level, so this file records both.  Nothing here was run on a device: no Bionic
+# runtime, no Android attached.
+#
+# assets:   /tmp/opencode/release-android-p80/Turnip_27.0.0-devel_android-p80.zip sha256
+#           f37b78ea5c690b8761ec5f9626b35fc98d3f96639cf37c6e4e40f0564be1cf84
+#           /tmp/opencode/release-android-p80/turnip-android-p80-source-bundle.tar.gz sha256
+#           2f426ae30ab7ee9c29f86a51faaeca814279671e3ea57da19a3c9f134099e0d0
+#           staged by scripts/make-release.sh, which re-applied the 55 staged files into a detached
+#           branch at adb5358d556 with plain `git apply` (no --3way, no fuzz) and compared that tree
+#           with the line the library was built from: the applied-diff hash below is that tree and
+#           --line android-p80 reported identical, so "these patches rebuild this library" is checked.
+# library:  e731caa5d887c3031b480d05029383e5cb0b7e996fc5ce470df824e39b87e7fa  libvulkan_freedreno.so
+#           (9 840 264 bytes, AArch64, Bionic, KGSL; identity baked as Mesa 27.0.0-devel (git-2882cd15f8))
+# base:     adb5358d556 (upstream mesa-stable)
+# line:     branch android-p80 @ 7bd45677cac ("android stack p80 (55 patches on adb5358d556)").
+#           The build recorded tree 2882cd15f83 and baked git-2882cd15f8: the stack was applied to
+#           this base twice that day (the Linux line and the Android path), and the two commits have
+#           the same tree object 60d711ed82d50db0440e040509d00e9629bd7022, so the identity string and
+#           the branch name differ by commit timestamp only.  That is checked, not assumed:
+#           `git rev-parse 2882cd15f83^{tree} 7bd45677cac^{tree}` prints one hash twice, and
+#           `git diff 7bd45677cac..android-p80` is empty.
+# stack:    patches/stacks/android-p80.txt = 55 entries = the 54 of patches/RELEASE-STACK.txt +
+#           patches/stacks/extras/android.txt (android/0902-android-ndk-r29-cross-build.patch).
+#           scripts/build-line.sh android 80 composed trees/stacks/release-27.0.0-p80-android.txt,
+#           sha256 9591fa73a9929d0f0dada72d09fd9b71791510c8f7e96119966a5e2074f6f270; the committed
+#           snapshot, comments included, hashes to 476fb2fce2615d44472a523f0430751abff30fc000083ea69
+#           a7304084505edfc, and its entry list is entry-for-entry equal to the composed one.
+#           Against the published android-p79 stack this adds exactly two files: 0091 and 0092.
+#           Not here: android/0901 and 0903, withdrawn 2026-12-07 (no difference seen on the device),
+#           so this artefact carries no forked gralloc code, only upstream's AHB path.
+# applied-diff sha256 a9fdf9742207bbbd00fabdcb2e3b1dc1623b396ae4904f41a5a1146ca60b6b7d (30 files) -
+#           equal to the tree-diff-sha256 out/android-p80/BUILD.txt records, which is the statement
+#           that the bundle rebuilds the source the shipped .so was compiled from.
+# build:    MESA=/var/home/armada/opencode/mesa27-src SDK=36 scripts/build-line.sh android 80 ->
+#           scripts/build-turnip-android.sh, container localhost/mesa-build-fedora44-android-cross,
+#           container clang against the NDK r29 sysroot (docs/build.md: the NDK ships its clang only
+#           as linux-x86_64 and FEX does not work in that container), Bionic,
+#           -Dfreedreno-kmds=kgsl, -Dplatforms=android, -Dandroid-stub=true, not stripped, compile
+#           target API 35, -Dplatform-sdk-version 36.  The build printed `built: android api 35,
+#           kgsl, HMI exported`.
+#
+# 1. Class checks of the artefact itself (docs/build.md's four, host-side through
+#    scripts/elf-undefined-symbols.py because this host has no nm/readelf/strings):
+#      e_machine                     0xb7, AArch64
+#      HMI                           DEF OBJECT (the module symbol an Android loader opens)
+#      __system_property_get         UND FUNC (reads debug.mesa.tu.debug through Bionic)
+#      __android_log_write           UND FUNC
+#      GLIBC_* in .dynsym            0
+#      drmGetVersion                 absent -> the KMD backend is KGSL, not MSM
+#      undefined-symbol set          2 171 names; sorted sets diff empty against android-p79,
+#                                    android-p71 and android-p68, so the two patches this artefact
+#                                    adds over android-p79 reach for no outside symbol at all.
+#                                    (android-both-p67-fold has 2 173: dlopen and dlsym, needed only
+#                                    by the withdrawn 0901 AIMapper backend.)
+#      identity read back from the .so: git-2882cd15f8 (see the line/branch note above)
+#
+# 2. Source equality with the Linux p80 line, which is what lets the host gates speak about this
+#    library's source: `git diff --stat release-27.0.0-p80..android-p80` of mesa27-src is 4 files,
+#    5 insertions, 6 deletions - include/android_stub/cutils/native_handle.h, meson.build,
+#    src/util/u_gralloc/u_gralloc_fallback.c, src/vulkan/runtime/vk_android.c - android/0902 and
+#    nothing else.
+#      release-27.0.0-p80 @ 61e148c43f38d74310042c6b4f3e335702847659 (54 patches on adb5358d556),
+#      tree-diff-sha256 c175cf8ae9c43951c6dabece06768a68629065c54166809d82a474c1d024b211,
+#      library out/p80/libvulkan_freedreno.so sha256 e0beff8b7dc2457cdeca91dafe00ee8dbd9bd5358f3213
+#      dac361f97853b8a6ec, 11 229 200 bytes, identity git-61e148c43f.
+#      p79 -> p80 in the Mesa tree is 6 files, 241 insertions, 18 deletions: tu_autotune.cc/.h,
+#      tu_cmd_buffer.cc/.h, tu_util.cc/.h.  No measurement code in either tree: the grep of
+#      checklist 1 (TU_IMG_INV, TU_B2I_SYNC) plus the diagnostic knobs (rp_boundary_census,
+#      samples_prior) finds 0 files under src/freedreno/ in both trees.
+#
+# 3. Gates run on the glibc/MSM library of this same source (out/p80).  These are statements about
+#    the Linux binary, not about the shipped file.
+#    3a. Probe battery: scripts/probe-battery.sh -> PASS 28 of 28 (results/raw/p80/battery.txt).
+#    3b. Sparse and layout suite: rp6-vkd3d-sparse-test --ver 61e148c43f --checks -> 94 EXACT /
+#        0 MISMATCH, DONE (results/raw/p80/sparse-suite.log).  Against the p79 run
+#        (results/raw/p79/sparse-suite.log) the verdict lines with digits normalised diff empty.
+#    3c. Curated Vulkan CTS (cts/caselists/selected-a740.txt, 953 cases) on out/p80:
+#        572 Pass / 0 Fail / 381 NotSupported, `non-pass: none`
+#        (results/raw/cts-p80-20261212T013344Z/p80.qpa).  scripts/summarize-cts.py against
+#        results/raw/cts-953-p79/p79-953.qpa: `no shared-case status changes`.
+#    3d. Command-stream identity, scripts/cs-identity-check.sh, p79 as base and p80 as candidate,
+#        1920x1080 (results/raw/p80/cs-id.log, cs-id-cold.log, cs-id-secondary.log):
+#          RP_CYCLES=6, shapes 0, 2, 5:  8/8 identical, 8/8 identical, 3/9 identical
+#          RP_CYCLES=3 (the cold frames), shapes 0, 2, 3, 5: 5/5, 5/5, 2/5, 3/6
+#          RP_SECONDARY=1, shapes 0, 2:  8/8 identical, 8/8 identical
+#        So the two shapes that never read an attachment back, including a secondary-CB recording -
+#        the population 0091's batch handoff touches and the population that would show a cost of
+#        deciding - emit byte-identical streams.  Shapes 3 and 5 move, and that is the change that
+#        is being shipped for.
+#    3e. What the shape-5 movement looks like, read word by word (scripts/rd-dword-diff.sh, shape 5,
+#        1920x1080, RP_CYCLES=6; the dump comparison is results/raw/p80/rd-dword-s5-steady.log, the
+#        dumps themselves kept in the scratch tree tmp/p80-rdcmp).  Numbers below are recomputed from
+#        those dumps, not from the earlier run of the same comparison whose dumps /tmp lost:
+#          - nine submits per arm.  Submits 00000, 00002, 00004 (177 020 bytes each: the binning pass
+#            and the fixed part of the frame) are byte-identical.
+#          - in every submit that carries a draw pass the two arms separate at the same dword, 0x27d4c
+#            (byte 161 773), and that identity of offset holds for the cold and the steady submits.
+#          - the two cold submits are 8 240 bytes longer on p80 (263 188 -> 271 428, 246 776 ->
+#            255 016): 4 647 and 8 186 differing dwords, and the address-shaped dwords whose two
+#            halves both sit in the 0x0b7/0x0b8 iova range go 578 -> 656 and 575 -> 653 with 107 values
+#            common to both arms.  That is extra packets plus the buffers they name, on the frames
+#            where the pass' mode changes - the intended effect.
+#          - the four steady submits keep their length (255 016 both) and differ in 17 404 bytes inside
+#            1 261 dword runs (5 821 of the 23 311 dwords after the split, 25%); 81.3% of the bytes
+#            after the split are identical at their own offset.  The six leading runs are at the same
+#            dwords in all four submits and carry the same deltas each time: 0x27d4c +8192, 0x27e10
+#            +11264, 0x27f3c +8192, 0x27f78 +20480, and two more +8192 - every one an address in
+#            0x0b7.../0x0b8..., every one a whole number of pages.  456 of the differing dwords are
+#            pairs of such halves and 1 009 have positive multiple-of-256 deltas.
+#          - what the steady difference is NOT: the packet count per submit is unchanged (the lengths
+#            are equal), the render mode is unchanged (section 3f's steady GPU cells read 0.0% and the
+#            decision lines of results/raw/rp-mode/0092-credited-samples.log show
+#            credited_samples == mean_samples from the fourth decision on), and shapes 0 and 2, whose
+#            passes never read an attachment back, emit byte-identical streams.  What moves is where
+#            the autotune and draw-state scratch of a pass sits inside the chunk the command buffer
+#            took for it: 0091 is what changes that allocation, and it is also the patch that lets a
+#            secondary's passes learn a mode at all.
+#    3f. GPU, pinned (scripts/gpu-clock-pin.sh, min_freq 220000000 -> 680000000, restored after;
+#        every run reports gpu_clock dominant_mhz=680 top_mhz=680 below_top_pct=0.00).
+#        Cold cells, from results/stack-0091-0092.log section 1, the same two sources as this line
+#        (trees/stack-0091-0092 = p79 tip + 0091 + 0092, 1600x900, RP_DRAWS=8, RP_CYCLES=3,
+#        ROUNDS=5, raw results/raw/rp-bench/cold-s{0,2,3,5}-stk):
+#          shape 0  689 166 -> 692 499 ns   +3 333 = +0.5%  (spreads 4 115 / 8 125)
+#          shape 2  158 697 -> 158 177 ns     -520 = -0.3%  (2 448 / 1 042)
+#          shape 3  501 093 -> 395 729 ns  -105 364 = -21.0% (14 011 / 9 323)
+#          shape 5  6 815 156 -> 5 601 406 ns -1 213 750 = -17.8% (143 177 / 3 541)
+#        Steady cells, re-taken here on out/p80 itself (RP_CYCLES=24, ROUNDS=5, medians of run
+#        medians, per-round medians paired by round, raw results/raw/rp-bench/p80-steady-s{0,2,3,5}):
+#          shape 0  690 520 -> 691 197 ns     +677 = +0.1%  (spreads 3 855 / 6 719)
+#          shape 2  157 760 -> 157 812 ns      -52 = -0.0%  (625 / 208)
+#          shape 3  387 395 -> 387 552 ns        0 =  0.0%  (313 / 365)
+#          shape 5  5 588 333 -> 5 581 301 ns -7 396 = -0.1% (7 500 / 5 052, 5 of 5 rounds negative)
+#        The steady cells agree with the stack record's -0.1%, -0.0%, -0.0%, +0.0% to within their
+#        own spreads, and every cold cost is inside the cell spread except the two wins.
+#        The 35 us three-cycle cells have a floor of ~7 000 ns established by a same-library
+#        both-arms run (results/rp-cold-samples-bound-0092.log section 2); the shipped wins are
+#        15 to 170 times that floor.
+#    3g. Tiny-pass regression gate for 0091, from results/stack-0091-0092.log section 2
+#        (scripts/run-candidates-bench-ab.sh secondary cmdbuf clear, ROUNDS=5, pinned): all three
+#        cells read +0.0% with the two medians equal, `0 of 3 cells move beyond their own run-to-run
+#        spread`, clk 0/10.
+#
+# 4. NOT run on these bytes: anything on a device (no Bionic runtime, no Android attached - no
+#    vulkaninfo, no apiVersion read back, no frame, no CTS, no timing); the reproducible-rebuild
+#    half of checklist 2 (a second build of the same tree into out-rep was started and did not
+#    complete, so the second .so hash is not recorded and the p80 identity is backed by one build);
+#    the wide CTS families (462 181 cases before p77, 81 952 render-pass cases for 0092 alone -
+#    results/rp-cold-samples-bound-0092.log); scripts/tile-resolve-gate.sh; the RP_CHECK=1 frame
+#    hashes; any game.  The Linux library out/p80 is the one every number above was measured on.
+#
+# 5. Repro:
+#      MESA=/var/home/armada/opencode/mesa27-src scripts/build-line.sh ours 80
+#      MESA=/var/home/armada/opencode/mesa27-src SDK=36 scripts/build-line.sh android 80
+#      scripts/elf-undefined-symbols.py ../out/android-p80/libvulkan_freedreno.so \
+#        --want HMI --want __system_property_get --want __android_log_write
+#      scripts/elf-undefined-symbols.py ../out/android-p80/libvulkan_freedreno.so --all
+#      scripts/probe-battery.sh /var/home/armada/opencode/out/p80 results/raw/p80/battery.txt
+#      VK_DRIVER_FILES=/var/home/armada/opencode/out/p80/freedreno_icd.hostout.json \
+#        ../build/rp6-vkd3d-sparse-test --ver 61e148c43f --checks
+#      ICD=/var/home/armada/opencode/out/p80/freedreno_icd.hostout.json LABEL=p80 \
+#        CASEFILE=/var/home/armada/opencode/cts/caselists/selected-a740.txt scripts/run-cts.sh
+#      BASE_ICD=../out/p79/freedreno_icd.hostout.json CAND_ICD=../out/p80/freedreno_icd.hostout.json \
+#        scripts/cs-identity-check.sh          # and with RP_CYCLES=3 / RP_SECONDARY=1
+#      RP_SHAPE=5 RP_W=1920 RP_H=1080 RP_CYCLES=6 scripts/rd-dword-diff.sh ../out/p79/... ../out/p80/...
+#      scripts/make-release.sh /var/home/armada/opencode/out/android-p80/libvulkan_freedreno.so \
+#        /var/home/armada/opencode/trees/android-release-27.0.0-p80-android adb5358d556 android-p80 \
+#        --line android-p80 --stack patches/stacks/android-p80.txt --android --vulkan 1.4
+#
+# 6. Post-publication check, run against the downloaded files rather than the staged ones.
+#    (result) to be filled by the commit that closes the release.

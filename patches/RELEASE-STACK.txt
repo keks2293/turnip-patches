@@ -28,6 +28,14 @@
 # release), patches/diag/ (instrumented builds) and patches/armada/ (the image
 # patches). The map of all of it, with the apply constraint measured on the base,
 # is patches/INDEX.md.
+# 0091 and 0092 are the two render-mode candidates taken up at level 80.  0091 comes first: a
+# command buffer that executes a secondary hands its autotune batch to the queue, which is the path
+# 0092's per-pass draw statistics feed, and 0092 then edits the same draw-stats block of
+# tu6_draw_common and the mean_samples use in tu_autotune.cc, so it applies on top of 0091's hunks.
+# Measured as a pair against the p79 line in results/stack-0091-0092.log (-21.0% and -17.8% on the
+# cold cells, 0.0% everywhere else, probe battery 28/28, 953-case CTS with no status change), and
+# individually in results/secondary-cb-autotune-0091.log and results/rp-cold-samples-bound-0092.log.
+# 0092's knob is TU_DEBUG=no_static_samples (bit 46), read on Android from debug.mesa.tu.debug.
 0004-turnip-sparse-residency-gate-lift.patch
 0005-turnip-mutable-uniform-swap-tiling.patch
 0006-turnip-b8g8r8a8-int-compat-type.patch
@@ -80,3 +88,5 @@
 0087-turnip-pipeline-draw-state-block.patch
 0089-turnip-pipeline-draw-state-block-no-bo.patch
 0090-turnip-pipeline-suballoc-wider-recycle.patch
+0091-turnip-secondary-cb-autotune-batch.patch
+0092-turnip-samples-bound-while-the-counter-is-empty.patch
