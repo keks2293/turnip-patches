@@ -5,14 +5,19 @@
 # published at this level, so this file records both.  Nothing here was run on a device: no Bionic
 # runtime, no Android attached.
 #
-# assets:   /tmp/opencode/release-android-p80/Turnip_27.0.0-devel_android-p80.zip sha256
-#           f37b78ea5c690b8761ec5f9626b35fc98d3f96639cf37c6e4e40f0564be1cf84
-#           /tmp/opencode/release-android-p80/turnip-android-p80-source-bundle.tar.gz sha256
-#           2f426ae30ab7ee9c29f86a51faaeca814279671e3ea57da19a3c9f134099e0d0
-#           staged by scripts/make-release.sh, which re-applied the 55 staged files into a detached
-#           branch at adb5358d556 with plain `git apply` (no --3way, no fuzz) and compared that tree
-#           with the line the library was built from: the applied-diff hash below is that tree and
-#           --line android-p80 reported identical, so "these patches rebuild this library" is checked.
+# assets:   /var/home/armada/opencode/release-staging/android-p80/Turnip_27.0.0-devel_android-p80.zip
+#           sha256 8876b3d9b0965db9f62dae769f6243bd14ede7422a0ab564ad68299a8dd812df
+#           /var/home/armada/opencode/release-staging/android-p80/turnip-android-p80-source-bundle.tar.gz
+#           sha256 21c139655cd80620c477a1f3b9703fd38757e91d9863765fa24ad95478298a63
+#           staged by scripts/make-release.sh --work .../release-staging/android-p80, which re-applied
+#           the 55 staged files into a detached branch at adb5358d556 with plain `git apply` (no
+#           --3way, no fuzz) and compared that tree with the line the library was built from: the
+#           applied-diff hash below is that tree and --line android-p80 reported identical, so "these
+#           patches rebuild this library" is checked.  Note on staging: the first staging went to
+#           /tmp/opencode (zip f37b78ea5c69, bundle 2f426ae30ab7) and that directory was cleared by
+#           the host mid-session, so the release was staged a second time into the path above.  The
+#           second run reproduced the library hash and the applied-diff hash exactly; the two tar.gz
+#           hashes differ, which is what a tar of the same files with new timestamps does.
 # library:  e731caa5d887c3031b480d05029383e5cb0b7e996fc5ce470df824e39b87e7fa  libvulkan_freedreno.so
 #           (9 840 264 bytes, AArch64, Bionic, KGSL; identity baked as Mesa 27.0.0-devel (git-2882cd15f8))
 # base:     adb5358d556 (upstream mesa-stable)
