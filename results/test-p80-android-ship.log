@@ -175,5 +175,23 @@
 #        /var/home/armada/opencode/trees/android-release-27.0.0-p80-android adb5358d556 android-p80 \
 #        --line android-p80 --stack patches/stacks/android-p80.txt --android --vulkan 1.4
 #
-# 6. Post-publication check, run against the downloaded files rather than the staged ones.
-#    (result) to be filled by the commit that closes the release.
+# 6. Post-publication check, run against the downloaded files rather than the staged ones
+#    (`gh release download 27.0.0-devel-android-p80` into
+#    /var/home/armada/opencode/release-staging/verify-android-p80):
+#    (result)
+#      zip    8876b3d9b0965db9f62dae769f6243bd14ede7422a0ab564ad68299a8dd812df  (= staged)
+#      bundle 21c139655cd80620c477a1f3b9703fd38757e91d9863765fa24ad95478298a63  (= staged)
+#      zip contents: libvulkan_freedreno.so (9 840 264 bytes) + meta.json (556 bytes)
+#      the library inside the zip hashes to e731caa5d887c3031b480d05029383e5cb0b7e996fc5ce470df824e39b87e7fa
+#        - the built library, not a similar one
+#      meta.json: "Turnip 27.0.0-devel + android-p80 (A7xx Android)", "Turnip A7xx Android/Bionic, KGSL KMD"
+#      inside the bundle: sha256sum -c SHA256SUMS-patches -> OK on all 58 entries (55 patches +
+#        PATCHES.md, INDEX.md, android-p80.txt)
+#      the bundle's own HOW-TO-APPLY.txt loop, from the downloaded files, in a fresh detached worktree
+#        of mesa27-src at adb5358d556 (trees/verify-android-p80):
+#          applied=55 check_failures=0 (plain `git apply --check` then `git apply`, no --3way, no fuzz)
+#          git diff adb5358d556 | sha256sum -> a9fdf9742207bbbd00fabdcb2e3b1dc1623b396ae4904f41a5a1146ca60b6b7d
+#          git diff --shortstat adb5358d556  -> 30 files changed, 3896 insertions(+), 666 deletions(-)
+#          git diff android-p80              -> 0 bytes
+#        which is the applied-diff hash in the header and the tree-diff-sha256 the build recorded, so
+#        the published patches rebuild the published driver's source, not something close to it.
