@@ -26,9 +26,9 @@ edited by hand.
       4c8c41d tu: do not report an address for a sparse buffer unbind
       c44fa4e tu: handle a sparse image unbind before the swapchain path
 
-    rm/tu-sparse-residency   81bfa881c791  2 commits, 0 behind upstream/main
-      ec02739 tu: advertise sparseResidencyImage2D on a7xx gen2
-      81bfa88 tu: keep sparse residency self-consistent
+    rm/tu-sparse-residency   7d081d846a2  2 commits, 0 behind upstream/main
+      f4863b2 tu: drop the UBWC gate on sparseResidencyImage2D
+      7d081d8 tu: keep sparse residency self-consistent
 
     rm/nir-offset-wrap       69441481066c  1 commit, 0 behind upstream/main
       6944148 nir/lower_explicit_io: keep the 32-bit offset wrap with offset_shift
@@ -43,7 +43,10 @@ Push transcript summary:
 The first attempt was refused with `shallow update not allowed`: GitLab does not
 accept a push from a shallow clone.  `git fetch --unshallow --filter=blob:none
 upstream` ran for 4m51s (236130 commits, `shallow=false`), then the push above
-succeeded.  No force-push, no branch was rewritten after the push.
+succeeded.  One rewrite followed: the gate-lift subject said "on a7xx gen2", but the
+change is common code (it deletes a condition; gen2 is only where the condition is
+currently false), so the branch was force-pushed with `--force-with-lease` to
+`7d081d846a2`; no MR existed yet.  No other branch was rewritten.
 
 ## Evidence behind each branch
 

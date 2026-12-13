@@ -14,12 +14,15 @@ handoff point.
 | branch | commits | evidence | next |
 |---|---|---|---|
 | `rm/tu-sparse-unbind` | 2: `tu: do not report an address for a sparse buffer unbind`, `tu: handle a sparse image unbind before the swapchain path` | A740 probe `rc=139 -> 0`, both with and without `VK_EXT_device_address_binding_report`; `dEQP-VK.sparse_resources.*` 6332 Pass / 0 Fail / 13070 NotSupported; `dEQP-VK.memory.binding.*` 6444 / 0 / 13294 | **first MR**: the series fixes a crash on a legal unbind, so valid binds take the same path as before |
-| `rm/tu-sparse-residency` | 2: `tu: advertise sparseResidencyImage2D on a7xx gen2`, `tu: keep sparse residency self-consistent` | `dEQP-VK.sparse_resources.*` 2144 -> 6332 Pass, 0 Fail both arms; curated 953-case list unchanged; A740 probes byte-identical | second MR, after the first; say in the description that a8xx sparse CTS was not re-run |
+| `rm/tu-sparse-residency` | 2: `tu: drop the UBWC gate on sparseResidencyImage2D`, `tu: keep sparse residency self-consistent` | `dEQP-VK.sparse_resources.*` 2144 -> 6332 Pass, 0 Fail both arms; curated 953-case list unchanged; A740 probes byte-identical | second MR, after the first; say in the description that a8xx sparse CTS was not re-run |
 | `rm/nir-offset-wrap` | 1: `nir/lower_explicit_io: keep the 32-bit offset wrap with offset_shift` | context check only: `git apply` onto `cad5ef5553b`; no build, no device | **do not open an MR** until it is built and a device or CTS run exists |
 
 Pushed 2026-12-13. Remote tips, after `git fetch origin`: `rm/tu-sparse-unbind`
-`c44fa4ea057d`, `rm/tu-sparse-residency` `81bfa881c791`, `rm/nir-offset-wrap`
-`69441481066c`; each is 0 commits behind `upstream/main` `a2307d8`. The push needed a
+`c44fa4ea057d`, `rm/tu-sparse-residency` `7d081d846a2`, `rm/nir-offset-wrap`
+`69441481066c`; each is 0 commits behind `upstream/main` `a2307d8`. The badge change
+was a rewrite: the gate lift is common code (it removes a condition, not a gen2
+branch) and its subject now says so, force-pushed with `--force-with-lease` before
+any MR existed. The push needed a
 full-history clone first: GitLab rejects pushes from a shallow repository
 (`shallow update not allowed`), so the depth-1 clone was unshallowed before the
 branches went up.
