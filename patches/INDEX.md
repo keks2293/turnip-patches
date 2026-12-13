@@ -14,10 +14,11 @@ column: this table is a map, not a summary.
 - `patches/armada/` (4) - device-image patches, substituted into the
   mesa spec by `image-build/build.sh`, and the extras of the `armada` build path.
   Not driver work, never in a bundle: `patches/PATCHES.md`.
-- `patches/android/` (1) - the cross-build fixes the Bionic artefact
-  needs and a Linux build cannot compile at all: `-Dplatforms=android` is what pulls
-  in the gralloc and AHB code. The extras of the `android` path, never in a Linux
-  release: `docs/build.md`.
+- `patches/android/` (2) - patches the Bionic artefact needs and a Linux build cannot
+  compile at all: `-Dplatforms=android` is what pulls in the gralloc and AHB code.
+  `0902` is the NDK r29 cross-build fix, `0904` the NIR 32-bit offset wrap carried by the
+  Banners-AIO stack. They belong to the Android line, never to a Linux release:
+  `docs/build.md`, `docs/android-banners-line.md`.
 - `patches/external/` (11 `.patch` files, plus the python editors
   that shipped with them) - verbatim copies of another project's patches, kept so
   an import can be re-diffed against its source. No recipe here applies them:
@@ -30,6 +31,11 @@ Three build paths, one list: `scripts/build-line.sh <ours|armada|android>` build
 `patches/RELEASE-STACK.txt` - the release set, which is the whole of the `ours` path
 - then the extras of `patches/stacks/extras/<path>.txt`. `stack-compose.sh` prints
 the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
+
+The Android line after p80 is outside that composition: `android-banners-standard.txt` and
+`android-banners-aio.txt` are explicit lists onto Mesa `cad5ef5553b`, built directly with
+`BASE=cad5ef5553b scripts/build-turnip-android.sh <stack> <slug>`. `docs/android-banners-line.md`
+has the recipe and `results/android-banners-line.log` the apply check.
 
 12 further names do not resolve and are reported as advisory: they are in an archived report or a dated audit section, they name a patch file that was deleted on purpose (see Numbering above), or they are paths in another project's tree.
 
@@ -142,8 +148,12 @@ A candidate that names another line is a file kept as it was measured: that comm
 | patch | what it does | applies onto the base | line it was written against | evidence |
 |---|---|---|---|---|
 | **0902-android-ndk-r29-cross-build** | android: build fixes for the NDK r29 cross build | n/a | the current line; — | `scripts/build-line.sh` `docs/a740-safety-review-2026-12-07.md` |
+| **0904-nir-keep-32-bit-offset-wrap** | nir: mask the shifted term with `UINT32_MAX >> shift` for 32-bit offsets, so the pre-`offset_shift` byte-offset wrap survives (UE5 Nanite cluster stores) | cad5ef5553b | `cad5ef5553b`, Banners-AIO / DD `nir/0001`; re-derived | `results/android-banners-line.log` `docs/android-banners-line.md` |
 
-One file is all the Android path adds beyond the release set, so it is tabulated here rather than in a document of its own: the recipe, and the checks that decide whether a library is an Android driver, are in `docs/build.md`.
+Two files are all the Banners Android line adds beyond its base: the cross-build fix and the NIR
+wrap. The recipe, the excluded AIO entries and the checks that decide whether a library is an
+Android driver are in `docs/android-banners-line.md` and `docs/build.md`; the p-line composition
+that used the release set remains for reproducing `android-p80`.
 
 Diagnostic and image patches are indexed where they are explained: `patches/diag/README.md` (what each probe isolates and what it answered) and `patches/PATCHES.md` (where the four image patches come from).
 
@@ -176,13 +186,16 @@ gap is a decision:
   checks. They were built into `27.0.0-devel-android-p67` and withdrawn from the
   recipes on 2026-12-07: no measured difference (docs/a740-safety-review-2026-12-07.md).
   `patches/android/0902`, which is upstream cross-build fixes only, stays.
+- `0904` is the NIR 32-bit offset wrap from the Banners-AIO line, re-derived and applied onto
+  Mesa `cad5ef5553b`; it is not in any p-line and not in a Linux release. Its context check is
+  `results/android-banners-line.log`.
 - The next free number is `0093` (the highest in use, `0092`).
 
 `patches/diag/` numbers are a separate series and may repeat a release number -
 `0028-`, `0029-` and `0031-` each name two diagnostic files - because nothing orders
 them and no release contains them.
 
-`patches/android/` is a third series, numbered `09NN`: it belongs to the Android artefact of `scripts/build-line.sh android`, its order comes from `patches/stacks/extras/android.txt`, and no Linux release or source bundle contains it. `0902` is all that path adds beyond the release set since `0901` (the imported gralloc and AHB work) and `0903` (its import checks) were dropped on 2026-12-07; both stay in the git history, with the branches and the tag built from them.
+`patches/android/` is a third series, numbered `09NN`, and the next free number there is `0905`. For the p-lines its order came from `patches/stacks/extras/android.txt`; after p80 the Android line uses `patches/stacks/android-banners-standard.txt` or `android-banners-aio.txt` on Mesa `cad5ef5553b` (`docs/android-banners-line.md`). No Linux release or source bundle contains any `09NN` file.
 
 ## Applying the set
 

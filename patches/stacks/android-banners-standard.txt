@@ -1,0 +1,16 @@
+# Banners-Turnip "Standard", re-derived for the A740 Android line.
+#
+# Base: mesa cad5ef5553b (2026-12-13), the commit Banners-Turnip published as
+# v27.0.0-20261213-r2.  Banners' Standard recipe has no GPU patch that reaches an A740:
+#   * mr46926_d32s8_narrow.py is under CHIP == A6XX;
+#   * mr46551_vpc_typos.py edits the A8xx VPC cache values;
+#   * the MIO and UNCHARTED tu_enable_ssbo_emulation entries their apply_common.sh adds are
+#     already in Mesa's 00-turnip-defaults.conf at this commit;
+#   * the two KGSL fixes their README lists (zero-timeout poll, syncobj merge) went upstream in
+#     MR 44838 on 2026-10-08 and are in this base.
+# What remains for this artefact class is the NDK r29 cross-build fix this repository already
+# carries, verified to apply at cad5ef5 on 2026-12-13 (results/android-banners-line.log).
+#
+# Build: BASE=cad5ef5553b scripts/build-turnip-android.sh \
+#          patches/stacks/android-banners-standard.txt banners-standard
+android/0902-android-ndk-r29-cross-build.patch

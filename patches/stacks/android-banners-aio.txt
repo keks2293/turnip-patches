@@ -1,0 +1,26 @@
+# Banners-Turnip "Banners-AIO", reduced to the part that changes an A740 Android driver.
+#
+# Base: mesa cad5ef5553b (2026-12-13), the commit Banners-Turnip published as
+# v27.0.0-20261213-r2.  Of the AIO recipe, one change is left after the A8xx, A850, A710/A720/A722
+# and A6xx pieces are removed and the already-upstream work is dropped:
+#
+#   0904  nir/lower_explicit_io: keep the 32-bit offset wrap.  DD nir/0001; the bug is the UE5
+#         Nanite / Lords of the Fallen hardware-raster cluster store.  Not upstream at this base.
+#
+# Not carried, with the reason:
+#   * dd/tu/0001 (flush at a suspended render-pass chain) - cad5ef5 already flushes at
+#     vkEndCommandBuffer when !state.pass or the chain is still suspended
+#     (tu_cmd_buffer.cc, "A suspended chain is rendered after cs...").
+#   * dd/scripts/add_aimapper_gralloc.py - on the A740 the qcom u_gralloc backend already reads
+#     the gmsm word correctly; trying AIMapper first is a regression to linear-imported UBWC
+#     (docs/a740-safety-review-2026-12-07.md, finding 6).
+#   * dd/scripts/add_ubwc_swapchain_usage.py - the vendor usage bit is A8XX-only in effect and
+#     cannot be gated here (same review, finding 7); it was part of the 0901 import withdrawn on
+#     2026-12-07 after a device round showed no difference.
+#   * a8xx_gen8.patch, a825_entry.py, a850.py, apply_a710-720.py, a8xx_no_double_threadsize.py,
+#     mr46926, mr46551 - other chips (A8xx, A850, A710/A720/A722, A6xx).
+#
+# Build: BASE=cad5ef5553b scripts/build-turnip-android.sh \
+#          patches/stacks/android-banners-aio.txt banners-aio
+android/0902-android-ndk-r29-cross-build.patch
+android/0904-nir-keep-32-bit-offset-wrap.patch

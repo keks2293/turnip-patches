@@ -1,0 +1,48 @@
+nir/lower_explicit_io: keep the 32-bit offset wrap with offset_shift
+
+With offset_shift, explicit_io_offset_from_deref() shifts an array stride right before the
+multiply, so a term becomes index * (stride >> shift).  The byte offset it replaces,
+index * stride, is a 32-bit value and wraps.  Pre-shifting keeps the bits that the wrap would
+drop: (index * stride mod 2^32) >> shift and index * (stride >> shift) differ by a multiple of
+2^(32 - shift).  Only ir3 sets max_offset_shift, so this is freedreno and Turnip.
+
+vkd3d-proton emits raw buffer indices that rely on the wrap.  UE5 Nanite's cluster culling
+stores hardware-raster clusters from the end of a uvec2 list, with a SPIR-V slot of
+0x1fffffff - k + MaxVisibleClusters.  Turnip turns that into a dword offset 2^30 past the
+binding, robust buffer access drops every store, the rasterizer reads zero records and draws
+one cluster over and over (Lords of the Fallen 2023, UE 5.1).  By SPIR-V rules the index is out
+of bounds and dropping the store is allowed; masking the shifted term with UINT32_MAX >> shift
+for 32-bit offsets gives back exactly the wrapped result the driver had before offset_shift.
+
+Found and first tested by K11MCH1 on an Adreno 840 (KGSL): a compute shader storing to uvec2[]
+at 0x1fffffff - k + n (n = 1024, robustBufferAccess on) landed 0/64 stores before and 64/64
+after; a Lords of the Fallen capture replayed on the device showed 0/1100 hardware-raster
+cluster records before and 1100/1100 after, with the missing geometry drawn.  No VK-CTS run.
+This version re-derives the mask for the Mesa-facing line; the test numbers are theirs,
+not this repository's.
+
+Verification here, 2026-12-13: the hunk applies with `git apply --check` onto
+nir_lower_explicit_io.c from cad5ef5553b, in a scratch tree holding only the touched files.
+No compile, no device: the effect is claimed by the original report and the arithmetic, not
+measured here.  It is in the Android `aio` stack only; the Linux release set is unchanged.
+If it holds on a device it belongs upstream, where the offset_shift change (30716cc5243) and
+ir3's use of it (7752cc26c45) are already carried.
+
+diff --git a/src/compiler/nir/nir_lower_explicit_io.c b/src/compiler/nir/nir_lower_explicit_io.c
+index 0a8aa0d..dfbefe7 100644
+--- a/src/compiler/nir/nir_lower_explicit_io.c
++++ b/src/compiler/nir/nir_lower_explicit_io.c
+@@ -1251,6 +1251,13 @@ explicit_io_offset_from_deref(nir_builder *b, nir_deref_instr *deref,
+          offset = nir_amul_imm(b, index, stride);
+       }
+ 
++      /* Keep ((index * stride) mod 2^32) >> shift: a 32-bit byte offset
++       * wraps before offset_shift removes the low bits, and pre-shifting
++       * the stride keeps bits that the wrap would have dropped.
++       */
++      if (shift && offset_bit_size == 32)
++         offset = nir_iand_imm(b, offset, UINT32_MAX >> shift);
++
+       return offset;
+    }
+ 

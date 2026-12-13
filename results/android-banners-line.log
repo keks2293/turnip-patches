@@ -1,0 +1,73 @@
+# Android line moves to the Banners-Turnip recipe (2026-12-13)
+#
+# Decision (user, 2026-12-13): the Android artefact no longer ships the 54-patch Linux release
+# set.  It follows Banners-Turnip instead: the "Standard" recipe and the A740 part of
+# "Banners-AIO", re-derived here so the changes can go to Mesa rather than being copied from that
+# GPL-3.0 repository.  OneUI is excluded (Samsung system-driver hint; not this device).
+#
+# Base: mesa cad5ef5553b (2026-12-13), the commit Banners-Turnip published as
+# v27.0.0-20261213-r2.  The Linux line stays on adb5358d556 and is untouched by this decision.
+#
+# What was checked, and what was not
+# ----------------------------------
+# There is no Mesa checkout, compiler, NDK or Android device on this host.  The check below is
+# a context check of each patch against the raw files at cad5ef5, in a scratch git tree holding
+# only the files the patches touch.  It proves the hunks fit that commit; it does not compile,
+# link, load or run anything.
+#
+#   scratch tree: /tmp/opencode/banners-check
+#   files: src/compiler/nir/nir_lower_explicit_io.c
+#          src/util/u_gralloc/u_gralloc_fallback.c
+#          src/vulkan/runtime/vk_android.c
+#          include/android_stub/cutils/native_handle.h
+#          meson.build
+#   fetched with: curl -4 -fsSL https://gitlab.freedesktop.org/mesa/mesa/-/raw/cad5ef5553b.../<path>
+#   (-4 is needed on this host: gitlab.freedesktop.org resolves to IPv6 first and there is no
+#   IPv6 route, so the default curl fails with "Could not connect".)
+#
+#   $ git init; git add -A; git commit -m base
+#   $ git apply --check patches/android/0902-android-ndk-r29-cross-build.patch
+#   0902 applies cleanly at cad5ef5
+#   $ git apply --check patches/android/0904-nir-keep-32-bit-offset-wrap.patch
+#   0904 applies cleanly at cad5ef5
+#   $ git apply --stat patches/android/0904-nir-keep-32-bit-offset-wrap.patch
+#    src/compiler/nir/nir_lower_explicit_io.c |    7 +++++++
+#    1 file changed, 7 insertions(+)
+#
+# Why the stacks are this short
+# -----------------------------
+# Standard, at cad5ef5, has no GPU patch that reaches an A740:
+#   mr46926_d32s8_narrow.py   CHIP == A6XX only (Banners' own docstring).
+#   mr46551_vpc_typos.py      A8xx VPC cache values.
+#   MIO / UNCHARTED driconf   already present in Mesa's 00-turnip-defaults.conf at this commit.
+#   KGSL zero-timeout poll    upstream e984ef29 / MR 44838, 2026-10-08; in this base.
+#   KGSL syncobj merge        upstream 1da50a1b / MR 44838; in this base.
+#
+# AIO, at cad5ef5, loses the rest of its entries for the same reason the repository already
+# withdrew its own Android import on 2026-12-07:
+#   dd/tu/0001   already upstream: tu_cmd_buffer.cc flushes when !state.pass or the chain is
+#                still suspended ("A suspended chain is rendered after cs...").
+#   dd/nir/0001  not upstream; kept as patches/android/0904.
+#   AIMapper      finding 6 of docs/a740-safety-review-2026-12-07.md: on the A740 the qcom
+#                 backend reads gmsm correctly, AIMapper first is a regression.
+#   UBWC usage    finding 7: A8XX-only in effect; part of the withdrawn 0901 import.
+#   A8xx/A850/A710-720/A722/A6xx entries: other chips, gated or not compiled on an A740.
+#
+# Stacks
+# ------
+#   patches/stacks/android-banners-standard.txt   0902
+#   patches/stacks/android-banners-aio.txt        0902 + 0904
+#
+# Neither is composed by stack-compose.sh: both are explicit lists onto cad5ef5, not the Linux
+# release set plus extras.  The build entry point that already accepts an arbitrary list is
+# build-turnip-android.sh:
+#
+#   BASE=cad5ef5553b scripts/build-turnip-android.sh \
+#       patches/stacks/android-banners-aio.txt banners-aio
+#
+# Nothing was built.  The next steps are the existing Android four class checks
+# (docs/build.md), the ELF import diff against android-p80, and a device round; until then the
+# only claim is "applies at cad5ef5".
+#
+# The published android-p80 artefact stays published and reproducible from its own stack; this
+# decision starts a new line rather than moving p80.
