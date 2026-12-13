@@ -1,72 +1,99 @@
 # Branches for our patches on the Mesa fork
 
-The fork is `rusmitkov/mesa` (public, forked from `mesa/mesa` on 2026-12-08). At the time of
-writing its `main` is `860402aa` (2026-12-08), five days behind the pin this repository builds
-against (`cad5ef5553b`, 2026-12-13), and it has no working branch yet.
+`rusmitkov/mesa` is public and SSH-reachable (`ssh -T git@ssh.gitlab.freedesktop.org`
+answers `Welcome to GitLab, @rusmitkov!`). Its own `main` was `860402aa` (2026-12-08)
+when this was written; the branches below are cut from upstream `main` `a2307d8`
+(2026-12-13), which was fetched into the same clone.
 
-Nothing here is pushed: this is the layout to create, and the rules that decide it.
+No merge request was opened. Mesa's rules put the MR text and the submitter's
+judgement on the person, and forbid autonomous activity on MRs; the branch is the
+handoff point.
+
+## Branches pushed
+
+| branch | commits | evidence | next |
+|---|---|---|---|
+| `rm/tu-sparse-unbind` | 2: `tu: do not report an address for a sparse buffer unbind`, `tu: handle a sparse image unbind before the swapchain path` | A740 probe `rc=139 -> 0`, both with and without `VK_EXT_device_address_binding_report`; `dEQP-VK.sparse_resources.*` 6332 Pass / 0 Fail / 13070 NotSupported; `dEQP-VK.memory.binding.*` 6444 / 0 / 13294 | **first MR**: the series fixes a crash on a legal unbind, so valid binds take the same path as before |
+| `rm/tu-sparse-residency` | 2: `tu: advertise sparseResidencyImage2D on a7xx gen2`, `tu: keep sparse residency self-consistent` | `dEQP-VK.sparse_resources.*` 2144 -> 6332 Pass, 0 Fail both arms; curated 953-case list unchanged; A740 probes byte-identical | second MR, after the first; say in the description that a8xx sparse CTS was not re-run |
+| `rm/nir-offset-wrap` | 1: `nir/lower_explicit_io: keep the 32-bit offset wrap with offset_shift` | context check only: `git apply` onto `cad5ef5553b`; no build, no device | **do not open an MR** until it is built and a device or CTS run exists |
+
+Pushed 2026-12-13. Remote tips, after `git fetch origin`: `rm/tu-sparse-unbind`
+`c44fa4ea057d`, `rm/tu-sparse-residency` `81bfa881c791`, `rm/nir-offset-wrap`
+`69441481066c`; each is 0 commits behind `upstream/main` `a2307d8`. The push needed a
+full-history clone first: GitLab rejects pushes from a shallow repository
+(`shallow update not allowed`), so the depth-1 clone was unshallowed before the
+branches went up.
+
+The four sparse patches are this repository's own (author `keks2293`), so they can
+be submitted under Mesa's MIT license. They were exported against `adb5358d556` and
+apply without fuzz onto `a2307d8`; that is what `git apply --check` reported for
+each file on 2026-12-13.
 
 ## What Mesa asks for
 
 From [Submitting Patches](https://docs.mesa3d.org/submittingpatches.html):
 
-- **One merge request per logical change.** Commits inside it must each build and be bisectable;
-  a commit should touch one Mesa component where possible and never mix formatting with
-  behaviour. No fixup commits in a pushed series.
-- **Rebase, do not merge.** `git rebase -i origin/main`; the branch must stay a clean series.
-- **Personal fork, never `main`.** MRs come from the fork; pushing to `main` is forbidden, and
-  the merge is done by assigning the MR to `@marge-bot`.
-- **Title and commit prefix** name the module (`freedreno:`, `nir:`, `tu:`), first line <= 75
-  columns, body says why. `Fixes:` for a regression, `Closes:` for an issue.
-- **Testing** before submission: the tree builds per commit, `meson test`, and where possible
-  dEQP/Vulkan CTS or a device run. An MR with no test evidence is a draft.
-- **AI disclosure.** `Assisted-by: LLM` when AI took part in decisions or code, `Generated-by:
-  LLM` when it wrote almost everything. The submitter must understand the change, write the
-  text in their own words, and interact with reviewers directly; autonomous MR activity is
-  explicitly not allowed.
-- **License.** Mesa takes contributions under MIT. Code from GPL-3.0 projects (Banners-Turnip,
-  Droid-Deck/Drivers) cannot be sent as-is; it has to come from its authors, or be an
-  independent implementation. This is the gate that decides which branches below are MR
-  candidates and which stay local.
+- **One merge request per logical change.** Commits inside it must each build and
+  be bisectable; a commit should touch one Mesa component where possible and never
+  mix formatting with behaviour. No fixup commits in a pushed series.
+- **Rebase, do not merge.** `git rebase -i origin/main`; the branch stays a clean
+  series.
+- **Personal fork, never `main`.** MRs come from the fork; pushing to `main` is
+  forbidden, and the merge is done by assigning the MR to `@marge-bot`.
+- **Title and commit prefix** name the module (`freedreno:`, `nir:`, `tu:`), first
+  line <= 75 columns, body says why. `Fixes:` for a regression, `Closes:` for an
+  issue.
+- **Testing** per commit: the tree builds, `meson test`, and where possible
+  dEQP/Vulkan CTS or a device run. An MR without test evidence is a draft.
+- **AI disclosure.** `Assisted-by: LLM` when AI took part in decisions or code,
+  `Generated-by: LLM` when it wrote almost everything. The submitter must
+  understand the change, write the MR text in their own words, and interact with
+  reviewers directly; autonomous MR activity is explicitly not allowed.
+- **License.** Mesa takes contributions under MIT. Code from GPL-3.0 projects
+  cannot be sent as-is; it has to come from its authors or be an independent
+  implementation.
 
-## Two layers of branches
+## License gate, now checked against each source
 
-Do not make one branch per Android leg. A leg is a build recipe; a branch is a reviewable
-change. Keep them separate:
-
-1. **Topic branches**, cut from `main`, one per logical series. These are the only MR
-   candidates.
-2. **Build branches**, cut from the pin, carrying the topic branches a driver leg needs. They
-   exist to produce a `.so` and are never opened as MRs.
-
-### Topic branches
-
-| branch | contents | origin | MR? |
-|---|---|---|---|
-| `rm/nir-offset-wrap` | `0904`, the 32-bit IO offset wrap | this repository | yes: one commit, independent of everything else, the only clean candidate |
-| `rm/freedreno-winnative` | mesh-shader emulation, wave32 subgroups, three A8xx hang fixes, DD shuffle broadcast | WinNative-Emu/Drivers, Droid-Deck/Drivers | only with those authors; the series is theirs |
-| `rm/freedreno-a8xx-gen8` | the 11-commit gen8 stack, then A825/A850 entries, shared-mem and double-threadsize follow-ups | whitebelyash `turnip/gen8`, Banners | only with those authors; it is one series, not 11 MRs |
-| `rm/freedreno-a710-720` | A710/A720/A722 device entries and the UBWC gralloc detection | Vauzi-17, Banners | coordinate with Vauzi-17; new-hardware enablement |
-| `rm/mr46926-d32s8` | the D32S8 narrow fix | Mesa MR 46926 | no: it is already an MR, review there instead |
-| `rm/android-ndk-r29` | `0902`, Bionic stub and NDK r29 build fixes | this repository | no: Android cross-build only, out of Mesa's scope |
-
-Dependency order inside the A8xx work: `0001 -> 0002`, then `0003`, `0004`, `0005`, and the
-shuffle fix after `0002` (`make_shuffle_mixed` builds on the half-subgroup change). The gen8
-commits keep their own order; A825/A850/shared-mem/double-threadsize go after them because they
-edit the same device table. `0904` depends on nothing.
-
-### Build branches
-
-| branch | base | what it is |
+| source | license | what that means here |
 |---|---|---|
-| `rm/android-standard` | `cad5ef5` | Standard leg: topic `rm/android-ndk-r29` only |
-| `rm/android-a8xx` | `cad5ef5` | A8xx leg: NDK + winnative + gen8 |
-| `rm/android-710-720` | `cad5ef5` | 710/720 leg: NDK + A710/A720 |
-| `rm/android-aio` | `cad5ef5` | AIO leg: NDK + winnative + gen8 + A710/A720 + D32S8 |
+| this repository's patches | no license file; author `keks2293` | the author can submit them under MIT |
+| `The412Banner/Banners-Turnip` | GPL-3.0 | nothing from it can be sent to Mesa as-is |
+| `Droid-Deck/Drivers` | GPL-3.0 | its NIR/IR3 patches cannot be sent as-is |
+| `WinNative-Emu/Drivers` | GPL-3.0 | Max's mesh-shader, wave32 and A8xx hang series cannot be sent as-is |
+| `Vauzi-17/710` | GPL-3.0 | the A710/A720 entries cannot be sent as-is |
+| whitebelyash's `turnip/gen8` commits | Mesa-fork lineage (MIT), distributed inside a GPL-3.0 repo | the code's own license is compatible, but the authors should be asked before someone else submits their series |
 
-Each build branch is the exact tree a leg was built from; record its `git rev-parse HEAD` and
-`git diff cad5ef5..HEAD | sha256sum` next to the artefact. That replaces "the patch list
-probably applies" with "this is the tree".
+So the branches that reach an A740 through Banners' recipes are not upstream
+candidates; only the sparse fixes above and the NIR wrap are ours.
+
+## Topic branches still to build
+
+| branch | contents | blocker |
+|---|---|---|
+| `rm/freedreno-a8xx-gen8` | the 11-commit gen8 stack, then A825/A850 entries, shared-mem and double-threadsize follow-ups | GPL-3.0 distribution / authorship; also carries `HACK:` commits that are not upstream material |
+| `rm/freedreno-winnative` | mesh-shader emulation, wave32 subgroups, three A8xx hang fixes, DD shuffle broadcast | GPL-3.0 |
+| `rm/freedreno-a710-720` | A710/A720/A722 device entries and the UBWC gralloc detection | GPL-3.0; coordinate with Vauzi-17 |
+| `rm/android-ndk-r29` | `0902`, Bionic stub and NDK r29 build fixes | Android-only, out of Mesa's scope; keep local |
+
+Dependency order inside the A8xx work: `0001 -> 0002`, then `0003`, `0004`, `0005`,
+and the shuffle fix after `0002` (`make_shuffle_mixed` builds on the half-subgroup
+change). The gen8 commits keep their own order; A825/A850/shared-mem/double-threadsize
+go after them because they edit the same device table.
+
+## Build branches
+
+The Android legs are recipes, not review units. When the build tree exists, cut one
+branch per leg from the same base and record the tree hash next to the artefact:
+
+| branch | base | contents |
+|---|---|---|
+| `rm/android-standard` | `cad5ef5` | `0902` only |
+| `rm/android-a8xx` | `cad5ef5` | `0902` + winnative + gen8 |
+| `rm/android-710-720` | `cad5ef5` | `0902` + A710/A720 |
+| `rm/android-aio` | `cad5ef5` | `0902` + winnative + gen8 + A710/A720 + D32S8 |
+
+They are never opened as MRs.
 
 ## Commands
 
@@ -76,25 +103,15 @@ cd mesa
 git remote add upstream https://gitlab.freedesktop.org/mesa/mesa.git
 git fetch upstream
 
-# topic branch off the current upstream, not off the older fork main
-git switch -c rm/nir-offset-wrap upstream/main
+git switch -c rm/topic upstream/main
 # ... commits ...
-git push -u origin rm/nir-offset-wrap
-
-# build branch off the pin; the topic commits are cherry-picked or rebased onto it
-git switch -c rm/android-aio cad5ef5553b
-git rebase --onto rm/android-aio cad5ef5553b rm/freedreno-a8xx   # or cherry-pick the range
+git push -u origin rm/topic
 ```
 
 Keep the fork in sync before cutting a branch: `git fetch upstream && git switch main &&
 git merge --ff-only upstream/main && git push origin main`.
 
-For an MR: title prefixed with the module, target `main` for a topic branch, target the
-dependency branch for a stacked series and say so in the description, and tick *Allow commits
-from members who can merge to the target branch*. Draft it until the device run exists.
-
-## What the build branches do not fix
-
-`0902` and the Android gralloc/WSI work stay out of Mesa's tree. The Android cross build is this
-repository's problem (`docs/build.md`); a branch on the Mesa fork is for code that can be
-reviewed upstream, not for a Bionic workaround or a leg's patch composition.
+For an MR: title prefixed with the module, target `main` for a topic branch, target
+the dependency branch for a stacked series and say so in the description, and tick
+*Allow commits from members who can merge to the target branch*. Draft it until the
+device run exists.
