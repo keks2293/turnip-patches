@@ -1,3 +1,28 @@
+tu: keep sparse residency self-consistent
+
+Three fixes in common code, each a worse state on its own:
+
+1. The format query gated SPARSE_RESIDENCY on
+   ubwc_all_formats_compatible, so a sparse query failed on a7xx gen2
+   while the feature was advertised.
+
+2. fd6_layout_image() demotes narrow images to TILE6_LINEAR, but sparse
+   bookkeeping needs one tile mode for the whole image.  Vulkan forbids
+   SPARSE_RESIDENCY with LINEAR tiling too
+   (VUID-VkImageCreateInfo-tiling-04121).  Keep a sparse image tiled.
+
+3. tu_image_init() tested the requested tile mode instead of the layout
+   it got, so a small image passed with sparse bookkeeping over a linear
+   layout.  Check image->layout[i].tile_mode after the layout loop.
+
+dEQP-VK.sparse_resources.* on an A740: 2144 Pass / 0 Fail / 17258
+NotSupported before, 6332 / 0 / 13070 after.  All 962 new passes come
+from fix 2.
+
+Assisted-by: LLM
+
+---
+
 Keep sparse residency self-consistent: one tile mode, one question answered once.
 
 Sparse residency on A740 (a7xx gen2) is wrong in three places, and every subset
@@ -77,65 +102,65 @@ Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
 
 Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
+diff --git a/src/freedreno/fdl/fd6_layout.c b/src/freedreno/fdl/fd6_layout.c
+index 19c38a2d031..1e5efd7c365 100644
 --- a/src/freedreno/fdl/fd6_layout.c
 +++ b/src/freedreno/fdl/fd6_layout.c
-@@ -155,8 +155,14 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
+@@ -155,8 +155,13 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
     if (!params->force_ubwc &&
         layout->width0 < layout->linear_fallback_threshold_texels) {
        layout->ubwc = false;
 -      /* Linear D/S is not supported by HW. */
 -      if (!util_format_is_depth_or_stencil(params->format))
 +      /* Linear D/S is not supported by HW.  Nor is linear sparse: the sparse
-+       * bookkeeping addresses tiles (granularity, mip tail offsets), so a
-+       * sparse image keeps its tile mode however narrow it is and the narrow
-+       * levels land in the mip tail computed below.  Vulkan says the same from
-+       * the other side: VUID-VkImageCreateInfo-tiling-04121 forbids
-+       * SPARSE_RESIDENCY together with LINEAR tiling.
++       * bookkeeping addresses granules and a mip tail, so a sparse image keeps
++       * its tile mode however narrow it is and the narrow levels land there.
++       * Vulkan forbids SPARSE_RESIDENCY with LINEAR tiling (VUID-VkImage-
++       * CreateInfo-tiling-04121).
 +       */
 +      if (!util_format_is_depth_or_stencil(params->format) && !params->sparse)
           layout->tile_mode = TILE6_LINEAR;
     }
  
-@@ -168,7 +174,11 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
+@@ -168,7 +173,10 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
        layout->tile_all = true;
  
     if (layout->tile_mode != TILE6_LINEAR &&
 -       params->force_disable_linear_fallback) {
 +       (params->force_disable_linear_fallback || params->sparse)) {
-+      /* A sparse image is tiled at every level, not just at level 0: the sparse
-+       * bookkeeping hands out granule-aligned ranges and a mip tail, which is
-+       * only coherent with one tile mode for the whole image.
++      /* A sparse image is tiled at every level: the mip tail is only coherent
++       * with one tile mode for the whole image.
 +       */
        layout->tile_all = true;
     }
  
+diff --git a/src/freedreno/vulkan/tu_formats.cc b/src/freedreno/vulkan/tu_formats.cc
+index d13cbef069d..93724736595 100644
 --- a/src/freedreno/vulkan/tu_formats.cc
 +++ b/src/freedreno/vulkan/tu_formats.cc
-@@ -914,7 +914,12 @@ tu_get_image_format_properties(
+@@ -683,7 +683,10 @@ tu_get_image_format_properties(
     }
  
     if (info->flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT) {
 -      if (!(physical_device->has_sparse_prr && physical_device->info->props.ubwc_all_formats_compatible))
-+      /* Match the feature exposure in tu_get_features(): sparse residency is
-+       * gated by has_sparse_prr, not by ubwc_all_formats_compatible.  Sparse
-+       * images are always tiled because ubwc_possible() rejects
-+       * SPARSE_RESIDENCY, and tu_image_init() refuses the linear fallback.
++      /* Match tu_get_features(): sparse residency is gated by has_sparse_prr,
++       * not by ubwc_all_formats_compatible.
 +       */
 +      if (!physical_device->has_sparse_prr)
           return tu_image_unsupported_format(pImageFormatProperties);
  
        /* Don't support multi-planar formats with sparse yet */
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+index 4c5f5b34753..5b7c8df002f 100644
 --- a/src/freedreno/vulkan/tu_image.cc
 +++ b/src/freedreno/vulkan/tu_image.cc
-@@ -718,17 +718,6 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -682,15 +682,6 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
        tile_mode = TILE6_LINEAR;
     }
  
--   /* We cannot support sparse residency with linear images.  The sparse
--    * bookkeeping addresses the tiled layout, so a linear image created with
--    * SPARSE_RESIDENCY silently reads and writes the wrong places instead of
--    * failing, and the format query cannot see the format list which demoted
--    * us to linear.  Refuse the create.
+-   /* Sparse residency needs the tiled layout, so a linear image would be
+-    * mis-addressed.  The format query cannot see the format list which demoted
+-    * us, so refuse the create.
 -    */
 -   if (image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT) {
 -      if (tile_mode != TILE6_3)
@@ -145,24 +170,13 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
     for (uint32_t i = 0; i < tu6_plane_count(image->vk.format); i++) {
        struct fdl_layout *layout = &image->layout[i];
        enum pipe_format format = tu6_plane_format(image->vk.format, i);
-@@ -823,6 +812,28 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -774,6 +765,17 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
        image->total_size = MAX2(image->total_size, layout->size);
     }
  
-+   /* We cannot support sparse residency with a linear layout: the sparse
-+    * bookkeeping (granularity, mip tail offset and size) addresses the tiled
-+    * layout, so a linear image created with SPARSE_RESIDENCY silently reads and
-+    * writes the wrong places instead of failing.  Vulkan states the same rule to
-+    * the application, VUID-VkImageCreateInfo-tiling-04121.
-+    *
-+    * fd6_layout.c now keeps a sparse image tiled whatever its width, so this
-+    * check is the backstop and not the mechanism.  It asks for the layout which
-+    * was actually computed - image->layout[i].tile_mode - instead of the tile
-+    * mode selected above, because that is the only question which cannot
-+    * disagree with fdl: turnip still has a path which asks for a linear tile
-+    * mode (r8g8 together with HOST_TRANSFER, further up), and testing the
-+    * request is what let a narrow image reach the sparse machinery with a
-+    * linear layout.
++   /* Sparse residency needs the tiled layout, so check the layout which was
++    * actually computed: the requested tile mode can disagree with fdl.  With
++    * the fd6_layout.c change this is a backstop.
 +    */
 +   if (image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT) {
 +      for (uint32_t i = 0; i < tu6_plane_count(image->vk.format); i++) {

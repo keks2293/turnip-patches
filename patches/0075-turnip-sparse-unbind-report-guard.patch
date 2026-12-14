@@ -1,3 +1,21 @@
+tu: do not report an address for a sparse buffer unbind
+
+A sparse buffer may legally be bound to VK_NULL_HANDLE, and
+tu_BindBufferMemory2() models that by setting bo to NULL.  The
+VK_EXT_device_address_binding_report call then dereferences it and kills
+the client, even when no callback is registered.
+
+Report only a real binding.  A sparse bind records no packets, so nothing
+else changes.
+
+On an A740 the unbind probe went from SIGSEGV to 0, and
+dEQP-VK.sparse_resources stays at 6332 pass / 0 fail.
+
+Fixes: 47de27cde1b ("tu: Implement VK_EXT_device_address_binding_report")
+Generated-by: LLM
+
+---
+
 A legal vkBindBufferMemory2(memory = VK_NULL_HANDLE) dereferences a NULL bo and kills the client.
 Reproduced on A740 with a four-line probe: rc=139 with and without VK_EXT_device_address_binding_report
 enabled (C evaluates the arguments before vk_address_binding_report's "no callback" early return), on
@@ -28,24 +46,19 @@ here to price in GPU time.
 Generated-by: LLM
 
 diff --git a/src/freedreno/vulkan/tu_buffer.cc b/src/freedreno/vulkan/tu_buffer.cc
-index 1ff45db2d2f..4559faea10b 100644
+index 1ff45db2d2f..d2921d09a92 100644
 --- a/src/freedreno/vulkan/tu_buffer.cc
 +++ b/src/freedreno/vulkan/tu_buffer.cc
-@@ -220,9 +220,20 @@ tu_BindBufferMemory2(VkDevice device,
+@@ -220,9 +220,15 @@ tu_BindBufferMemory2(VkDevice device,
  
        TU_RMV(buffer_bind, dev, buffer);
  
 -      vk_address_binding_report(&instance->vk, &buffer->vk.base,
 -                                buffer->bo->iova, buffer->bo->size,
 -                                VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT);
-+      /* Binding to VK_NULL_HANDLE memory is legal - VUID-VkBindBufferMemoryInfo-
-+       * memory-01034 only asks for a buffer created with
-+       * VK_BUFFER_CREATE_SPARSE_BINDING_BIT - and the branch above models it by
-+       * setting bo to NULL. There is then no address to report, so report only a
-+       * real binding. The call cannot be relied on to filter this: C evaluates the
-+       * arguments first, so buffer->bo->iova faults before
-+       * vk_address_binding_report() reaches its "no callback registered" early
-+       * return.
++      /* An unbind sets bo to NULL, so there is no address to report.  The
++       * call's own no-callback check is too late to avoid the dereference:
++       * C evaluates the arguments first.
 +       */
 +      if (buffer->bo) {
 +         vk_address_binding_report(&instance->vk, &buffer->vk.base,
@@ -55,6 +68,3 @@ index 1ff45db2d2f..4559faea10b 100644
     }
     return VK_SUCCESS;
  }
--- 
-2.56.0
-

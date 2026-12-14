@@ -17,15 +17,24 @@ handoff point.
 | `rm/tu-sparse-residency` | 2: `tu: drop the UBWC gate on sparseResidencyImage2D`, `tu: keep sparse residency self-consistent` | `dEQP-VK.sparse_resources.*` 2144 -> 6332 Pass, 0 Fail both arms; curated 953-case list unchanged; A740 probes byte-identical | second MR, after the first; say in the description that a8xx sparse CTS was not re-run |
 | `rm/nir-offset-wrap` | 1: `nir/lower_explicit_io: keep the 32-bit offset wrap with offset_shift` | context check only: `git apply` onto `cad5ef5553b`; no build, no device | **do not open an MR** until it is built and a device or CTS run exists |
 
-Pushed 2026-12-13. Remote tips, after `git fetch origin`: `rm/tu-sparse-unbind`
-`c44fa4ea057d`, `rm/tu-sparse-residency` `7d081d846a2`, `rm/nir-offset-wrap`
-`69441481066c`; each is 0 commits behind `upstream/main` `a2307d8`. The badge change
-was a rewrite: the gate lift is common code (it removes a condition, not a gen2
-branch) and its subject now says so, force-pushed with `--force-with-lease` before
-any MR existed. The push needed a
-full-history clone first: GitLab rejects pushes from a shallow repository
-(`shallow update not allowed`), so the depth-1 clone was unshallowed before the
-branches went up.
+Pushed 2026-12-13; the two sparse branches were rewritten on 2026-12-14 to
+trim the commit messages and the authored code comments (functional code
+unchanged). Remote tips, after `git fetch origin`: `rm/tu-sparse-unbind`
+`0deea1a05b4`, `rm/tu-sparse-residency` `e3c4a19daca`, `rm/nir-offset-wrap`
+`69441481066c`; each is 0 commits behind `upstream/main` `a2307d8`. Both sparse
+branches were force-pushed with `--force-with-lease` before any MR existed. The
+first rewrite had already renamed the gate-lift subject: the change is common
+code (it removes a condition, not a gen2 branch) and its subject now says so.
+The first push needed a full-history clone first: GitLab rejects pushes from a
+shallow repository (`shallow update not allowed`), so the depth-1 clone was
+unshallowed before the branches went up.
+
+The four patch files now carry the short Mesa message above a `---` fold and keep
+the original measurement prose below it. `scripts/apply-patch-stack.sh` stops at
+the `---`, so a branch rebuilt from them gets the short message; `git apply`
+ignores the prose. All four were re-checked at `adb5358d556` and at `a2307d8` on
+2026-12-14, and the trimmed trees differ from the previously pushed ones only in
+comment lines.
 
 The four sparse patches are this repository's own (author `keks2293`), so they can
 be submitted under Mesa's MIT license. They were exported against `adb5358d556` and
