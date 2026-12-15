@@ -2,10 +2,11 @@ tu: drop the UBWC gate on sparseResidencyImage2D
 
 The gate asked whether UBWC metadata depends on the format, which says
 nothing about sparse support: ubwc_possible() rejects SPARSE_RESIDENCY
-unconditionally, so a sparse image is always tiled and never compressed.
+unconditionally, so a sparse image is never compressed.
 
-The property is false on a7xx gen2 only, so only gen2 changes; gen3 and
-a8xx keep the same behaviour.  Make the capability follow has_sparse_prr.
+The property is false on a7xx gen2 only, so only gen2 gains the feature;
+gen3 and a8xx already advertised it.  Make the capability follow
+has_sparse_prr.
 
 With the gate gone, refuse the hole it hid: a sparse mutable image whose
 format list demotes the layout to linear cannot be described by the
@@ -27,10 +28,19 @@ rejection introduced here - it removes the only path reachable from
 vkd3d into it.
 
 Scope: the feature was not exported on a7xx gen2 only (FD730/735/740, FD740v3, A32,
-X1-45, X1-85), so on gen3 and a8xx this patch changes nothing. Those two generations
-cannot be measured on this bench - it is an A740, gen2 - so the statement is read off
-the property tables, not tested (the same way 0064's gen3 half was settled, audit 12.36
-of docs/a740-code-audit-2026-12-01.md).
+X1-45, X1-85). On gen3 and a8xx the feature set does not change, but the create and
+query rejections still run there: they refuse a sparse mutable image whose format
+list forces the linear fallback. Those generations cannot be measured on this
+bench - it is an A740, gen2 - so the statement is read off the property tables, not
+tested (the same way 0064's gen3 half was settled, audit 12.36 of
+docs/a740-code-audit-2026-12-01.md).
+
+The layout half is not gen2-only either, and it is not about a 512-texel cutoff:
+fdl_linear_fallback_threshold_texels() is FDL_LINEAR_FALLBACK_THRESHOLD, which is
+16 texels (16 * blockwidth on HW with supports_linear_mipmap_threshold_in_blocks).
+So the demotion only reaches images - or mip levels - narrower than 16 texels.
+Every 11-pixel-wide sparse CTS image is in that set; a 256x256 sparse image is not,
+and keeps the tiled layout with or without this patch.
 
 Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 

@@ -192,3 +192,14 @@ Reflowed; the VUID now sits on one line.
     push:   --force-with-lease=...:a24e5294bd3e516ba7f782afc3d4635a3bfc4bcd, forced update
     remote: ls-remote -> 4d2ac1e14a9
     patches 0004+0051 re-applied at a2307d8 -> same tree 133fa99c463
+
+Correction, 2026-12-15: 0004's prose said "on gen3 and a8xx this patch changes
+nothing".  Wrong twice: the create and query rejections run on every gen, and
+the layout half is not gen2-only.  It also gave the wrong sense of scale in the
+session notes - fdl_linear_fallback_threshold_texels() is
+FDL_LINEAR_FALLBACK_THRESHOLD = 16 texels (16 * blockwidth on HW with
+supports_linear_mipmap_threshold_in_blocks), not 512.  Only images or mip levels
+narrower than 16 texels take the linear fallback, which is why every failing CTS
+shape was 11 pixels wide and why a 256x256 sparse image never took that path.
+Message and prose corrected; the diff is untouched and still rebuilds
+133fa99c463 at a2307d8 and applies at adb5358d556.
