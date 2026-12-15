@@ -23,12 +23,14 @@ On 2026-12-15 the two unbind patches were rewritten again to drop the incorrect
 "legal unbind" claim and the non-existent `01034`/`01054` VUIDs, and
 `rm/tu-sparse-unbind` was deleted from the fork: those guards are local-only.
 Also on 2026-12-15 the residency branch was squashed to one commit,
-`4ae46548ee2`: `0051` deletes the create-time check that `0004` adds, and a
+`01e30fd28c8`: `0051` deletes the create-time check that `0004` adds, and a
 series that adds a check and then removes it is not bisectable, so shipping the
-pair as it was would have shown reviewers a 962-fail commit. The squashed tree
-is `e2c2289a9a1`, byte-identical to the two-commit tree that was measured.
-Remote tips now: `rm/tu-sparse-residency` `4ae46548ee2`, `rm/nir-offset-wrap`
-`69441481066c`; each is 0 commits behind `upstream/main` `a2307d8`. The sparse
+pair as it was would have shown reviewers a 962-fail commit. The same pass cut
+the commit body and the authored comments to what the code cannot say itself;
+the tree is `9bb19644658`, the measured two-commit tree with comment text only
+changed. Remote tips now: `rm/tu-sparse-residency` `01e30fd28c8`,
+`rm/nir-offset-wrap` `69441481066c`; each is 0 commits behind `upstream/main`
+`a2307d8`. The sparse
 branches were force-pushed with `--force-with-lease` before any MR existed. The
 first rewrite had already renamed the gate-lift subject: the change is common
 code (it removes a condition, not a gen2 branch) and its subject now says so.
@@ -41,10 +43,11 @@ the original measurement prose below it. `scripts/apply-patch-stack.sh` stops at
 the `---`, so a branch rebuilt from them gets the short message; `git apply`
 ignores the prose. `0075`/`0077` were re-checked at `adb5358d556` and at
 `a2307d8` on 2026-12-15 after the rewrite; the diffs still touch only comment
-lines, and `0004`/`0051` are unchanged. The patch files stay split because the
-Android and release stacks apply them to a different base, but the fork branch
-carries them as one commit: the two are a remove-and-replace of the same check,
-not two changes.
+lines. `0004`/`0051` were re-exported the same day with the shortened comments
+and apply in order at `a2307d8` to exactly the branch tree `9bb19644658`. The
+patch files stay split because the Android and release stacks apply them to a
+different base, but the fork branch carries them as one commit: the two are a
+remove-and-replace of the same check, not two changes.
 
 The four sparse patches are this repository's own (author `keks2293`), so they can
 be submitted under Mesa's MIT license. They were exported against `adb5358d556` and

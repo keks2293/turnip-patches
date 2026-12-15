@@ -149,3 +149,23 @@ exists for an authenticated user (an anonymous curl of the same path answers
 
 The patch files stay split: the Android and release stacks apply 0004 and 0051
 in order to a different base, and only the fork branch needed one commit.
+
+That squash was revised the same day, and this block supersedes the block above:
+the commit body and the authored comments were cut to the short version (the
+first squash read like a changelog).  Code is unchanged, comments are not, so
+the tree is no longer identical to the measured one - the difference was
+inspected and is comment lines only.
+
+    re-export: 0004 and 0051 rebuilt from git diff, prose headers kept
+               apply in order at a2307d8 -> tree 9bb19644658f88011df5f8c755365d95ab0910b6
+               (same tree as the trimmed two-commit series: yes)
+
+    commit:  01e30fd28c8434672c57fe6c56bcfab8dbdaf7fa
+             tu: keep sparse residency self-consistent
+    parent:  a2307d8adfd
+    diff 4ae46548ee2 -> 01e30fd28c8: 9 insertions, 16 deletions, 4 files, comments only
+    push:    --force-with-lease=refs/heads/rm/tu-sparse-residency:4ae46548ee2cecf8865cc4b65c75373fc2e8a892
+             4ae46548ee2...01e30fd28c8 forced update
+    remote:  ls-remote -> 01e30fd28c8 refs/heads/rm/tu-sparse-residency
+
+    MR:  https://gitlab.freedesktop.org/rusmitkov/mesa/-/merge_requests/new?merge_request%5Bsource_branch%5D=rm%2Ftu-sparse-residency

@@ -103,34 +103,30 @@ Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
 Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 diff --git a/src/freedreno/fdl/fd6_layout.c b/src/freedreno/fdl/fd6_layout.c
-index 19c38a2d031..1e5efd7c365 100644
+index 19c38a2d031..7e271eee7c1 100644
 --- a/src/freedreno/fdl/fd6_layout.c
 +++ b/src/freedreno/fdl/fd6_layout.c
-@@ -155,8 +155,13 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
+@@ -155,8 +155,11 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
     if (!params->force_ubwc &&
         layout->width0 < layout->linear_fallback_threshold_texels) {
        layout->ubwc = false;
 -      /* Linear D/S is not supported by HW. */
 -      if (!util_format_is_depth_or_stencil(params->format))
-+      /* Linear D/S is not supported by HW.  Nor is linear sparse: the sparse
-+       * bookkeeping addresses granules and a mip tail, so a sparse image keeps
-+       * its tile mode however narrow it is and the narrow levels land there.
-+       * Vulkan forbids SPARSE_RESIDENCY with LINEAR tiling (VUID-VkImage-
-+       * CreateInfo-tiling-04121).
++      /* Linear D/S is not supported by HW.  Neither is linear sparse, which
++       * needs one tile mode for the whole image (VUID-VkImageCreateInfo-
++       * tiling-04121).
 +       */
 +      if (!util_format_is_depth_or_stencil(params->format) && !params->sparse)
           layout->tile_mode = TILE6_LINEAR;
     }
  
-@@ -168,7 +173,10 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
+@@ -168,7 +171,8 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
        layout->tile_all = true;
  
     if (layout->tile_mode != TILE6_LINEAR &&
 -       params->force_disable_linear_fallback) {
 +       (params->force_disable_linear_fallback || params->sparse)) {
-+      /* A sparse image is tiled at every level: the mip tail is only coherent
-+       * with one tile mode for the whole image.
-+       */
++      /* Sparse images are tiled at every level. */
        layout->tile_all = true;
     }
  
@@ -151,10 +147,10 @@ index d13cbef069d..93724736595 100644
  
        /* Don't support multi-planar formats with sparse yet */
 diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
-index 4c5f5b34753..5b7c8df002f 100644
+index 8aab54d1e4b..3d7b0ef9680 100644
 --- a/src/freedreno/vulkan/tu_image.cc
 +++ b/src/freedreno/vulkan/tu_image.cc
-@@ -682,15 +682,6 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -705,15 +705,6 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
        tile_mode = TILE6_LINEAR;
     }
  
@@ -170,13 +166,12 @@ index 4c5f5b34753..5b7c8df002f 100644
     for (uint32_t i = 0; i < tu6_plane_count(image->vk.format); i++) {
        struct fdl_layout *layout = &image->layout[i];
        enum pipe_format format = tu6_plane_format(image->vk.format, i);
-@@ -774,6 +765,17 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -797,6 +788,16 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
        image->total_size = MAX2(image->total_size, layout->size);
     }
  
-+   /* Sparse residency needs the tiled layout, so check the layout which was
-+    * actually computed: the requested tile mode can disagree with fdl.  With
-+    * the fd6_layout.c change this is a backstop.
++   /* Sparse residency needs tiled storage, so check the layout fdl computed
++    * rather than the tile mode we asked for.
 +    */
 +   if (image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT) {
 +      for (uint32_t i = 0; i < tu6_plane_count(image->vk.format); i++) {
