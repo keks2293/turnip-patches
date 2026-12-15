@@ -169,3 +169,15 @@ inspected and is comment lines only.
     remote:  ls-remote -> 01e30fd28c8 refs/heads/rm/tu-sparse-residency
 
     MR:  https://gitlab.freedesktop.org/rusmitkov/mesa/-/merge_requests/new?merge_request%5Bsource_branch%5D=rm%2Ftu-sparse-residency
+
+Second trim, same day: the comment above `sparseResidencyImage2D = has_sparse_prr`
+and the two-line query comment both explained a removal, which the diff and the
+commit body already say.  Removed the first, cut the second to `Match
+tu_get_features().`; the comments that explain non-obvious code (why sparse
+cannot be linear, which layout is checked) stay.
+
+    tree:    db39079b724e42b460b1f9188da1824d14395afe
+    commit:  a24e5294bd3e516ba7f782afc3d4635a3bfc4bcd  (parent a2307d8adfd)
+    diff 01e30fd28c8 -> a24e5294bd3: 8 deletions, 1 insertion, comments only
+    push:   --force-with-lease=...:01e30fd28c8434672c57fe6c56bcfab8dbdaf7fa, forced update
+    remote: ls-remote -> a24e5294bd3

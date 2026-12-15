@@ -131,17 +131,15 @@ index 19c38a2d031..7e271eee7c1 100644
     }
  
 diff --git a/src/freedreno/vulkan/tu_formats.cc b/src/freedreno/vulkan/tu_formats.cc
-index d13cbef069d..93724736595 100644
+index d13cbef069d..c4c826ae5b8 100644
 --- a/src/freedreno/vulkan/tu_formats.cc
 +++ b/src/freedreno/vulkan/tu_formats.cc
-@@ -683,7 +683,10 @@ tu_get_image_format_properties(
+@@ -683,7 +683,8 @@ tu_get_image_format_properties(
     }
  
     if (info->flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT) {
 -      if (!(physical_device->has_sparse_prr && physical_device->info->props.ubwc_all_formats_compatible))
-+      /* Match tu_get_features(): sparse residency is gated by has_sparse_prr,
-+       * not by ubwc_all_formats_compatible.
-+       */
++      /* Match tu_get_features(). */
 +      if (!physical_device->has_sparse_prr)
           return tu_image_unsupported_format(pImageFormatProperties);
  

@@ -35,18 +35,15 @@ of docs/a740-code-audit-2026-12-01.md).
 Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
-index d735338ca9b..bff328d73e6 100644
+index d735338ca9b..df8d60d24dd 100644
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -499,8 +499,10 @@ tu_get_features(struct tu_physical_device *pdevice,
+@@ -499,8 +499,7 @@ tu_get_features(struct tu_physical_device *pdevice,
     features->shaderInt16 = true;
     features->sparseBinding = pdevice->has_sparse;
     features->sparseResidencyBuffer = pdevice->has_sparse_prr;
 -   features->sparseResidencyImage2D = pdevice->has_sparse_prr &&
 -      pdevice->info->props.ubwc_all_formats_compatible;
-+   /* Sparse images are never compressed (ubwc_possible() rejects
-+    * SPARSE_RESIDENCY), so the UBWC property says nothing here.
-+    */
 +   features->sparseResidencyImage2D = pdevice->has_sparse_prr;
     features->sparseResidency2Samples = features->sparseResidencyImage2D;
     features->sparseResidency4Samples = features->sparseResidencyImage2D;
