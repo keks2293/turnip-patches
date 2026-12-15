@@ -130,6 +130,21 @@ index 19c38a2d031..88904d2d11e 100644
        layout->tile_all = true;
     }
  
+diff --git a/src/freedreno/fdl/freedreno_layout.h b/src/freedreno/fdl/freedreno_layout.h
+index 7cf7ea48f81..3d6003ecf1d 100644
+--- a/src/freedreno/fdl/freedreno_layout.h
++++ b/src/freedreno/fdl/freedreno_layout.h
+@@ -105,8 +105,8 @@ struct fdl_image_params {
+    bool is_3d;
+    bool is_mutable;
+ 
+-   /* Whether to force extra padding between layers in order to help emulate
+-    * standard sparse tiling.
++   /* VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT: the image is tiled at every level
++    * and the small mip levels are placed in the sparse mip tail.
+     */
+    bool sparse;
+ 
 diff --git a/src/freedreno/vulkan/tu_formats.cc b/src/freedreno/vulkan/tu_formats.cc
 index d13cbef069d..c4c826ae5b8 100644
 --- a/src/freedreno/vulkan/tu_formats.cc

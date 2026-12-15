@@ -203,3 +203,15 @@ narrower than 16 texels take the linear fallback, which is why every failing CTS
 shape was 11 pixels wide and why a 256x256 sparse image never took that path.
 Message and prose corrected; the diff is untouched and still rebuilds
 133fa99c463 at a2307d8 and applies at adb5358d556.
+
+Fourth trim, same day: fdl_image_params::sparse still said "force extra padding
+between layers to help emulate standard sparse tiling", which describes neither
+what sets it (SPARSE_RESIDENCY_BIT) nor what it now does (tile mode at every
+level plus mip tail placement).  Comment replaced; no behaviour change.
+
+    tree:   206ee879f06bce98459cea3196e93ef089d2d78f
+    commit: b972be7e9d5ec2b04c50da19b5202e3f0364c7b9  (parent a2307d8adfd)
+    diff 4d2ac1e14a9 -> b972be7e9d5: one comment block
+    push:   --force-with-lease=...:4d2ac1e14a92986be02536bbe9a3863c8700cf2e, forced update
+    remote: ls-remote -> b972be7e9d5
+    0051 is now a 4-file patch; 0004+0051 still rebuild this tree at a2307d8
