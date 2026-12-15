@@ -1,52 +1,43 @@
-tu: do not report an address for a sparse buffer unbind
+tu: do not report an address for a NULL buffer binding
 
-A sparse buffer may legally be bound to VK_NULL_HANDLE, and
-tu_BindBufferMemory2() models that by setting bo to NULL.  The
-VK_EXT_device_address_binding_report call then dereferences it and kills
-the client, even when no callback is registered.
+tu_BindBufferMemory2() clears bo when memory is VK_NULL_HANDLE.  The
+address binding report added in 47de27cde1b then reads bo->iova and
+crashes, even with no debug callback registered: the arguments are
+evaluated before vk_address_binding_report() can return early.
 
-Report only a real binding.  A sparse bind records no packets, so nothing
-else changes.
+vkBindBufferMemory2() requires a valid memory handle, so this is only
+reachable through invalid usage.  Skip the report when nothing was
+bound; the NULL branch only clears bo, so nothing else changes.
 
-On an A740 the unbind probe went from SIGSEGV to 0, and
-dEQP-VK.sparse_resources stays at 6332 pass / 0 fail.
-
-Fixes: 47de27cde1b ("tu: Implement VK_EXT_device_address_binding_report")
 Generated-by: LLM
 
 ---
 
-A legal vkBindBufferMemory2(memory = VK_NULL_HANDLE) dereferences a NULL bo and kills the client.
+A NULL memory binding reaches tu_BindBufferMemory2() with mem == NULL, which sets buffer->bo to NULL;
+the address report then evaluates buffer->bo->iova and kills the client.
+
 Reproduced on A740 with a four-line probe: rc=139 with and without VK_EXT_device_address_binding_report
 enabled (C evaluates the arguments before vk_address_binding_report's "no callback" early return), on
 our line and on stock Mesa 27. Measured: probe rc 139 -> 0 on both arms; CTS sparse_resources 6332 Pass
-/ 0 Fail / 13070 NotSupported. No GPU price: a sparse bind records no packets.
+/ 0 Fail / 13070 NotSupported.
+
+The call is invalid usage, not a spec gap: VUID-VkBindBufferMemoryInfo-buffer-01030 forbids binding a
+buffer created with sparse flags, and VUID-VkBindBufferMemoryInfo-memory-parameter requires a valid
+VkDeviceMemory handle. The legal way to unbind a sparse buffer is vkQueueBindSparse with
+VkSparseMemoryBind::memory = VK_NULL_HANDLE, which never enters this function. The NULL branch here
+predates sparse binding (72384715873, 2019) and is defensive.
+
+The report call was introduced by 47de27cde1b ("tu: Implement VK_EXT_device_address_binding_report").
+vk_address_binding_report (vulkan/runtime/vk_debug_utils.c:88-95) returns early when no callback is
+registered, but C evaluates the arguments first.
+
+Skip the report when there is no binding, matching the guard the non-sparse destroy path already uses.
+No command stream is involved: this branch only clears bo, so there is nothing to price in GPU time.
 
 Evidence: results/sparse-unbind-crash-0075.log
 
-vkBindBufferMemory2 with memory = VK_NULL_HANDLE is legal: VUID-VkBindBufferMemoryInfo-memory-01034
-only requires the buffer to have been created with VK_BUFFER_CREATE_SPARSE_BINDING_BIT, and turnip
-advertises sparseBinding. tu_BindBufferMemory2 models that case one line above the report, in the
-branch that sets buffer->bo to NULL, and then reports buffer->bo->iova unconditionally, so a legal
-unbind dereferences NULL and the client's process dies.
-
-Reproduced on this chip with a four-line client: create a SPARSE_BINDING buffer, bind it to
-VK_NULL_HANDLE. SIGSEGV, core dumped, on our line and on stock Mesa 27 (rc=139 in both). The
-VK_EXT_device_address_binding_report extension is not what makes it crash - vk_address_binding_report
-(vulkan/runtime/vk_debug_utils.c:88-95) returns early when no callback is registered, but C evaluates
-the arguments first, so the deref happens before the call. The same probe without the extension
-enabled crashes too, which is what rules the callback out.
-
-Introduced upstream by 47de27cde1b ("tu: Implement VK_EXT_device_address_binding_report").
-
-Skip the report when there is no binding, matching the pattern the unbind path already uses at
-tu_buffer.cc:109. No command stream is involved: a sparse bind records no packets, so there is nothing
-here to price in GPU time.
-
-Generated-by: LLM
-
 diff --git a/src/freedreno/vulkan/tu_buffer.cc b/src/freedreno/vulkan/tu_buffer.cc
-index 1ff45db2d2f..d2921d09a92 100644
+index 1ff45db2d2f..96c7c47bec3 100644
 --- a/src/freedreno/vulkan/tu_buffer.cc
 +++ b/src/freedreno/vulkan/tu_buffer.cc
 @@ -220,9 +220,15 @@ tu_BindBufferMemory2(VkDevice device,
@@ -56,8 +47,8 @@ index 1ff45db2d2f..d2921d09a92 100644
 -      vk_address_binding_report(&instance->vk, &buffer->vk.base,
 -                                buffer->bo->iova, buffer->bo->size,
 -                                VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT);
-+      /* An unbind sets bo to NULL, so there is no address to report.  The
-+       * call's own no-callback check is too late to avoid the dereference:
++      /* A NULL memory binding clears bo, so there is no address to report.
++       * The call's no-callback check is too late to avoid the dereference:
 +       * C evaluates the arguments first.
 +       */
 +      if (buffer->bo) {

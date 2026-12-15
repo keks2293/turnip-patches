@@ -9,19 +9,21 @@ No merge request was opened. Mesa's rules put the MR text and the submitter's
 judgement on the person, and forbid autonomous activity on MRs; the branch is the
 handoff point.
 
-## Branches pushed
+## Branches
 
 | branch | commits | evidence | next |
 |---|---|---|---|
-| `rm/tu-sparse-unbind` | 2: `tu: do not report an address for a sparse buffer unbind`, `tu: handle a sparse image unbind before the swapchain path` | A740 probe `rc=139 -> 0`, both with and without `VK_EXT_device_address_binding_report`; `dEQP-VK.sparse_resources.*` 6332 Pass / 0 Fail / 13070 NotSupported; `dEQP-VK.memory.binding.*` 6444 / 0 / 13294 | **first MR**: the series fixes a crash on a legal unbind, so valid binds take the same path as before |
-| `rm/tu-sparse-residency` | 2: `tu: drop the UBWC gate on sparseResidencyImage2D`, `tu: keep sparse residency self-consistent` | `dEQP-VK.sparse_resources.*` 2144 -> 6332 Pass, 0 Fail both arms; curated 953-case list unchanged; A740 probes byte-identical | second MR, after the first; say in the description that a8xx sparse CTS was not re-run |
+| `rm/tu-sparse-unbind` | 2: `tu: do not report an address for a NULL buffer binding`, `tu: handle a NULL image binding without swapchain info` | A740 probe `rc=139 -> 0`, both with and without `VK_EXT_device_address_binding_report`; `dEQP-VK.sparse_resources.*` 6332 Pass / 0 Fail / 13070 NotSupported; `dEQP-VK.memory.binding.*` 6444 / 0 / 13294 | **local-only, not an MR**: both calls are invalid usage (`01030` + `memory-parameter` for buffers, `01045` + `01632` for images), and no real client passes a NULL binding; the guards stay in the release/Android stack |
+| `rm/tu-sparse-residency` | 2: `tu: drop the UBWC gate on sparseResidencyImage2D`, `tu: keep sparse residency self-consistent` | `dEQP-VK.sparse_resources.*` 2144 -> 6332 Pass, 0 Fail both arms; curated 953-case list unchanged; A740 probes byte-identical | **first MR**; say in the description that a8xx sparse CTS was not re-run. The two commits are coupled (`0051` removes the check `0004` adds), so the first commit alone fails 962 create cases: squash or rewrite the pair before opening |
 | `rm/nir-offset-wrap` | 1: `nir/lower_explicit_io: keep the 32-bit offset wrap with offset_shift` | context check only: `git apply` onto `cad5ef5553b`; no build, no device | **do not open an MR** until it is built and a device or CTS run exists |
 
-Pushed 2026-12-13; the two sparse branches were rewritten on 2026-12-14 to
-trim the commit messages and the authored code comments (functional code
-unchanged). Remote tips, after `git fetch origin`: `rm/tu-sparse-unbind`
-`0deea1a05b4`, `rm/tu-sparse-residency` `e3c4a19daca`, `rm/nir-offset-wrap`
-`69441481066c`; each is 0 commits behind `upstream/main` `a2307d8`. Both sparse
+Pushed 2026-12-13; the sparse branches were rewritten on 2026-12-14 to trim
+the commit messages and the authored code comments (functional code unchanged).
+On 2026-12-15 the two unbind patches were rewritten again to drop the incorrect
+"legal unbind" claim and the non-existent `01034`/`01054` VUIDs, and
+`rm/tu-sparse-unbind` was deleted from the fork: those guards are local-only.
+Remote tips now: `rm/tu-sparse-residency` `e3c4a19daca`, `rm/nir-offset-wrap`
+`69441481066c`; each is 0 commits behind `upstream/main` `a2307d8`. The sparse
 branches were force-pushed with `--force-with-lease` before any MR existed. The
 first rewrite had already renamed the gate-lift subject: the change is common
 code (it removes a condition, not a gen2 branch) and its subject now says so.
@@ -29,12 +31,12 @@ The first push needed a full-history clone first: GitLab rejects pushes from a
 shallow repository (`shallow update not allowed`), so the depth-1 clone was
 unshallowed before the branches went up.
 
-The four patch files now carry the short Mesa message above a `---` fold and keep
+The four patch files carry the short Mesa message above a `---` fold and keep
 the original measurement prose below it. `scripts/apply-patch-stack.sh` stops at
 the `---`, so a branch rebuilt from them gets the short message; `git apply`
-ignores the prose. All four were re-checked at `adb5358d556` and at `a2307d8` on
-2026-12-14, and the trimmed trees differ from the previously pushed ones only in
-comment lines.
+ignores the prose. `0075`/`0077` were re-checked at `adb5358d556` and at
+`a2307d8` on 2026-12-15 after the rewrite; the diffs still touch only comment
+lines, and `0004`/`0051` are unchanged.
 
 The four sparse patches are this repository's own (author `keks2293`), so they can
 be submitted under Mesa's MIT license. They were exported against `adb5358d556` and

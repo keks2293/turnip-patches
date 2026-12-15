@@ -1,30 +1,31 @@
-tu: handle a sparse image unbind before the swapchain path
+tu: handle a NULL image binding without swapchain info
 
-VK_NULL_HANDLE means "unbind" for a sparse image, but tu_image_bind()
-reads a NULL memory as the swapchain/no-memory path and dereferences a
-NULL swapchain in a release build.
+tu_image_bind() treats a NULL memory as a swapchain image and looks for
+VkBindImageMemorySwapchainInfoKHR; without that struct it asserts, then
+dereferences a NULL swapchain in a release build.
 
-Clear the memory state and return before that branch.  An unbind records
-no packets, and tu_image_finish() already skips the address report when
-iova is zero.
-
-On an A740 the image-unbind probe went from SIGSEGV to 0; the sparse and
-memory.binding CTS runs show no status changes.
+vkBindImageMemory2() requires a valid memory handle unless the swapchain
+struct is present, so this is invalid usage.  Clear the memory state and
+return instead.  The path only clears state, so nothing is recorded.
 
 Assisted-by: LLM
 
 ---
 
-A sparse image unbound with vkBindImageMemory2(image, VK_NULL_HANDLE) kills the client. The bind is
-legal - VUID-VkBindImageMemoryInfo-memory-01054 allows VK_NULL_HANDLE for an image created with
-VK_IMAGE_CREATE_SPARSE_BINDING_BIT - but tu_image_bind() reads a NULL memory as the no-memory path: on
-Android it asks the deferred ANB helper for a handle, otherwise it looks for
-VkBindImageMemorySwapchainInfoKHR and asserts it is there. An unbind carries no swapchain struct, so
-a release build drops the assert and wsi_common_get_memory() dereferences a NULL swapchain.
+A NULL memory binding without VkBindImageMemorySwapchainInfoKHR reaches tu_image_bind()'s no-memory
+path: on Android it asks the deferred ANB helper for a handle, otherwise it looks for the swapchain
+struct and asserts it is there. A release build drops the assert and wsi_common_get_memory()
+dereferences a NULL swapchain.
 
-Handle the unbind before that branch: clear mem, mem_offset, iova and map, drop the image_bind trace
-point, return. tu_image_finish() already skips the unbind report when iova is zero, so the address
-report stays balanced.
+The call is invalid usage, not a spec gap: VUID-VkBindImageMemoryInfo-image-01045 forbids binding an
+image created with sparse flags, and VUID-VkBindImageMemoryInfo-pNext-01632 requires a valid
+VkDeviceMemory handle when no swapchain struct is present. The only legal NULL-memory image bind is
+the swapchain case (VUID-VkBindImageMemoryInfo-pNext-01631), which tu_image_bind() already handles.
+There is no sparse-image unbind through vkBindImageMemory2.
+
+Handle the missing-swapchain case before that branch: clear mem, mem_offset, iova and map, drop the
+image_bind trace point, return. tu_image_finish() already skips the unbind report when iova is zero,
+so the address report stays balanced.
 
 Measured with tests/a740-sparse-unbind-probe.c, both with and without
 VK_EXT_device_address_binding_report:
@@ -32,23 +33,21 @@ VK_EXT_device_address_binding_report:
   this patch both binds accepted, mark=after-image-bind, rc=0 in both modes
 CTS dEQP-VK.sparse_resources.* and dEQP-VK.memory.binding.*: 6444 Pass / 0 Fail / 13294
 NotSupported of 19738 on both arms, no shared-case status changes.
-No GPU price: an unbind records no packets, and the fix is one branch on a path the driver already
-had.
 
 Evidence: results/sparse-image-unbind-crash-0077.log
 Source base: 63328e86bc3 (p72 line).  Built as git-a977254fa5.
 
 diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
-index 6ef1b785526..517abe6a542 100644
+index 6ef1b785526..6f703438317 100644
 --- a/src/freedreno/vulkan/tu_image.cc
 +++ b/src/freedreno/vulkan/tu_image.cc
 @@ -1121,6 +1121,23 @@ tu_image_bind(struct tu_device *device,
     VkResult result;
  
     if (!mem) {
-+      /* An unbind carries no swapchain struct, and the path below would
-+       * dereference a NULL swapchain in a release build.  Clear the binding
-+       * first.
++      /* A NULL binding carries no swapchain struct, and the path below
++       * would dereference a NULL swapchain in a release build.  Clear the
++       * binding first.
 +       */
 +      if (!vk_find_struct_const(bind_info->pNext,
 +                                BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR) &&
