@@ -307,7 +307,7 @@ index ac092eb6301..8aab54d1e4b 100644
 -          tile_mode == TILE6_3);
 +   if (image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT) {
 +      if (tile_mode != TILE6_3)
-+         return vk_error(device, VK_ERROR_FEATURE_NOT_PRESENT);
++         return vk_error(device, VK_ERROR_FORMAT_NOT_SUPPORTED);
 +   }
  
     for (uint32_t i = 0; i < tu6_plane_count(image->vk.format); i++) {

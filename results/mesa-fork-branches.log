@@ -215,3 +215,19 @@ level plus mip tail placement).  Comment replaced; no behaviour change.
     push:   --force-with-lease=...:4d2ac1e14a92986be02536bbe9a3863c8700cf2e, forced update
     remote: ls-remote -> b972be7e9d5
     0051 is now a 4-file patch; 0004+0051 still rebuild this tree at a2307d8
+
+Error code, same day: the create-side refusal returned VK_ERROR_FEATURE_NOT_PRESENT
+while the format query returned VK_ERROR_FORMAT_NOT_SUPPORTED for the same
+condition.  anv answers FORMAT_NOT_SUPPORTED for VUID-VkImageCreateInfo-tiling-04121
+from anv_sparse_image_check_support(), which both the query and vkCreateImage call,
+so turnip now matches that and its own query.
+
+    tree:   e5d113d19e7dca9d953a82b112ae9f213aef759b
+    commit: d55972e54e8f441c4fe9afefbd4bd85e59f11db3  (parent a2307d8adfd)
+    diff b972be7e9d5 -> d55972e54e8: one line, tu_image.cc error code
+    push:   --force-with-lease=...:b972be7e9d5ec2b04c50da19b5202e3f0364c7b9, forced
+    remote: ls-remote -> d55972e54e8
+    0004 + 0051 rebuild this tree at a2307d8, apply at adb5358d556
+    measured suite: no passing case reaches this reject (sparse + a layout that
+    stayed linear needs HOST_TRANSFER, FDM, a non-optimal tiling or a modifier,
+    all of which the query already refuses), so 6332 / 0 / 13070 stands.
