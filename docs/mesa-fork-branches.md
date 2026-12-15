@@ -14,7 +14,7 @@ handoff point.
 | branch | commits | evidence | next |
 |---|---|---|---|
 | `rm/tu-sparse-unbind` | 2: `tu: do not report an address for a NULL buffer binding`, `tu: handle a NULL image binding without swapchain info` | A740 probe `rc=139 -> 0`, both with and without `VK_EXT_device_address_binding_report`; `dEQP-VK.sparse_resources.*` 6332 Pass / 0 Fail / 13070 NotSupported; `dEQP-VK.memory.binding.*` 6444 / 0 / 13294 | **local-only, not an MR**: both calls are invalid usage (`01030` + `memory-parameter` for buffers, `01045` + `01632` for images), and no real client passes a NULL binding; the guards stay in the release/Android stack |
-| `rm/tu-sparse-residency` | 2: `tu: drop the UBWC gate on sparseResidencyImage2D`, `tu: keep sparse residency self-consistent` | `dEQP-VK.sparse_resources.*` 2144 -> 6332 Pass, 0 Fail both arms; curated 953-case list unchanged; A740 probes byte-identical | **first MR**; say in the description that a8xx sparse CTS was not re-run. The two commits are coupled (`0051` removes the check `0004` adds), so the first commit alone fails 962 create cases: squash or rewrite the pair before opening |
+| `rm/tu-sparse-residency` | 1: `tu: keep sparse residency self-consistent` | `dEQP-VK.sparse_resources.*` 2144 -> 6332 Pass, 0 Fail both arms; curated 953-case list unchanged; A740 probes byte-identical | **first MR**: `https://gitlab.freedesktop.org/rusmitkov/mesa/-/merge_requests/new?merge_request%5Bsource_branch%5D=rm%2Ftu-sparse-residency`; say in the description that a8xx sparse CTS was not re-run |
 | `rm/nir-offset-wrap` | 1: `nir/lower_explicit_io: keep the 32-bit offset wrap with offset_shift` | context check only: `git apply` onto `cad5ef5553b`; no build, no device | **do not open an MR** until it is built and a device or CTS run exists |
 
 Pushed 2026-12-13; the sparse branches were rewritten on 2026-12-14 to trim
@@ -22,7 +22,12 @@ the commit messages and the authored code comments (functional code unchanged).
 On 2026-12-15 the two unbind patches were rewritten again to drop the incorrect
 "legal unbind" claim and the non-existent `01034`/`01054` VUIDs, and
 `rm/tu-sparse-unbind` was deleted from the fork: those guards are local-only.
-Remote tips now: `rm/tu-sparse-residency` `e3c4a19daca`, `rm/nir-offset-wrap`
+Also on 2026-12-15 the residency branch was squashed to one commit,
+`4ae46548ee2`: `0051` deletes the create-time check that `0004` adds, and a
+series that adds a check and then removes it is not bisectable, so shipping the
+pair as it was would have shown reviewers a 962-fail commit. The squashed tree
+is `e2c2289a9a1`, byte-identical to the two-commit tree that was measured.
+Remote tips now: `rm/tu-sparse-residency` `4ae46548ee2`, `rm/nir-offset-wrap`
 `69441481066c`; each is 0 commits behind `upstream/main` `a2307d8`. The sparse
 branches were force-pushed with `--force-with-lease` before any MR existed. The
 first rewrite had already renamed the gate-lift subject: the change is common
@@ -36,7 +41,10 @@ the original measurement prose below it. `scripts/apply-patch-stack.sh` stops at
 the `---`, so a branch rebuilt from them gets the short message; `git apply`
 ignores the prose. `0075`/`0077` were re-checked at `adb5358d556` and at
 `a2307d8` on 2026-12-15 after the rewrite; the diffs still touch only comment
-lines, and `0004`/`0051` are unchanged.
+lines, and `0004`/`0051` are unchanged. The patch files stay split because the
+Android and release stacks apply them to a different base, but the fork branch
+carries them as one commit: the two are a remove-and-replace of the same check,
+not two changes.
 
 The four sparse patches are this repository's own (author `keks2293`), so they can
 be submitted under Mesa's MIT license. They were exported against `adb5358d556` and

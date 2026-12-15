@@ -124,3 +124,28 @@ Mesa takes MIT contributions.  None of the A8xx/A710 recipes can be sent as-is;
 only the patches authored in this repository (the four sparse files and 0904)
 can.  Branches for the GPL-3.0 material are build/experiment branches only, not
 MR candidates.
+
+## 2026-12-15 squash of rm/tu-sparse-residency
+
+The two residency commits were squashed to one on the fork.  0051 removes the
+check that 0004 adds (the two-commit tree is only correct as a whole), so the
+first commit showed 962 create failures and was not a bisectable state.
+
+    build:   a2307d8 + 0004 + 0051, git add -A, one commit
+    tree:    e2c2289a9a1e7e10cdfcfebd7cd81665fe9fe8d0
+    measured two-commit tree: e2c2289a9a1e7e10cdfcfebd7cd81665fe9fe8d0
+    git diff e3c4a19daca 4ae46548ee2 -> empty
+    commit:  4ae46548ee2cecf8865cc4b65c75373fc2e8a892
+             tu: keep sparse residency self-consistent
+    push:    --force-with-lease=refs/heads/rm/tu-sparse-residency:e3c4a19daca1ba93ff476c8a602435feffd2bb7b
+             e3c4a19daca...4ae46548ee2 forced update
+    remote:  ls-remote -> 4ae46548ee2 refs/heads/rm/tu-sparse-residency
+
+GitLab printed the MR creation URL in the push output, which confirms the route
+exists for an authenticated user (an anonymous curl of the same path answers
+404, since MR creation needs a session):
+
+    https://gitlab.freedesktop.org/rusmitkov/mesa/-/merge_requests/new?merge_request%5Bsource_branch%5D=rm%2Ftu-sparse-residency
+
+The patch files stay split: the Android and release stacks apply 0004 and 0051
+in order to a different base, and only the fork branch needed one commit.
