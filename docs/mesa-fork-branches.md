@@ -23,12 +23,12 @@ On 2026-12-15 the two unbind patches were rewritten again to drop the incorrect
 "legal unbind" claim and the non-existent `01034`/`01054` VUIDs, and
 `rm/tu-sparse-unbind` was deleted from the fork: those guards are local-only.
 Also on 2026-12-15 the residency branch was squashed to one commit,
-`a24e5294bd3`: `0051` deletes the create-time check that `0004` adds, and a
+`4d2ac1e14a9`: `0051` deletes the create-time check that `0004` adds, and a
 series that adds a check and then removes it is not bisectable, so shipping the
 pair as it was would have shown reviewers a 962-fail commit. The same pass cut
 the commit body and the authored comments to what the code cannot say itself;
-the tree is `db39079b724`, the measured two-commit tree with comment text only
-changed. Remote tips now: `rm/tu-sparse-residency` `a24e5294bd3`,
+the tree is `133fa99c463`, the measured two-commit tree with comment text only
+changed. Remote tips now: `rm/tu-sparse-residency` `4d2ac1e14a9`,
 `rm/nir-offset-wrap` `69441481066c`; each is 0 commits behind `upstream/main`
 `a2307d8`. The sparse
 branches were force-pushed with `--force-with-lease` before any MR existed. The
@@ -44,7 +44,7 @@ the `---`, so a branch rebuilt from them gets the short message; `git apply`
 ignores the prose. `0075`/`0077` were re-checked at `adb5358d556` and at
 `a2307d8` on 2026-12-15 after the rewrite; the diffs still touch only comment
 lines. `0004`/`0051` were re-exported the same day with the shortened comments
-and apply in order at `a2307d8` to exactly the branch tree `db39079b724`. The
+and apply in order at `a2307d8` to exactly the branch tree `133fa99c463`. The
 patch files stay split because the Android and release stacks apply them to a
 different base, but the fork branch carries them as one commit: the two are a
 remove-and-replace of the same check, not two changes.

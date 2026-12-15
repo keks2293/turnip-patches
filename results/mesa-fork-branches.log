@@ -181,3 +181,14 @@ cannot be linear, which layout is checked) stay.
     diff 01e30fd28c8 -> a24e5294bd3: 8 deletions, 1 insertion, comments only
     push:   --force-with-lease=...:01e30fd28c8434672c57fe6c56bcfab8dbdaf7fa, forced update
     remote: ls-remote -> a24e5294bd3
+
+Third trim, same day: the VUID in the fd6_layout.c comment was split as
+`VUID-VkImageCreateInfo-` / `tiling-04121`, so grepping the VUID found nothing.
+Reflowed; the VUID now sits on one line.
+
+    tree:   133fa99c4633a44d124b8bc3f6f99a56d4326ae2
+    commit: 4d2ac1e14a92986be02536bbe9a3863c8700cf2e  (parent a2307d8adfd)
+    diff a24e5294bd3 -> 4d2ac1e14a9: comment reflow only
+    push:   --force-with-lease=...:a24e5294bd3e516ba7f782afc3d4635a3bfc4bcd, forced update
+    remote: ls-remote -> 4d2ac1e14a9
+    patches 0004+0051 re-applied at a2307d8 -> same tree 133fa99c463

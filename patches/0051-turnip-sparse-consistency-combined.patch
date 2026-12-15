@@ -103,7 +103,7 @@ Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
 Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 diff --git a/src/freedreno/fdl/fd6_layout.c b/src/freedreno/fdl/fd6_layout.c
-index 19c38a2d031..7e271eee7c1 100644
+index 19c38a2d031..88904d2d11e 100644
 --- a/src/freedreno/fdl/fd6_layout.c
 +++ b/src/freedreno/fdl/fd6_layout.c
 @@ -155,8 +155,11 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
@@ -112,9 +112,9 @@ index 19c38a2d031..7e271eee7c1 100644
        layout->ubwc = false;
 -      /* Linear D/S is not supported by HW. */
 -      if (!util_format_is_depth_or_stencil(params->format))
-+      /* Linear D/S is not supported by HW.  Neither is linear sparse, which
-+       * needs one tile mode for the whole image (VUID-VkImageCreateInfo-
-+       * tiling-04121).
++      /* Linear D/S is not supported by HW, and neither is linear sparse: it
++       * needs one tile mode for the whole image
++       * (VUID-VkImageCreateInfo-tiling-04121).
 +       */
 +      if (!util_format_is_depth_or_stencil(params->format) && !params->sparse)
           layout->tile_mode = TILE6_LINEAR;
