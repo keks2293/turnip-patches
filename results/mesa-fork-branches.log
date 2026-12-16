@@ -231,3 +231,71 @@ so turnip now matches that and its own query.
     measured suite: no passing case reaches this reject (sparse + a layout that
     stayed linear needs HOST_TRANSFER, FDM, a non-optimal tiling or a modifier,
     all of which the query already refuses), so 6332 / 0 / 13070 stands.
+
+## 2026-12-16 review of mesa!47454 and the sparse residency decision
+
+The submitter opened mesa!47454 on 2026-12-15 from `d55972e54e8`, then rebased it
+three times onto mesa main; the MR head is `c73b16f27b2` on base `4ba105a`,
+state opened, `need_rebase`, changes requested. Reviewers: Danylo Piliaiev
+(`Danil`, changes requested) and Connor Abbott (`cwabbott0`). mesa!47479
+(Danil) says in its description "Supersedes .../47454".
+
+Rejected, with the reasons as they gave them:
+
+1. fd6_layout.c, "keep sparse images tiled". Danil: "The sparse works fine with
+   linear fallback, the spec allows this". Connor: the sparse mip tail is
+   emulated and "should always be at least as large as the hardware miptail and
+   is bound as an opaque region".  Checked in this tree: fdl_get_sparse_block_size()
+   returns 128x128 texels for RGBA8 1-sample, the linear fallback threshold is
+   16 texels, so every level fdl makes linear is already inside the mip tail,
+   and the tail is bound with VkSparseImageOpaqueMemoryBindInfo.  Tile mode does
+   not reach sparse block addressing for those levels.  The invariant is
+   "tiled, or the whole image is the mip tail" (that is the assert !47479 adds),
+   not "one tile mode for the whole image".
+
+2. tu_image.cc:797, the create refusal. Danil: "Not a valid return for
+   vkCreateImage, should be either remove or turn into an assert".  The spec's
+   vkCreateImage return codes are VK_SUCCESS, VK_ERROR_OUT_OF_HOST_MEMORY,
+   VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS_KHR,
+   VK_ERROR_COMPRESSION_EXHAUSTED_EXT, VK_ERROR_UNKNOWN and
+   VK_ERROR_VALIDATION_FAILED; neither VK_ERROR_FEATURE_NOT_PRESENT nor
+   VK_ERROR_FORMAT_NOT_SUPPORTED is among them.  The earlier change of the code
+   (b972be7e9d5 -> d55972e54e8) did not fix this.
+
+3. tu_formats.cc:712, the query refusal. Connor: MUTABLE_FORMAT_BIT without a
+   format list means "can be compatible with everything", so the query may not
+   refuse it; "I already tried doing something like this when I initially
+   brought up sparse, and gave up because of this".  The blob has the same
+   brokenness, which is what dEQP-VK.sparse_resources.image_sparse_residency.mutable.*
+   exposes.
+
+4. tu_image.cc:634, structural: use tu6_mutable_format_list_forces_linear()
+   instead of repeating the force_linear_tile decision, and split the branch in
+   two commits (helper move, then the new behaviour).
+
+What this does to the evidence: the 962 create failures called "the middle
+state" were produced by the create refusal added in the same branch, so they are
+not evidence of a pre-existing layout bug.  Without that refusal the 962 pass
+with the linear fallback as well.  The 2144 -> 6332 run is still the evidence
+for lifting the gate, and it is the only A740 run in either MR (!47479 was
+tested on A725).
+
+The answer the maintainers converged on is the prop driver's: for a mutable
+sparse image, declare the whole image a mip tail, report
+VK_SPARSE_IMAGE_FORMAT_NONSTANDARD_BLOCK_SIZE_BIT with a huge imageGranularity
+when the layout is linear, and keep the assert above.  That is mesa!47479, and
+it accepts sparseResidencyStandard2DBlockShape = false on gen1/gen2, so DXVK and
+vkd3d-proton lose sparse there.
+
+Local consequences, no patch content changed:
+
+- docs/mesa-fork-branches.md: the branch table now marks rm/tu-sparse-residency
+  superseded, and a new section "The sparse residency review (2026-12-15/16)"
+  records the three rejections, the 128-vs-16 arithmetic and what stands.
+- patches/RELEASE-STACK.txt: 0004/0051 stay in the local stack but are marked
+  superseded upstream, with the two defects named.
+- The local stack still carries an illegal vkCreateImage return and a query
+  refusal for legal mutable sparse images (dEQP-VK.api.* on gen3/a8xx).  Porting
+  !47479, or at least dropping the query refusal and turning the create refusal
+  into an assert, is the fix; neither was done here because the stack is
+  measured as it is and nothing here can run it.

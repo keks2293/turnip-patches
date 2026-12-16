@@ -5,16 +5,20 @@ answers `Welcome to GitLab, @rusmitkov!`). Its own `main` was `860402aa` (2026-1
 when this was written; the branches below are cut from upstream `main` `a2307d8`
 (2026-12-13), which was fetched into the same clone.
 
-No merge request was opened. Mesa's rules put the MR text and the submitter's
-judgement on the person, and forbid autonomous activity on MRs; the branch is the
-handoff point.
+Mesa's rules put the MR text and the submitter's judgement on the person, and
+forbid autonomous activity on MRs; the branch is the handoff point and the
+submitter opens the MR. One was opened on 2026-12-15: mesa!47454 for
+`rm/tu-sparse-residency`. Danylo Piliaiev requested changes, Connor Abbott
+commented, and the MR is superseded by mesa!47479 (Danil's own MR: same gate
+lift, different answer for mutable sparse). See "The sparse residency review"
+below; do not pursue !47454.
 
 ## Branches
 
 | branch | commits | evidence | next |
 |---|---|---|---|
 | `rm/tu-sparse-unbind` | 2: `tu: do not report an address for a NULL buffer binding`, `tu: handle a NULL image binding without swapchain info` | A740 probe `rc=139 -> 0`, both with and without `VK_EXT_device_address_binding_report`; `dEQP-VK.sparse_resources.*` 6332 Pass / 0 Fail / 13070 NotSupported; `dEQP-VK.memory.binding.*` 6444 / 0 / 13294 | **local-only, not an MR**: both calls are invalid usage (`01030` + `memory-parameter` for buffers, `01045` + `01632` for images), and no real client passes a NULL binding; the guards stay in the release/Android stack |
-| `rm/tu-sparse-residency` | 1: `tu: keep sparse residency self-consistent` | `dEQP-VK.sparse_resources.*` 2144 -> 6332 Pass, 0 Fail both arms; curated 953-case list unchanged; A740 probes byte-identical | **first MR**: `https://gitlab.freedesktop.org/rusmitkov/mesa/-/merge_requests/new?merge_request%5Bsource_branch%5D=rm%2Ftu-sparse-residency`; say in the description that a8xx sparse CTS was not re-run |
+| `rm/tu-sparse-residency` | 1: `tu: keep sparse residency self-consistent` | `dEQP-VK.sparse_resources.*` 2144 -> 6332 Pass, 0 Fail both arms; curated 953-case list unchanged; A740 probes byte-identical | **superseded**: mesa!47454 (changes requested) is replaced by mesa!47479. The gate lift stands; the layout change, the create refusal and the query refusal were rejected. The branch stays only as the local stack's enablement |
 | `rm/nir-offset-wrap` | 1: `nir/lower_explicit_io: keep the 32-bit offset wrap with offset_shift` | context check only: `git apply` onto `cad5ef5553b`; no build, no device | **do not open an MR** until it is built and a device or CTS run exists |
 
 Pushed 2026-12-13; the sparse branches were rewritten on 2026-12-14 to trim
@@ -28,15 +32,64 @@ series that adds a check and then removes it is not bisectable, so shipping the
 pair as it was would have shown reviewers a 962-fail commit. The same pass cut
 the commit body and the authored comments to what the code cannot say itself;
 the tree is `e5d113d19e7`, the measured two-commit tree with comment text only
-changed. Remote tips now: `rm/tu-sparse-residency` `d55972e54e8`,
-`rm/nir-offset-wrap` `69441481066c`; each is 0 commits behind `upstream/main`
-`a2307d8`. The sparse
+changed. Remote tips now: `rm/tu-sparse-residency` `c73b16f27b2` - the submitter
+rebased `d55972e54e8` onto mesa main `4ba105a` on 2026-12-15, and that is what
+mesa!47454 tracks - and `rm/nir-offset-wrap` `69441481066c`. The sparse
 branches were force-pushed with `--force-with-lease` before any MR existed. The
 first rewrite had already renamed the gate-lift subject: the change is common
 code (it removes a condition, not a gen2 branch) and its subject now says so.
 The first push needed a full-history clone first: GitLab rejects pushes from a
 shallow repository (`shallow update not allowed`), so the depth-1 clone was
 unshallowed before the branches went up.
+
+## The sparse residency review (2026-12-15/16)
+
+mesa!47454 was reviewed by Danylo Piliaiev (changes requested) and Connor
+Abbott. Three of the four changes in the branch were rejected, and the reasons
+are checkable in this tree:
+
+1. **"Keep sparse images tiled" is unnecessary.** Danil: "The sparse works fine
+   with linear fallback, the spec allows this". Connor: the sparse mip tail is
+   emulated and "should always be at least as large as the hardware miptail and
+   is bound as an opaque region". The arithmetic agrees:
+   `fdl_get_sparse_block_size()` gives 128x128 texels for RGBA8 1-sample, while
+   the linear fallback threshold is 16 texels, so every level fdl demotes to
+   linear is already inside the mip tail, and the tail is bound with
+   `VkSparseImageOpaqueMemoryBindInfo`. Tile mode never reaches sparse block
+   addressing for those levels. The invariant is "tiled, or the whole image is
+   the mip tail", not "one tile mode".
+2. **The create-time refusal is not a legal `vkCreateImage` result.** Danil:
+   "Not a valid return for vkCreateImage, should be either remove or turn into
+   an assert". The spec lists neither `VK_ERROR_FEATURE_NOT_PRESENT` nor
+   `VK_ERROR_FORMAT_NOT_SUPPORTED` for `vkCreateImage`, so `d55972e54e8`'s
+   change of the code did not fix it.
+3. **The query refusal breaks `dEQP-VK.api.*`.** Connor: `MUTABLE_FORMAT_BIT`
+   without a format list means "can be compatible with everything", so the
+   query may not refuse it; he tried the same thing when sparse residency was
+   brought up and gave up. The blob is broken in the same place, which is what
+   `dEQP-VK.sparse_resources.image_sparse_residency.mutable.*` exposes.
+
+Consequence for the numbers: the 962 create failures that the patch calls the
+middle state were produced by the create refusal added in the same branch, not
+by a pre-existing layout bug. Without that refusal those 962 pass with the
+linear fallback as well. The 2144 -> 6332 run stands as evidence for lifting the
+gate; it is not evidence for the layout half.
+
+What stands: the gate on `ubwc_all_formats_compatible` is wrong (mesa!47479
+lifts it too), and the A740 run is the only A740 evidence in either MR.
+
+mesa!47479 answers the mutable case the way the prop driver does: declare the
+whole mutable sparse image a mip tail, report
+`VK_SPARSE_IMAGE_FORMAT_NONSTANDARD_BLOCK_SIZE_BIT` with a huge
+`imageGranularity` for linear images, and assert `tile_mode == TILE6_3 ||
+mip_tail_first_lod == 0`. It pays for that with
+`sparseResidencyStandard2DBlockShape = false` on gen1/gen2, so DXVK and
+vkd3d-proton get no sparse there.
+
+For the local stack, `0004`/`0051` still do what they were measured to do, but
+they carry the two defects above: an illegal `vkCreateImage` return and a query
+refusal for legal mutable sparse images, which is a `dEQP-VK.api.*` failure on
+gen3/a8xx. Porting mesa!47479 is the fix; the release stack note says so.
 
 The four patch files carry the short Mesa message above a `---` fold and keep
 the original measurement prose below it. `scripts/apply-patch-stack.sh` stops at
