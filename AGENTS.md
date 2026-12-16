@@ -1,0 +1,51 @@
+# AGENTS.md
+
+Rules for AI agents working in this repository. They come from the review of
+mesa!47454 (see `docs/mesa-fork-branches.md`, "The sparse residency review").
+
+## Check the API contract before adding a refusal
+
+- Read the exact allowed return codes first. `vkCreateImage` may return
+  `VK_SUCCESS`, `VK_ERROR_OUT_OF_HOST_MEMORY`, `VK_ERROR_OUT_OF_DEVICE_MEMORY`,
+  `VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS_KHR`,
+  `VK_ERROR_COMPRESSION_EXHAUSTED_EXT`, `VK_ERROR_UNKNOWN` or
+  `VK_ERROR_VALIDATION_FAILED` - neither `VK_ERROR_FEATURE_NOT_PRESENT` nor
+  `VK_ERROR_FORMAT_NOT_SUPPORTED`. Do not replace one invalid code with another.
+- Do not reject a legal request to protect a driver invariant. An image with
+  `VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT` and no `VkImageFormatListCreateInfo`
+  means "compatible with everything" and must not be refused. A format query
+  also cannot see the extent or all create-time inputs, so it cannot be used to
+  reject a combination the create path handles differently.
+- Fix the implementation so the legal case works; do not shrink the API.
+
+## Evidence and claims
+
+- A number is evidence only for the change you isolated. In !47454 the 962
+  "new passes" were produced by the patch's own create refusal, not by the
+  layout change; without that refusal they passed with the old layout too.
+- Before defending a hunk, remove it and check whether the result changes.
+- State what was not measured. `dEQP-VK.api.*` was not run; do not present a
+  sparse-suite result as proof for common API paths.
+- Do not claim a feature gain for DXVK/vkd3d without checking the properties
+  those layers require (for example `sparseResidencyStandard2DBlockShape`).
+- Never edit or post to Mesa merge requests. Draft text in the conversation and
+  let the user post it; the user owns MR descriptions and the push.
+
+## Follow the driver model, not a guessed invariant
+
+- Driver internals are the maintainers' call. When a maintainer says a change
+  is unnecessary, verify their model in the code and spec instead of defending
+  a locally invented rule.
+- The sparse mip tail is emulated and bound as an opaque region; its tile mode
+  does not matter, and it only has to be at least as large as the hardware
+  tail. A linear image can put the whole image in the mip tail and report a
+  non-standard block size - as in mesa!47479.
+- Keep invariants as asserts where they describe the driver's own layout
+  (`tile_mode == TILE6_3 || mip_tail_first_lod == 0`); do not turn an assert
+  into an error return just to avoid a crash.
+- When maintainers converge on another MR, adopt their approach and drop the
+  rejected one instead of re-arguing it.
+- Upstream patch hygiene: short code comments, no review history or pivot
+  narratives in code; put the reason for a removal in the commit body; split
+  helper moves/refactors from behaviour changes; reuse existing predicates
+  rather than duplicating the same condition.
