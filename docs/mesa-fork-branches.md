@@ -163,13 +163,48 @@ documented regression-gate cases (`stale-lrz-tiles`, `clear-load-load`,
 enables `has_generic_clear` for a7xx without a per-pass load gate and a pass
 that fast-clears colour while loading depth loses the bottom rows. On
 `rm/tu-generic-clear-a7xx`, whose third commit is exactly that per-pass gate,
-the probe is `PROBE-PASS: 0 expectation mismatch(es)` (11/11):
+the probe is `PROBE-PASS: 0 expectation mismatch(es)` (16/16):
 `results/device-2026-12-17-lrz-tile-{upstream,lrz-branch,lrz-branch-knoboff,generic-clear-branch}.log`.
-Suggested line for the MR description (the user posts it): *on a7xx a pass that
-fast-clears its colour attachment and loads its depth attachment loses the
-bottom rows of the loaded attachment; the `a740-lrz-tile-probe` cases
-`stale-lrz-tiles`, `clear-load-load` and `one-load-nodraw` fail on current main
-and pass with this series (11/11, Adreno 740, 2026-12-17).*
+Suggested line for the MR description (the user posts it): *on a7xx a render
+pass that fast-clears a colour attachment while another attachment is loaded
+loses the bottom rows of the cleared colour attachment - depth is unaffected;
+the `a740-lrz-tile-probe` cases `stale-lrz-tiles`, `clear-load-load` and
+`one-load-nodraw` fail on current main, 49152 of 1048576 pixels, deterministic,
+and pass with this series (16/16, Adreno 740, 2026-12-17).*
+
+## Isolating the generic-clear bottom-rows bug (2026-12-17)
+
+The per-pass gate changes two things at once for a pass that loads an
+attachment: its load-op clears move off the generic path, and
+`tu_render_pass_cond_config` starts running instead of returning early on the
+device flag. `results/lrz-stale-clear-probe.log` pinned the bug to the device
+flag by bisect and by reverting stack commits, but never separated those two.
+
+`diag-gc-x` (local branch `de36c6a9b6`, `upstream/main` `f44daa52b38` plus the
+four in-pass emission sites gated on `pass->generic_clear` and nothing else -
+`tu_render_pass_cond_config` keeps upstream's device-wide early return) was
+built in the same container and run through `tests/a740-lrz-tile-probe.c`
+against the same device in one session:
+
+| build | cond analysis on load passes | load-pass clear | the three cases |
+|---|---|---|---|
+| `upstream/main` `f44daa52b38` | skipped (device flag) | generic | FAIL, 49152 each |
+| `diag-gc-x` `de36c6a9b6` | skipped (device flag) | cp_blit | PASS 16/16 |
+| `rm/tu-generic-clear-a7xx` `cfb6c34d413` | runs | cp_blit | PASS 16/16 |
+
+X passes with the conditional load/store analysis still skipped, so the skip
+is not the mechanism - the generic-clear emission is. Gating the emission
+sites is what fixes the bug; the branch's `tu_render_pass_cond_config` change
+is the consistency companion to gating the `vkCmdClearAttachments` route (a
+load pass that then takes the draw route contributes bin geometry and needs
+the analysis), not what these three cases measure. This also re-confirms the
+2026-12-06 attribution on current upstream, where `7a43431e65f` (2026-12-03)
+enabled `has_generic_clear` on all A7XX - Danylo tested that on A740 with CTS
+and games, neither of which draws little or nothing over the band the clear
+loses.
+
+Logs `results/device-2026-12-17-xcheck-{upstream,diag-gc-x,generic-clear-branch}-lrz-tile.log`;
+build identity `git-de36c6a9b6`, published under `out/diag-gc-x/`.
 
 ## What Mesa asks for
 
