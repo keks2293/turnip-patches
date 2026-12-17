@@ -26,6 +26,7 @@ with what a patch does and what it depends on, go to
 | `analysis.md` | the founding analysis, in numbered sections: why DX12 games did not reach feature level 12_0, the `sparseResidencyImage2D` gate, why `MUTABLEEN` does not work on gen2, the format-list rule. The format/UBWC/sparse patch headers cite it by section |
 | `a740-code-audit-2026-12-01.md` | the audit of current Turnip: candidate sites by subsystem (sections 1-11, each labelled verified / hypothesis / dismissed) and the many-tile measurements (section 12.x). Cited elsewhere as "audit N.NN" |
 | `a740-driver-optimization-backlog.md` | the open levers, ordered, each with the gate it needs and the evidence label `[measured]` / `[code]` / `[hypothesis]`; a measurement moves an item out of here |
+| `a740-mesh-shaders.md` | why task/mesh shaders are off the table for this chip: Turnip does not expose `VK_EXT_mesh_shader`, Qualcomm's own 1.3 driver does not either, and the MESH block in silicon has no open programmable interface; the `rm/tu-mesh-shaders` branch was dropped |
 | `bugs-found.md` | driver defects found on the way, each with the reproduction that shows it |
 | `a740-architecture-audit.md` | whether Turnip's hardware-sensitive decisions are justified for this specific GPU: render mode, GMEM/FDM geometry, the bandwidth model. Instrumented by `TU_DEBUG=arch_audit` |
 | `a740-small-rp-autotune.md` | whether the small-command-buffer signal can be captured by the autotuner controls that already exist; the input to 0059/0060 |
