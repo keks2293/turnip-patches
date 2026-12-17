@@ -112,6 +112,10 @@ struct draw {
 };
 
 struct rp {
+   /* Unused: create_renderpass() hardcodes the colour loadOp to CLEAR for
+    * both renderpass objects, and depth_load alone selects which one a pass
+    * records with.  An {LOAD, LOAD} entry below is an rp_load pass: colour
+    * cleared again, depth loaded. */
    VkAttachmentLoadOp color_load;
    VkAttachmentLoadOp depth_load;
    const struct draw *draws;
