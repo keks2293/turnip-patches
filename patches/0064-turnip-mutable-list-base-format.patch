@@ -1,99 +1,29 @@
-A mutable image is its own format too: answer layout questions about {base} U list
+tu: include the image format in mutable format-list queries
 
-Relations: applies after 0004 (which introduced the format-list predicates
-and the force-linear query), 0005 (uniform swaps) and 0050 (naming).  It is a
-correctness fix found while checking whether the image's own format may be
-missing from its pViewFormats; the deterministic suite shows no path that
-depended on the single-member bypass.  Shipped in 27.0.0-devel-p65.
+The image's own format is a legal view whether or not the application
+listed it in VkImageFormatListCreateInfo.  Compare every list member
+against the base format and include the base in the swap and
+compatibility checks.
 
-What is wrong.  tu6_mutable_format_list_ubwc_compatible(),
-tu6_format_list_has_swaps(), tu6_format_list_swaps_are_uniform() and
-tu6_format_list_reinterprets_r8g8_r16() compared only the members of
-VkImageFormatListCreateInfo::pViewFormats.  The image's own format is a legal
-view whether or not the app listed it: the format list bounds the *other*
-formats an image may be viewed as, not the format the image was created with.
-The set the driver has to describe is therefore {base} U list.
+Assisted-by: LLM
 
-The first predicate made this worse: a list with one member was declared
-compatible with itself before any comparison (viewFormatCount == 1 -> true).
-An image whose list omits the base and names one format of another shape
-therefore kept the tiled, compressed layout even when the two formats cannot
-share it.
+---
 
-Measured on the 740 with tests/a740-format-list-base-probe.c.  Two pairs,
-each describing the same set, once with the base omitted and once with it
-spelled out:
+0064: a mutable image is its own format too: answer layout questions
+about the base format together with the list.
 
-  R8G8_UNORM + {R16_UNORM} vs {R16_UNORM, R8G8_UNORM}
-  R16_UNORM  + {R8G8_UNORM} vs {R8G8_UNORM, R16_UNORM}
+Relations: applies after 0004, 0005, 0010, 0014 and 0050.  Removed the
+hunks that updated the rejected sparse+mutable query refusal and the
+removed tu6_mutable_format_list_forces_linear() predicate; the remaining
+callers are tu_image_init() and the DRM-format-modifier query.
 
-p64: the omitted-base image reports memreq 0x2000 and 0x3000 against control
-0x1000, and reads back with 1536/2048 and 512/2048 words differing.  With this
-patch both members of each pair report 0x1000 and read back EXACT, 0/2048
-(results/fmt-list-base-0064.log).
-
-What changes.  The four predicates take the image format.  The UBWC rule
-compares the base's compat type against every member, skipping members equal
-to the base: an equal format trivially shares storage and needs no table
-entry, so a list that names only the base keeps UBWC even for a format outside
-every compatibility family.  The single-member bypass goes away because the
-base is now always part of the comparison.  has_swaps() counts the base's
-swap.  swaps_are_uniform() puts the base at index 0 and uses it as the
-channel-order reference when it has one; a single-channel base still defers to
-the first multi-channel member.  The r8g8<->r16 rule seeds its two flags from
-the base.  The callers in tu_image_init() and in the QCOM_COMPRESSED query
-pass the image format.
-
-This is the model RADV uses: every pViewFormats entry is checked against the
-base format, not entries against each other (radv_image.c:165-180,
-radv_dcc_formats_compatible()).
-
-What is untouched.  A list that already contains the base produces the same
-set and the same answer as before.  Self-lists keep UBWC and tiling: the probe
-reports R8G8+{R8G8} 0x2000, R16+{R16} 0x3000 and BGRA8+{BGRA8} 0x3000,
-identical to p64; B8G8R8A8+{R8G8B8A8} stays linear.  NV12 keeps the 0009
-split: UBWC off, tiles kept.  The deterministic suite is unchanged: 94 EXACT /
-0 MISMATCH on the release library (results/test-p65-ship.log).
-
-Parts that answer format-independently (ubwc_all_formats_compatible: gen3, so
-A750, and a8xx) keep their fast path exactly as it is: the branch
-tu6_tiled_layout_is_format_independent() -> is_mutable = true is not edited,
-tiles are still kept and UBWC is still decided by format_list_ubwc_possible().
-What changes there is only which lists reach it, because the gate in front of
-it now counts the base.  A750 with base B8G8R8A8_UNORM and list {R32_UINT}:
-before, the single-member bypass returned "compatible", so the block was
-skipped - UBWC kept and no MUTABLEEN; now the two compat types differ
-(FD6_UBWC_B8G8R8A8_INT vs FD6_UBWC_R32_INT, freedreno_ubwc.h:34), so the gen3
-branch is taken - still tiled, MUTABLEEN set, UBWC kept as long as the member
-compresses.  Both directions of that move are the gen3 model (one storage
-description for the whole set, stated in the descriptor); neither can reach the
-linear fallback, which these parts never take.
-
-Because A740 is gen2, that sentence cannot be measured on this device, so it is
-enumerated instead: tests/host-format-list-gate-table.c runs the old and the new
-predicate over every format fd6_ubwc_compat_mode() names plus the ones it leaves
-UNKNOWN, under the a7xx_gen2 and a7xx_gen3 property sets
-(results/fmt-list-base-gate-table.log).  Both parts change answer on 1266 of
-1369 one-member lists and 3235 of 50653 two-member ones; 4494 lists become
-incompatible and 7 become compatible.  Those 7 are one shape: a list that
-repeats the base of a format whose table entry is UNKNOWN_COMPAT (R8_UNORM,
-R8_UINT, B5G6R5_UNORM, A1R5G5B5_UNORM, Z24, Z32, NV12).  The depth entries are
-unreachable - tu_image_init() guards the mutable block with
-!vk_format_is_depth_or_stencil, and the create-refusal query answers depth right
-after the gate.  NV12 is reachable, and the probe measures it on the 740: p64
-reports memreq 0x4000 for {NV12} and 0x2000 for {NV12, NV12}, two spellings of
-one set, so the old code was wrong in both directions; with this patch both
-report 0x4000.  No self-list loses the gate: 0 of 37.
-
-For the record, the NV12 answer of the create-refusal query does not change its
-reach either: the only caller of tu6_mutable_format_list_forces_linear() already
-refuses every multi-planar format before it gets there (tu_formats.cc:950-952).
+Re-exported against Mesa 27.0.0-devel adb5358d556.
 
 diff --git a/src/freedreno/vulkan/tu_formats.cc b/src/freedreno/vulkan/tu_formats.cc
-index 3e5f0aade55..e037b9cb9f6 100644
+index 88d3ae61e34..cbbd3204a8f 100644
 --- a/src/freedreno/vulkan/tu_formats.cc
 +++ b/src/freedreno/vulkan/tu_formats.cc
-@@ -73,6 +73,7 @@ tu6_ubwc_compat_mode(const struct fd_dev_info *info, VkFormat format)
+@@ -73,24 +73,22 @@ tu6_ubwc_compat_mode(const struct fd_dev_info *info, VkFormat format)
  
  bool
  tu6_mutable_format_list_ubwc_compatible(const struct fd_dev_info *info,
@@ -101,19 +31,14 @@ index 3e5f0aade55..e037b9cb9f6 100644
                                          const VkImageFormatListCreateInfo *fmt_list)
  {
     if (!fmt_list || !fmt_list->viewFormatCount)
-@@ -80,17 +81,22 @@ tu6_mutable_format_list_ubwc_compatible(const struct fd_dev_info *info,
+       return false;
  
-    /* We're only looking at format list cross compatibility here, check
-     * ubwc_possible() for the base "is the format UBWC-able at all?"
-+    *
-+    * The image's own format is a view of the image whether or not the app
-+    * listed it, so it is part of the comparison.  A member equal to the base
-+    * trivially shares its storage and needs no table entry, which keeps a
-+    * one-format list compressible even when the format is in no family of its
-+    * own.
-     */
+-   /* We're only looking at format list cross compatibility here, check
+-    * ubwc_possible() for the base "is the format UBWC-able at all?"
+-    */
 -   if (fmt_list->viewFormatCount == 1)
 -      return true;
++   /* The image's own format is a view whether or not the app listed it. */
 +   enum fd6_ubwc_compat_type type = tu6_ubwc_compat_mode(info, format);
  
 -   enum fd6_ubwc_compat_type type =
@@ -132,7 +57,7 @@ index 3e5f0aade55..e037b9cb9f6 100644
           return false;
     }
  
-@@ -112,7 +118,8 @@ tu_is_r8g8_compatible(enum pipe_format format)
+@@ -112,7 +110,8 @@ tu_is_r8g8_compatible(enum pipe_format format)
  }
  
  bool
@@ -142,14 +67,10 @@ index 3e5f0aade55..e037b9cb9f6 100644
  {
     /* If there's no format list, then the app may reinterpret to any compatible
      * format, and presumably one would have the swap set.
-@@ -120,11 +127,19 @@ tu6_format_list_has_swaps(const VkImageFormatListCreateInfo *fmt_list)
+@@ -120,11 +119,15 @@ tu6_format_list_has_swaps(const VkImageFormatListCreateInfo *fmt_list)
     if (!fmt_list || !fmt_list->viewFormatCount)
        return true;
  
-+   /* The image's own format is always a view, so its swap counts too: a list
-+    * that happens to be all WZYX cannot keep the tiles if the base needs a
-+    * channel swap.
-+    */
 +   if (tu6_format_texture(vk_format_to_pipe_format(format), TILE6_LINEAR,
 +                          false).swap)
 +      return true;
@@ -164,22 +85,19 @@ index 3e5f0aade55..e037b9cb9f6 100644
           return true;
     }
     return false;
-@@ -148,8 +163,11 @@ tu6_format_list_reinterprets_r8g8_r16(
+@@ -148,8 +151,8 @@ tu6_format_list_reinterprets_r8g8_r16(
     if (!fmt_list || !fmt_list->viewFormatCount)
        return true;
  
 -   bool has_r8g8 = false;
 -   bool has_non_r8g8 = false;
-+   /* The image's own format is a view too: a list that omits it does not make
-+    * the reinterpretation go away.
-+    */
 +   bool has_r8g8 = tu_is_r8g8(format);
 +   bool has_non_r8g8 = !tu_is_r8g8(format);
     for (uint32_t i = 0; i < fmt_list->viewFormatCount; i++) {
        enum pipe_format view_format =
           vk_format_to_pipe_format(fmt_list->pViewFormats[i]);
-@@ -191,17 +209,24 @@ tu6_format_list_reinterprets_r8g8_r16(
-  * (two multi-channel formats, opposite channel order) and NV12.
+@@ -167,15 +170,18 @@ tu6_format_list_reinterprets_r8g8_r16(
+  * only has to agree on the texel block.
   */
  bool
 -tu6_format_list_swaps_are_uniform(const VkImageFormatListCreateInfo *fmt_list)
@@ -190,17 +108,10 @@ index 3e5f0aade55..e037b9cb9f6 100644
 +   if (!fmt_list || !fmt_list->viewFormatCount)
        return false;
  
--   /* The reference for everything about channel order is the first format
--    * in the list that has a channel order at all.
-+   /* The reference for everything about channel order is the image's own
-+    * format: that is the layout the stored words are written in.  A
-+    * single-channel base has no channel order for a view to disagree about,
-+    * so the first multi-channel member of the list is the reference then.
-+    *
-+    * Index 0 is the base format, the list follows; the set is the same one
-+    * tu6_mutable_format_list_ubwc_compatible() and
-+    * tu6_format_list_reinterprets_r8g8_r16() answer about.
-     */
+-   /* The reference for channel order is the first multi-channel format. */
++   /* The base format is part of the set; use its channel order as reference
++    * when it has one, otherwise the first multi-channel list member.
++    */
     enum pipe_format ref_format = PIPE_FORMAT_NONE;
 -   for (uint32_t i = 0; i < fmt_list->viewFormatCount; i++) {
 -      VkFormat vk_format = fmt_list->pViewFormats[i];
@@ -209,7 +120,7 @@ index 3e5f0aade55..e037b9cb9f6 100644
  
        /* Layouts we don't model here (depth/stencil, compressed, multi-planar)
         * are not something a description comparison can speak about.
-@@ -211,14 +236,13 @@ tu6_format_list_swaps_are_uniform(const VkImageFormatListCreateInfo *fmt_list)
+@@ -185,14 +191,13 @@ tu6_format_list_swaps_are_uniform(const VkImageFormatListCreateInfo *fmt_list)
            vk_format_get_plane_count(vk_format) > 1)
           return false;
  
@@ -228,7 +139,7 @@ index 3e5f0aade55..e037b9cb9f6 100644
      * disagree about the order of the channels of a stored word.
      */
     if (ref_format == PIPE_FORMAT_NONE)
-@@ -229,10 +253,10 @@ tu6_format_list_swaps_are_uniform(const VkImageFormatListCreateInfo *fmt_list)
+@@ -203,10 +208,10 @@ tu6_format_list_swaps_are_uniform(const VkImageFormatListCreateInfo *fmt_list)
     enum a3xx_color_swap swap =
        tu6_format_texture(ref_format, TILE6_LINEAR, false).swap;
  
@@ -243,7 +154,7 @@ index 3e5f0aade55..e037b9cb9f6 100644
  
        if (desc->block.bits != ref->block.bits ||
            desc->block.width != ref->block.width ||
-@@ -244,7 +268,7 @@ tu6_format_list_swaps_are_uniform(const VkImageFormatListCreateInfo *fmt_list)
+@@ -218,7 +223,7 @@ tu6_format_list_swaps_are_uniform(const VkImageFormatListCreateInfo *fmt_list)
           continue;
  
        if (desc->nr_channels != ref->nr_channels ||
@@ -251,28 +162,8 @@ index 3e5f0aade55..e037b9cb9f6 100644
 +          tu6_format_texture(fmt, TILE6_LINEAR, false).swap != swap)
           return false;
  
-       /* The swizzle is what says which channel of the stored word ends up
-@@ -394,7 +418,7 @@ tu6_mutable_format_list_forces_linear(const struct fd_dev_info *info,
-                                               &compat_info);
- 
-    /* A list we already consider compatible keeps the tiled layout. */
--   if (tu6_mutable_format_list_ubwc_compatible(info, fmt_list))
-+   if (tu6_mutable_format_list_ubwc_compatible(info, format, fmt_list))
-       return false;
- 
-    /* Depth and stencil images are not mutable as far as we are concerned,
-@@ -420,8 +444,8 @@ tu6_mutable_format_list_forces_linear(const struct fd_dev_info *info,
-                                              fmt_list))
-       return true;
- 
--   return tu6_format_list_has_swaps(fmt_list) &&
--          !tu6_format_list_swaps_are_uniform(fmt_list);
-+   return tu6_format_list_has_swaps(format, fmt_list) &&
-+          !tu6_format_list_swaps_are_uniform(format, fmt_list);
- }
- 
- bool
-@@ -878,6 +902,7 @@ tu_get_image_format_properties(
+       /* The swizzle is what tells B8G8R8A8 (Z,Y,X,W) and R8G8B8A8
+@@ -754,6 +759,7 @@ tu_get_image_format_properties(
                 vk_find_struct_const(info->pNext,
                                      IMAGE_FORMAT_LIST_CREATE_INFO);
              if (!tu6_mutable_format_list_ubwc_compatible(physical_device->info,
@@ -281,10 +172,10 @@ index 3e5f0aade55..e037b9cb9f6 100644
                 return VK_ERROR_FORMAT_NOT_SUPPORTED;
           }
 diff --git a/src/freedreno/vulkan/tu_formats.h b/src/freedreno/vulkan/tu_formats.h
-index fa8c4d43f00..cee0e3c27b9 100644
+index e5e4aaf77fb..b9c161f4e86 100644
 --- a/src/freedreno/vulkan/tu_formats.h
 +++ b/src/freedreno/vulkan/tu_formats.h
-@@ -30,9 +30,11 @@ struct tu_native_format tu6_format_texture(enum pipe_format format, enum a6xx_ti
+@@ -30,15 +30,17 @@ struct tu_native_format tu6_format_texture(enum pipe_format format, enum a6xx_ti
                                             bool is_mutable);
  
  bool tu6_mutable_format_list_ubwc_compatible(const struct fd_dev_info *info,
@@ -295,30 +186,28 @@ index fa8c4d43f00..cee0e3c27b9 100644
 +bool tu6_format_list_has_swaps(VkFormat format,
 +                               const VkImageFormatListCreateInfo *fmt_list);
  
- /* The formats an image created with VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT and no
-  * VkImageFormatListCreateInfo may be viewed as, so that the format-list
-@@ -47,7 +49,7 @@ bool tu6_format_list_reinterprets_r8g8_r16(
+ bool tu6_format_list_reinterprets_r8g8_r16(
     enum pipe_format format, const VkImageFormatListCreateInfo *fmt_list);
  
  bool tu6_format_list_swaps_are_uniform(
 -   const VkImageFormatListCreateInfo *fmt_list);
 +   VkFormat format, const VkImageFormatListCreateInfo *fmt_list);
  
- /* Whether this part describes every format of a mutable list with one tiled
-  * layout, i.e. whether the layout does not depend on the format.  This is the
+ /* Formats a mutable image with no format list may be viewed as; returns
+  * the number written to list, or 0 if the base format has no class.
 diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
-index 4deb25e8b0b..7966a2379e7 100644
+index 27b7ec6dcef..75c264d49bd 100644
 --- a/src/freedreno/vulkan/tu_image.cc
 +++ b/src/freedreno/vulkan/tu_image.cc
-@@ -580,6 +580,7 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
-        * separate change with its own content check.
-        */
+@@ -571,6 +571,7 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+          }
+       }
        if (!tu6_mutable_format_list_ubwc_compatible(device->physical_device->info,
 +                                                   image->vk.format,
                                                     ubwc_list)) {
           const bool independent_tiling = tu6_tiled_layout_is_format_independent(
              device->physical_device->info);
-@@ -624,11 +625,11 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -615,11 +616,11 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
              }
  
              bool r8g8_r16 = tu6_format_list_reinterprets_r8g8_r16(vk_format_to_pipe_format(image->vk.format), fmt_list);

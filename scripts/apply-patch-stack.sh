@@ -71,7 +71,7 @@ for number in "$@"; do
     # The commit message is the patch header. Drop the mail-style trailer block and the
     # diffstat that format-patch would have produced; keep prose and Relations.
     msg="$(awk '
-        /^(diff --git|---$|\+\+\+ )/ { exit }
+        /^(diff --git|---($| )|\+\+\+ )/ { exit }
         /^(From|Subject:|Date:|Index:|===)/ { exit }
         { print }' "$patch" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}')"
     [[ -n "$msg" ]] || msg="apply ${patch##*/}"

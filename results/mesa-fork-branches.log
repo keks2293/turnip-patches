@@ -299,3 +299,33 @@ Local consequences, no patch content changed:
   !47479, or at least dropping the query refusal and turning the create refusal
   into an assert, is the fix; neither was done here because the stack is
   measured as it is and nothing here can run it.
+
+## Local stack rewrite to the mesa!47479 model (2026-12-17)
+
+The audit of the release patches against AGENTS.md rewrote the sparse pair and
+the format-list patches that share its helpers, then re-applied the whole stack
+cleanly.  This supersedes the "no patch content changed" listing above.
+
+Rewritten patch files:
+- 0004: gate lift only; the create refusal is removed; format-list helpers moved
+  to tu_formats; the stale query-path hunk (and its stray blank line) removed.
+- 0051: mesa!47479 layout (linear sparse in the mip tail), non-standard block
+  sizes, post-layout assert, bind mip-level assert; query gate matches feature
+  gate; no create/query refusal.
+- 0005, 0009, 0010, 0014, 0050, 0064: updated for the moved predicates and the
+  base-format argument; 0014 synthesizes the no-list compatibility class only
+  for tiling predicates; 0064 answers about base format together with the list.
+
+Audit of the remaining 46 release patches found no illegal API return codes
+(only the query-path VK_ERROR_FORMAT_NOT_SUPPORTED in 0064, which is allowed),
+no false asserts, and no other refusal of a legal request.  The local-only
+guards 0075/0077 are unchanged and stay local.
+
+Apply check (scripts/apply-patch-stack.sh, no fuzz):
+- clean worktree at adb5358d556, release order: 54 patches applied, tree
+  f28f4f669a50b436a7c9dd0826b21940417ddbef.
+- clean worktree at adb5358d556, sorted order: same tree
+  f28f4f669a50b436a7c9dd0826b21940417ddbef.
+- scripts/apply-patch-stack.sh now stops at `--- a/...` too, so plain patches
+  no longer leak the diff header into the commit message.
+No build, device run or CTS was possible here; none is claimed.

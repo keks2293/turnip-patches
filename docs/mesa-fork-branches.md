@@ -18,7 +18,7 @@ below; do not pursue !47454.
 | branch | commits | evidence | next |
 |---|---|---|---|
 | `rm/tu-sparse-unbind` | 2: `tu: do not report an address for a NULL buffer binding`, `tu: handle a NULL image binding without swapchain info` | A740 probe `rc=139 -> 0`, both with and without `VK_EXT_device_address_binding_report`; `dEQP-VK.sparse_resources.*` 6332 Pass / 0 Fail / 13070 NotSupported; `dEQP-VK.memory.binding.*` 6444 / 0 / 13294 | **local-only, not an MR**: both calls are invalid usage (`01030` + `memory-parameter` for buffers, `01045` + `01632` for images), and no real client passes a NULL binding; the guards stay in the release/Android stack |
-| `rm/tu-sparse-residency` | 1: `tu: keep sparse residency self-consistent` | `dEQP-VK.sparse_resources.*` 2144 -> 6332 Pass, 0 Fail both arms; curated 953-case list unchanged; A740 probes byte-identical | **superseded**: mesa!47454 (changes requested) is replaced by mesa!47479. The gate lift stands; the layout change, the create refusal and the query refusal were rejected. The branch stays only as the local stack's enablement |
+| `rm/tu-sparse-residency` | 1: `tu: keep sparse residency self-consistent` | `dEQP-VK.sparse_resources.*` 2144 -> 6332 Pass, 0 Fail both arms; curated 953-case list unchanged; A740 probes byte-identical | **superseded**: mesa!47454 (changes requested) is replaced by mesa!47479. The gate lift stands; the layout change, the create refusal and the query refusal were rejected. The branch stays only as the record; the local stack's `0004`/`0051` were rewritten to the !47479 model on 2026-12-16 |
 | `rm/nir-offset-wrap` | 1: `nir/lower_explicit_io: keep the 32-bit offset wrap with offset_shift` | context check only: `git apply` onto `cad5ef5553b`; no build, no device | **do not open an MR** until it is built and a device or CTS run exists |
 
 Pushed 2026-12-13; the sparse branches were rewritten on 2026-12-14 to trim
@@ -86,20 +86,27 @@ mip_tail_first_lod == 0`. It pays for that with
 `sparseResidencyStandard2DBlockShape = false` on gen1/gen2, so DXVK and
 vkd3d-proton get no sparse there.
 
-For the local stack, `0004`/`0051` still do what they were measured to do, but
-they carry the two defects above: an illegal `vkCreateImage` return and a query
-refusal for legal mutable sparse images, which is a `dEQP-VK.api.*` failure on
-gen3/a8xx. Porting mesa!47479 is the fix; the release stack note says so.
+For the local stack, `0004`/`0051` were rewritten on 2026-12-16/17 to the
+mesa!47479 model: the gate lift stays, the create and query refusals are gone,
+a linear sparse image puts the whole image in the sparse mip tail, and the
+format query matches the feature gate. The format-list patches that share those
+helpers (`0005`, `0009`, `0010`, `0014`, `0050`, `0064`) were re-exported in the
+same pass. The rewritten stack applies cleanly onto `adb5358d556` in both
+release and sorted order to tree
+`f28f4f669a50b436a7c9dd0826b21940417ddbef`; it was not built and no test was
+run on it here.
 
-The four patch files carry the short Mesa message above a `---` fold and keep
-the original measurement prose below it. `scripts/apply-patch-stack.sh` stops at
+The re-exported patch files carry the short Mesa message above a `---` fold and
+keep the measurement prose below it. `scripts/apply-patch-stack.sh` stops at
 the `---`, so a branch rebuilt from them gets the short message; `git apply`
 ignores the prose. `0075`/`0077` were re-checked at `adb5358d556` and at
 `a2307d8` on 2026-12-15 after the rewrite; the diffs still touch only comment
-lines. `0004`/`0051` were re-exported the same day with the shortened comments
-and apply in order at `a2307d8` to exactly the branch tree `e5d113d19e7`. The
-patch files stay split because the Android and release stacks apply them to a
-different base, but the fork branch carries them as one commit: the two are a
+lines. The `0004`/`0051` pair exported on 2026-12-15 applied in order at
+`a2307d8` to the then branch tree `e5d113d19e7`; the 2026-12-16 rewrite above
+supersedes that export for the stack, and `rm/tu-sparse-residency` remains the
+one-commit branch `c73b16f27b2` that mesa!47454 tracks. The patch files stay
+split because the Android and release stacks apply them to a different base,
+but a fork branch carries them as one commit: the pair is a
 remove-and-replace of the same check, not two changes.
 
 The four sparse patches are this repository's own (author `keks2293`), so they can

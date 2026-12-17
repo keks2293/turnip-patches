@@ -1,26 +1,31 @@
-0005: a uniform-swap list stays tiled (upstream TODO in tu_formats.cc).
+tu: keep tiling for mutable format lists with uniform swaps
 
-Relations: standalone; extended by patch 0010 - it rewrites the
-tu6_format_list_swaps_are_uniform() added here, so without 0005
-patch 0010 does not apply.
+A swapped format list whose formats describe the stored words the same
+way (B8G8R8A8_UNORM and B8G8R8A8_UINT, say) can share one tiled layout.
+Compare channel count, block shape, swap and swizzle instead of treating
+any swap in the list as a demotion.
 
-Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Assisted-by: LLM
 
+---
+
+0005: a uniform-swap list stays tiled (implements the TODO in
+tu_image_init()).
+
+Relations: standalone; 0010 extends tu6_format_list_swaps_are_uniform(),
+and 0014 puts the compatibility class in front of these predicates.
+Re-exported against Mesa 27.0.0-devel adb5358d556.
+
+diff --git a/src/freedreno/vulkan/tu_formats.cc b/src/freedreno/vulkan/tu_formats.cc
+index 12955cba04f..76a124ddc59 100644
 --- a/src/freedreno/vulkan/tu_formats.cc
 +++ b/src/freedreno/vulkan/tu_formats.cc
-@@ -161,6 +161,66 @@ tu6_format_list_reinterprets_r8g8_r16(
+@@ -161,6 +161,58 @@ tu6_format_list_reinterprets_r8g8_r16(
     return has_r8g8 && has_non_r8g8;
  }
  
-+/* Formats which are swapped but only differ in how the very same bits are
-+ * interpreted (B8G8R8A8_UNORM together with B8G8R8A8_UINT, say) describe a
-+ * single layout: the swap is applied when a view is sampled, using the
-+ * view's own format, not when the image is stored.  The comparison therefore
-+ * has to be about the interpretation of the stored words - channel order,
-+ * channel and block size, shape of the block - and not about the hardware
-+ * swap, which R8G8B8A8 and B8G8R8A8 share.  Those two are not
-+ * reinterpretations of each other, a list mixing them still has to fall back
-+ * to linear.
++/* Swapped formats that describe the stored words the same way
++ * (B8G8R8A8_UNORM and B8G8R8A8_UINT, say) can share the tiled layout.
 + */
 +bool
 +tu6_format_list_swaps_are_uniform(const VkImageFormatListCreateInfo *fmt_list)
@@ -58,9 +63,8 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
 +                  .swap != swap)
 +         return false;
 +
-+      /* The swizzle is what says which channel of the stored word ends up
-+       * where, so it is what tells B8G8R8A8 (Z,Y,X,W) and R8G8B8A8 (X,Y,Z,W)
-+       * apart.
++      /* The swizzle is what tells B8G8R8A8 (Z,Y,X,W) and R8G8B8A8
++       * (X,Y,Z,W) apart.
 +       */
 +      for (unsigned c = 0; c < 4; c++) {
 +         if (desc->swizzle[c] != first->swizzle[c] ||
@@ -73,24 +77,10 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
 +}
 +
  bool
- tu6_mutable_format_list_forces_linear(const struct fd_dev_info *info,
-                                       VkFormat format,
-@@ -188,9 +248,12 @@ tu6_mutable_format_list_forces_linear(const struct fd_dev_info *info,
-    if (info->props.ubwc_all_formats_compatible)
-       return false;
- 
--   return tu6_format_list_reinterprets_r8g8_r16(
--             vk_format_to_pipe_format(format), fmt_list) ||
--          tu6_format_list_has_swaps(fmt_list);
-+   if (tu6_format_list_reinterprets_r8g8_r16(vk_format_to_pipe_format(format),
-+                                             fmt_list))
-+      return true;
-+
-+   return tu6_format_list_has_swaps(fmt_list) &&
-+          !tu6_format_list_swaps_are_uniform(fmt_list);
- }
- 
- bool
+ tu_format_linear_filtering_supported(struct tu_physical_device *physical_device,
+                                      VkFormat vk_format)
+diff --git a/src/freedreno/vulkan/tu_formats.h b/src/freedreno/vulkan/tu_formats.h
+index 2785d38ded1..8c42673a941 100644
 --- a/src/freedreno/vulkan/tu_formats.h
 +++ b/src/freedreno/vulkan/tu_formats.h
 @@ -37,6 +37,9 @@ bool tu6_format_list_has_swaps(const VkImageFormatListCreateInfo *fmt_list);
@@ -100,12 +90,14 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
 +bool tu6_format_list_swaps_are_uniform(
 +   const VkImageFormatListCreateInfo *fmt_list);
 +
- /* True if a mutable image created with this format list has to be demoted to
-  * the linear fallback, i.e. the list reinterprets the image in a way the
-  * tiled layout cannot describe.  Sparse residency requires the tiled layout,
+ bool tu_format_linear_filtering_supported(struct tu_physical_device *physical_device,
+                                           VkFormat vk_format);
+ 
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+index 5b41ccf1f2e..f4aa3bb5045 100644
 --- a/src/freedreno/vulkan/tu_image.cc
 +++ b/src/freedreno/vulkan/tu_image.cc
-@@ -544,10 +544,10 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -544,10 +544,9 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
      * Depth and stencil formats cannot be reintepreted as another format, and
      * cannot be linear with sysmem rendering, so don't fall back for those.
      *
@@ -113,14 +105,13 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
 -    * - if the fmt_list contains only formats which are swapped, but compatible
 -    *   with each other (B8G8R8A8_UNORM and B8G8R8A8_UINT for example), then
 -    *   tiling is still possible
-+    * A list which is swapped but describes the stored words the same way
-+    * (B8G8R8A8_UNORM together with B8G8R8A8_UINT, say) does keep the tiled
-+    * layout: one layout describes every format of such a list, see
++    * A swapped list whose formats describe the stored words identically
++    * (B8G8R8A8_UNORM and B8G8R8A8_UINT, say) keeps the tiled layout; see
 +    * tu6_format_list_swaps_are_uniform().
      */
     if ((pCreateInfo->flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) &&
         !vk_format_is_depth_or_stencil(image->vk.format)) {
-@@ -599,7 +599,9 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -599,7 +598,9 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
              bool r8g8_r16 = tu6_format_list_reinterprets_r8g8_r16(vk_format_to_pipe_format(image->vk.format), fmt_list);
              bool fmt_list_has_swaps = tu6_format_list_has_swaps(fmt_list);
  

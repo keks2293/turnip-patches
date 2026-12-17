@@ -1,157 +1,94 @@
 tu: keep sparse residency self-consistent
 
-Three fixes in common code, each a worse state on its own:
+The format query gated SPARSE_RESIDENCY on
+ubwc_all_formats_compatible, so an a7xx gen2 query failed while
+sparseResidencyImage2D was advertised.  Match the feature check
+instead.
 
-1. The format query gated SPARSE_RESIDENCY on
-   ubwc_all_formats_compatible, so a sparse query failed on a7xx gen2
-   while the feature was advertised.
-
-2. fd6_layout_image() demotes narrow images to TILE6_LINEAR, but sparse
-   bookkeeping needs one tile mode for the whole image.  Vulkan forbids
-   SPARSE_RESIDENCY with LINEAR tiling too
-   (VUID-VkImageCreateInfo-tiling-04121).  Keep a sparse image tiled.
-
-3. tu_image_init() tested the requested tile mode instead of the layout
-   it got, so a small image passed with sparse bookkeeping over a linear
-   layout.  Check image->layout[i].tile_mode after the layout loop.
-
-dEQP-VK.sparse_resources.* on an A740: 2144 Pass / 0 Fail / 17258
-NotSupported before, 6332 / 0 / 13070 after.  All 962 new passes come
-from fix 2.
+A sparse image may be linear: a mutable format list can demote it, and
+so can the narrow-width tiled fallback.  A linear image cannot be bound
+block by block, so put the whole image in the sparse mip tail and report
+a non-standard block shape unless the image is smaller than the standard
+block.  Report the standard block-shape properties only on parts whose
+UBWC metadata is format-independent.
 
 Assisted-by: LLM
 
 ---
 
-Keep sparse residency self-consistent: one tile mode, one question answered once.
+0051: port mesa!47479 for linear sparse residency.
 
-Sparse residency on A740 (a7xx gen2) is wrong in three places, and every subset
-of the fixes below is measurably worse than all three together, which is why
-this ships as one patch.
+Relations: applies after 0004 (feature gate lift), 0009, 0014 and 0050.
+Replaces the rejected 0051 export that forced sparse images tiled and
+returned VK_ERROR_FORMAT_NOT_SUPPORTED from vkCreateImage; review of
+mesa!47454 rejected both (an invalid vkCreateImage result and a
+query/create refusal rejecting legal linear sparse images).  This is the
+model of mesa!47479: no create or query refusals, linear sparse images
+live in the sparse mip tail, and the format query gate matches the
+feature gate.
 
-1. tu_get_image_format_properties() gated VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT
-   on ubwc_all_formats_compatible, which is false on gen2, so every sparse
-   format query answered VK_ERROR_FORMAT_NOT_SUPPORTED while
-   sparseResidencyImage2D was advertised.  Sparse images are never compressed -
-   ubwc_possible() rejects SPARSE_RESIDENCY because an unbound block may still
-   hold fast-clear data - so that property says nothing about sparse support.
+The post-layout assert documents the fdl invariant
+tile_mode == TILE6_3 || mip_tail_first_lod == 0.  The sparse bind assert
+requires mipLevel < mip_tail_first_lod; block bindings are only allowed
+outside the tail.
 
-2. fd6_layout_image() demotes an image whose width0 is below the linear fallback
-   threshold to TILE6_LINEAR whatever was requested, and the per-level fallback
-   makes narrow levels linear as well.  A sparse image cannot use either: the
-   sparse bookkeeping hands out granule-aligned ranges plus a mip tail, so it
-   needs one tile mode for the whole image, and Vulkan gives the application the
-   same rule (VUID-VkImageCreateInfo-tiling-04121 refuses SPARSE_RESIDENCY
-   together with LINEAR tiling).  A sparse image now keeps its tile mode however
-   narrow it is and gets tile_all set, and its narrow levels go to the sparse mip
-   tail that fd6_layout.c computes for them anyway.
-
-3. tu_image_init() refused SPARSE_RESIDENCY against the tile mode it had
-   selected instead of the layout it ended up with, so a small image passed the
-   gate and got sparse bookkeeping over a linear layout - the silent
-   mis-addressing the gate's own comment says it prevents.  The refusal now runs
-   after the per-plane layout loop against image->layout[i].tile_mode, which with
-   (2) in place is a backstop rather than the mechanism.  It answers
-   VK_ERROR_FORMAT_NOT_SUPPORTED, the same code as the query and the code
-   anv_sparse_image_check_support() returns for the same rule.
-
-Measured on A740 with dEQP-VK.sparse_resources.* (19402 cases).  That suite had
-never been run on this stack: the curated list used for every earlier gate holds
-sparse cases only under api.copy_and_blit.sparse.*.
-
-  base                                      2144 Pass /   0 Fail / 17258 NotSupported
-  (1) + (3), no layout half                 5370 Pass / 962 Fail / 13070 NotSupported
-  (1) + (2) + (3), this patch               6332 Pass /   0 Fail / 13070 NotSupported
-
-All 962 are one root cause, vkCreateImage failing for images 11 texels wide
-(11x11, 11x37, 11x137): CTS asks the query first, gets SUCCESS, and then cannot
-create the image.  5370 + 962 = 6332, so every case that used to fail passes with
-(2) and nothing moved in the other direction.
-
-tests/a740-sparse-layout-gate-probe.c pins the three states apart: base shows 10
-query mismatches (feature advertised, query refuses), (1) + (3) shows 6 create
-mismatches (query supported, create refuses), this patch shows none.  With
-TU_DEBUG=layout the six below-threshold sparse images print "linear" on the base
-and "tiled" here (the 8x8 RGBA8 level size goes 2048 -> 4096 bytes).  The
-functional 128x128 sparse granule bind/fill/readback is exact before and after.
-
-Nothing else moves: the curated 953-case list stays at 572 Pass / 0 Fail / 381
-NotSupported, and a740-copy-mutable-probe, a740-image-copy-regions-probe,
-a740-blit-regions-probe, a740-lrz-clear-probe and a740-query-reset-probe are
-byte-identical, output and exit code, to the same tree without (2).  Support and
-data correctness only, no FPS claim.
-
-Setting only layout->tile_mode is not enough on its own: per-level
-fdl_tile_mode() kept answering TILE6_LINEAR for the narrow levels of such an
-image, so the tile mode depended on which accessor asked.  tile_all is set for
-sparse images for the same reason force_disable_linear_fallback sets it.
-
-Replaces the 0051 of earlier today (halves (1) + (3), sha256
-67a50dd3751cd18e021e56184fdbff5435e660d9b5fd573e88be12c5b03e363c, pushed as
-69c8f37): that is the middle row above and therefore not a state to ship on its
-own.  The two standalone half-patches that led to this one, 0049 (create-side
-gate) and 0035 (format query), were removed from patches/ on 2026-12-01: each of
-them alone is a worse state than this patch - 0035 alone reopens the linear-sparse
-mis-addressing hole that (3) closes, 0049 alone leaves sparse residency
-unadvertised, and the two together without (2) reproduce the middle row above.
-Their files are recoverable from the git history of this repository (0049 as
-sha256 1b57e5679badf79e5fddf7b9810c9b126ec7f600b725117f3533079ddf3c8167, 0035 as
-625efe657a0ac2c2e46abb22c36aacf565f393787f121949aad1f54a876ddea1); their
-measurements stay in docs/a740-driver-optimization-backlog.md and results/.
-
-Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
-0050 applies on top of this patch.
-
-Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel adb5358d556.
 
 diff --git a/src/freedreno/fdl/fd6_layout.c b/src/freedreno/fdl/fd6_layout.c
-index 19c38a2d031..88904d2d11e 100644
+index 19c38a2d031..57e567c776d 100644
 --- a/src/freedreno/fdl/fd6_layout.c
 +++ b/src/freedreno/fdl/fd6_layout.c
-@@ -155,8 +155,11 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
-    if (!params->force_ubwc &&
-        layout->width0 < layout->linear_fallback_threshold_texels) {
-       layout->ubwc = false;
--      /* Linear D/S is not supported by HW. */
--      if (!util_format_is_depth_or_stencil(params->format))
-+      /* Linear D/S is not supported by HW, and neither is linear sparse: it
-+       * needs one tile mode for the whole image
-+       * (VUID-VkImageCreateInfo-tiling-04121).
+@@ -262,9 +262,12 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
+       uint32_t nblocksx = util_format_get_nblocksx(params->format, width);
+       uint32_t nblocksy = util_format_get_nblocksy(params->format, height);
+ 
+-      /* Follow the Vulkan requirements for when the miptail begins. */
++      /* Follow the Vulkan requirements for when the miptail begins.
++       * A linear image cannot be bound block by block, so all of it goes into the miptail.
 +       */
-+      if (!util_format_is_depth_or_stencil(params->format) && !params->sparse)
-          layout->tile_mode = TILE6_LINEAR;
-    }
- 
-@@ -168,7 +171,8 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
-       layout->tile_all = true;
- 
-    if (layout->tile_mode != TILE6_LINEAR &&
--       params->force_disable_linear_fallback) {
-+       (params->force_disable_linear_fallback || params->sparse)) {
-+      /* Sparse images are tiled at every level. */
-       layout->tile_all = true;
-    }
- 
+       if (params->sparse &&
+-          (nblocksx < sparse_blockwidth || nblocksy < sparse_blockheight) &&
++          (layout->tile_mode == TILE6_LINEAR || nblocksx < sparse_blockwidth ||
++           nblocksy < sparse_blockheight) &&
+           !in_sparse_miptail) {
+          in_sparse_miptail = true;
+          layout->mip_tail_first_lod = level;
 diff --git a/src/freedreno/fdl/freedreno_layout.h b/src/freedreno/fdl/freedreno_layout.h
-index 7cf7ea48f81..3d6003ecf1d 100644
+index 7cf7ea48f81..05d472f301e 100644
 --- a/src/freedreno/fdl/freedreno_layout.h
 +++ b/src/freedreno/fdl/freedreno_layout.h
-@@ -105,8 +105,8 @@ struct fdl_image_params {
-    bool is_3d;
+@@ -106,7 +106,7 @@ struct fdl_image_params {
     bool is_mutable;
  
--   /* Whether to force extra padding between layers in order to help emulate
+    /* Whether to force extra padding between layers in order to help emulate
 -    * standard sparse tiling.
-+   /* VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT: the image is tiled at every level
-+    * and the small mip levels are placed in the sparse mip tail.
++    * standard sparse tiling.  A linear layout is entirely in the mip tail.
      */
     bool sparse;
  
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index c27d2224316..1e15b2baa3a 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -1343,8 +1343,11 @@ tu_get_properties(struct tu_physical_device *pdevice,
+    props->dynamicRenderingLocalReadMultisampledAttachments = true;
+ 
+    /* sparse properties */
+-   props->sparseResidencyStandard2DBlockShape = true;
+-   props->sparseResidencyStandard2DMultisampleBlockShape = true;
++   /* Images that must be linear are bound as a single mip tail and report a
++    * non-standard block size.
++    */
++   props->sparseResidencyStandard2DBlockShape = pdevice->info->props.ubwc_all_formats_compatible;
++   props->sparseResidencyStandard2DMultisampleBlockShape = pdevice->info->props.ubwc_all_formats_compatible;
+    props->sparseResidencyStandard3DBlockShape = false;
+    props->sparseResidencyAlignedMipSize = false;
+    props->sparseResidencyNonResidentStrict = true;
 diff --git a/src/freedreno/vulkan/tu_formats.cc b/src/freedreno/vulkan/tu_formats.cc
-index d13cbef069d..c4c826ae5b8 100644
+index 3963a3fa905..88d3ae61e34 100644
 --- a/src/freedreno/vulkan/tu_formats.cc
 +++ b/src/freedreno/vulkan/tu_formats.cc
-@@ -683,7 +683,8 @@ tu_get_image_format_properties(
+@@ -790,7 +790,8 @@ tu_get_image_format_properties(
     }
  
     if (info->flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT) {
@@ -162,39 +99,73 @@ index d13cbef069d..c4c826ae5b8 100644
  
        /* Don't support multi-planar formats with sparse yet */
 diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
-index 8aab54d1e4b..3d7b0ef9680 100644
+index eda92b7518d..27b7ec6dcef 100644
 --- a/src/freedreno/vulkan/tu_image.cc
 +++ b/src/freedreno/vulkan/tu_image.cc
-@@ -705,15 +705,6 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -706,12 +706,6 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
        tile_mode = TILE6_LINEAR;
     }
  
--   /* Sparse residency needs the tiled layout, so a linear image would be
--    * mis-addressed.  The format query cannot see the format list which demoted
--    * us, so refuse the create.
+-   /* We cannot support sparse residency with linear images, it should've been
+-    * rejected.
 -    */
--   if (image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT) {
--      if (tile_mode != TILE6_3)
--         return vk_error(device, VK_ERROR_FORMAT_NOT_SUPPORTED);
--   }
+-   assert(!(image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT) ||
+-          tile_mode == TILE6_3);
 -
     for (uint32_t i = 0; i < tu6_plane_count(image->vk.format); i++) {
        struct fdl_layout *layout = &image->layout[i];
        enum pipe_format format = tu6_plane_format(image->vk.format, i);
-@@ -797,6 +788,16 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -793,6 +787,12 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+       }
+ 
        image->total_size = MAX2(image->total_size, layout->size);
++
++      /* Sparse blocks only exist in the tiled layout; a linear image has to
++       * be entirely in the mip tail.  See tu_fill_sparse_image_memory_reqs().
++       */
++      assert(!(image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT) ||
++             layout->tile_mode == TILE6_3 || layout->mip_tail_first_lod == 0);
     }
  
-+   /* Sparse residency needs tiled storage, so check the layout fdl computed
-+    * rather than the tile mode we asked for.
+    image->max_tile_w_constraint_fdm = ~0;
+@@ -1302,11 +1302,30 @@ static VkSparseImageMemoryRequirements
+ tu_fill_sparse_image_memory_reqs(const struct fdl_layout *layout,
+                                  VkImageAspectFlags aspects)
+ {
++   static constexpr uint32_t TU_SPARSE_NONSTANDARD_BLOCK_SIZE = 1u << 15;
++
+    VkSparseImageFormatProperties sparse_format_props =
+       tu_fill_sparse_image_fmt_props(aspects,
+                                      layout->format,
+                                      layout->nr_samples);
+ 
++   /* A linear image cannot be bound block by block, so fdl puts all of it
++    * into the mip tail.  Vulkan only allows levels smaller than the sparse
++    * block there, so unless the image is that small already, report a block
++    * which no image can reach.
 +    */
-+   if (image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT) {
-+      for (uint32_t i = 0; i < tu6_plane_count(image->vk.format); i++) {
-+         if (image->layout[i].tile_mode != TILE6_3)
-+            return vk_error(device, VK_ERROR_FORMAT_NOT_SUPPORTED);
-+      }
++   const VkExtent3D *granularity = &sparse_format_props.imageGranularity;
++   if (layout->tile_mode == TILE6_LINEAR && layout->width0 >= granularity->width &&
++       layout->height0 >= granularity->height) {
++      assert(layout->mip_tail_first_lod == 0);
++      sparse_format_props.imageGranularity = (VkExtent3D) {
++         TU_SPARSE_NONSTANDARD_BLOCK_SIZE,
++         TU_SPARSE_NONSTANDARD_BLOCK_SIZE,
++         1,
++      };
++      sparse_format_props.flags |= VK_SPARSE_IMAGE_FORMAT_NONSTANDARD_BLOCK_SIZE_BIT;
 +   }
 +
-    image->max_tile_w_constraint_fdm = ~0;
-    image->max_tile_h_constraint_fdm = ~0;
+    VkSparseImageMemoryRequirements sparse_memory_reqs = {
+       .formatProperties = sparse_format_props,
+       .imageMipTailFirstLod = layout->mip_tail_first_lod,
+@@ -1685,6 +1704,9 @@ tu_bind_sparse_image(struct tu_device *device, void *submit,
+    uint32_t bank_shift =
+       fdl6_get_bank_shift(&device->physical_device->ubwc_config);
  
++   /* Only levels outside the mip tail can be bound block by block. */
++   assert(bind->subresource.mipLevel < layout->mip_tail_first_lod);
++
+    /* Our y offset is in pixels */
+    bank_mask *= macrotile_height;
+    bank_shift -= util_logbase2(macrotile_height);
