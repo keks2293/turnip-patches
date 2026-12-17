@@ -31,6 +31,14 @@ mesa!47454 (see `docs/mesa-fork-branches.md`, "The sparse residency review").
 - Never edit or post to Mesa merge requests. Draft text in the conversation and
   let the user post it; the user owns MR descriptions and the push.
 
+## Reuse the repo before improvising
+
+- Before doing a task you do not know how to do, search the repo first:
+  `docs/`, `scripts/`, `container/`, `image-build/`, `README.md`. If a recipe
+  or script already exists, run it instead of inventing a parallel path.
+- If nothing exists, do the task, then record the procedure where the next
+  agent will find it (a `docs/` section or a `scripts/` entry).
+
 ## Follow the driver model, not a guessed invariant
 
 - Driver internals are the maintainers' call. When a maintainer says a change
