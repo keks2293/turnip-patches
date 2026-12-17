@@ -1,0 +1,21 @@
+device: Turnip Adreno (TM) 740 (vendor 0x5143, chip_id 0x43050a01)
+case clear-onetile      256x256 rps=1 color_bad=0/65536 depth_bad=0/65536 (want rgba 0xff4080c0 depth 0x3f000000) PASS
+case clear-multitile    1024x1024 rps=1 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0xff4080c0 depth 0x3f000000) PASS
+case reject-behind      1024x1024 rps=1 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0xff4080c0 depth 0x3f000000) PASS
+case load-reuses-lrz    1024x1024 rps=2 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0xff00ff00 depth 0x3e800000) PASS
+case subrect-clear-col  1024x1024 rps=2 color_bad=0/1048576 split=col@512 (want 0xffffff00 then 0xff4080c0) PASS
+case subrect-clear-row  1024x1024 rps=2 color_bad=0/1048576 split=row@512 (want 0xffffff00 then 0xff4080c0) PASS
+case subrect-reuse-load 1024x1024 rps=2 color_bad=0/1048576 split=col@512 (want 0xff00ff00 then 0xff4080c0) PASS
+case nonfc-clear-then-load 1024x1024 rps=3 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0xffffff00 depth 0x3f000000) PASS
+     color: first mismatch at px 917632 (x=128 y=896), got 0xff00ff00 want 0x00000000
+case stale-lrz-tiles    1024x1024 rps=4 color_bad=49152/1048576 split=col@512 (want 0x00000000 then 0xffffff00) FAIL
+     color: first mismatch at px 65856 (x=320 y=64), got 0xff00ff00 want 0x00000000
+case clear-load-load    1024x1024 rps=4 color_bad=49152/1048576 depth_bad=0/1048576 (want rgba 0x00000000 depth 0x3e000000) FAIL
+case one-load-draw      1024x1024 rps=2 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0xff00ff00 depth 0x3e000000) PASS
+     color: first mismatch at px 983040 (x=0 y=960), got 0xff4080c0 want 0x00000000
+case one-load-nodraw    1024x1024 rps=2 color_bad=49152/1048576 depth_bad=0/1048576 (want rgba 0x00000000 depth 0x3f000000) FAIL
+case two-clear-nodraw   1024x1024 rps=2 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0x00000000 depth 0x3f800000) PASS
+case memo-two-forfeits  1024x1024 rps=4 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0x00000000 depth 0x3e800000) PASS
+case memo-forfeit-stale-draw 1024x1024 rps=4 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0x00000000 depth 0x3e800000) PASS
+case memo-stale-gap     1024x1024 rps=5 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0xffff00ff depth 0x3e19999a) PASS
+PROBE-FAIL: 3 expectation mismatch(es)

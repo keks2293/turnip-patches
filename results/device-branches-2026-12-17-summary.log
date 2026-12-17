@@ -1,0 +1,58 @@
+upstream built ok (f44daa52b3)
+  upstream/format-list-base rc=1
+  upstream/copy-mutable rc=0
+  upstream/image-copy-regions rc=0
+  upstream/b2i-ccu-clean rc=0
+  upstream/gmem-store-layers rc=0
+  upstream/msaa-store-layers rc=0
+  upstream/cp-store-bench rc=0
+  upstream/sec-inherit rc=139
+  upstream/secondary-dirty rc=0
+  upstream/clear-attach-route rc=0
+  upstream/d32s8-attach-clear rc=0
+  upstream/image-clear-ranges rc=0
+  upstream/depth-clear-mips rc=0
+  upstream/lrz-clear rc=0
+  upstream/lrz-tile rc=1
+  upstream/blit-regions rc=0
+  upstream/copy-buffer-regions rc=0
+  upstream/buffer-image-regions rc=0
+  upstream/staged-copy-batch rc=0
+  upstream/unaligned-i2b rc=0
+  upstream/many-cb-bench rc=0
+  upstream/pipe-create rc=0
+rm_tu-format-list-tiling built ok (14c24a3099)
+  rm_tu-format-list-tiling/format-list-base rc=0
+rm_tu-copy-image-ubwc built ok (31c509e89e)
+  rm_tu-copy-image-ubwc/copy-mutable rc=0
+  rm_tu-copy-image-ubwc/image-copy-regions rc=0
+rm_tu-ccu-clean built ok (bca327d9af)
+  rm_tu-ccu-clean/b2i-ccu-clean rc=0
+rm_tu-clear-hoists built ok (f523106014)
+  rm_tu-clear-hoists/gmem-store-layers rc=0
+  rm_tu-clear-hoists/msaa-store-layers rc=0
+  rm_tu-clear-hoists/cp-store-bench rc=0
+  rm_tu-clear-hoists/sec-inherit rc=139
+  rm_tu-clear-hoists/secondary-dirty rc=0
+  rm_tu-clear-hoists/image-clear-ranges rc=0
+rm_tu-generic-clear-a7xx built ok (cfb6c34d41)
+  rm_tu-generic-clear-a7xx/clear-attach-route rc=0
+  rm_tu-generic-clear-a7xx/d32s8-attach-clear rc=1
+  rm_tu-generic-clear-a7xx/image-clear-ranges rc=0
+  rm_tu-generic-clear-a7xx/depth-clear-mips rc=0
+rm_tu-lrz built ok (69afd349d3)
+  rm_tu-lrz/lrz-clear rc=0
+  rm_tu-lrz/lrz-tile rc=1
+  rm_tu-lrz/depth-clear-mips rc=0
+rm_tu-copy-hoists built ok (0f8177f809)
+  rm_tu-copy-hoists/blit-regions rc=0
+  rm_tu-copy-hoists/copy-buffer-regions rc=0
+  rm_tu-copy-hoists/buffer-image-regions rc=0
+  rm_tu-copy-hoists/image-copy-regions rc=0
+  rm_tu-copy-hoists/staged-copy-batch rc=0
+  rm_tu-copy-hoists/unaligned-i2b rc=0
+  rm_tu-copy-hoists/copy-mutable rc=0
+rm_tu-pipeline-draw-state built ok (9ace762ed6)
+  rm_tu-pipeline-draw-state/many-cb-bench rc=0
+  rm_tu-pipeline-draw-state/pipe-create rc=0
+  rm_tu-pipeline-draw-state/sec-inherit rc=139

@@ -1,0 +1,74 @@
+device probe: 512x512, keep depth 0.25 stencil 0x5a, target depth 0.75 stencil 0xa5, 8 repeats per case, only the shapes with a barrier (D32_LEGAL_ONLY)
+case=2rect-S-load               rep=0 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-S-load               rep=1 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-S-load               rep=2 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-S-load               rep=3 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-S-load               rep=4 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-S-load               rep=5 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-S-load               rep=6 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-S-load               rep=7 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+SUMMARY 2rect-S-load             fails=0/8
+case=2rect-DS-load+barrier      rep=0 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-DS-load+barrier      rep=1 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-DS-load+barrier      rep=2 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-DS-load+barrier      rep=3 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-DS-load+barrier      rep=4 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-DS-load+barrier      rep=5 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-DS-load+barrier      rep=6 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-DS-load+barrier      rep=7 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+SUMMARY 2rect-DS-load+barrier    fails=0/8
+case=full-extent-DS-load+barrier rep=0 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=full-extent-DS-load+barrier rep=1 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=full-extent-DS-load+barrier rep=2 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=full-extent-DS-load+barrier rep=3 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=full-extent-DS-load+barrier rep=4 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=full-extent-DS-load+barrier rep=5 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=full-extent-DS-load+barrier rep=6 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=full-extent-DS-load+barrier rep=7 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+SUMMARY full-extent-DS-load+barrier fails=0/8
+case=2rect-D-load+barrier       rep=0 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-D-load+barrier       rep=1 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-D-load+barrier       rep=2 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-D-load+barrier       rep=3 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-D-load+barrier       rep=4 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-D-load+barrier       rep=5 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-D-load+barrier       rep=6 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-D-load+barrier       rep=7 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+SUMMARY 2rect-D-load+barrier     fails=0/8
+case=4rect-DS-load+barrier      rep=0 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=4rect-DS-load+barrier      rep=1 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=4rect-DS-load+barrier      rep=2 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=4rect-DS-load+barrier      rep=3 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=4rect-DS-load+barrier      rep=4 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=4rect-DS-load+barrier      rep=5 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=4rect-DS-load+barrier      rep=6 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=4rect-DS-load+barrier      rep=7 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+SUMMARY 4rect-DS-load+barrier    fails=0/8
+case=2rect-DS-pass-clear+barrier rep=0 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-DS-pass-clear+barrier rep=1 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-DS-pass-clear+barrier rep=2 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-DS-pass-clear+barrier rep=3 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-DS-pass-clear+barrier rep=4 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-DS-pass-clear+barrier rep=5 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-DS-pass-clear+barrier rep=6 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-DS-pass-clear+barrier rep=7 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+SUMMARY 2rect-DS-pass-clear+barrier fails=0/8
+case=2rect-D32-D-load+barrier   rep=0 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-D32-D-load+barrier   rep=1 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-D32-D-load+barrier   rep=2 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-D32-D-load+barrier   rep=3 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-D32-D-load+barrier   rep=4 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-D32-D-load+barrier   rep=5 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-D32-D-load+barrier   rep=6 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-D32-D-load+barrier   rep=7 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+SUMMARY 2rect-D32-D-load+barrier fails=0/8
+case=2rect-DS-draw-after+barrier rep=0 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-DS-draw-after+barrier rep=1 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-DS-draw-after+barrier rep=2 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-DS-draw-after+barrier rep=3 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-DS-draw-after+barrier rep=4 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-DS-draw-after+barrier rep=5 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-DS-draw-after+barrier rep=6 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+case=2rect-DS-draw-after+barrier rep=7 bad_depth=0      bad_stencil=0      bbox=[none]                  => PASS
+SUMMARY 2rect-DS-draw-after+barrier fails=0/8
+RESULT: PASS

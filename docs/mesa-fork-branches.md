@@ -114,6 +114,63 @@ be submitted under Mesa's MIT license. They were exported against `adb5358d556` 
 apply without fuzz onto `a2307d8`; that is what `git apply --check` reported for
 each file on 2026-12-13.
 
+## Device verification of the eight split branches (2026-12-17)
+
+Each of the eight `rm/tu-*` branches plus `upstream/main` (`f44daa52b38`) as the
+baseline was built in `localhost/mesa-build-fedora44-wsi-glslang` with
+`MESA_GIT_SHA1_OVERRIDE`, the baked `git-<sha10>` identity was read back out of
+every `.so`, and the artefacts were published under `out/<variant>/` (card) and
+handed to the loader through `VK_DRIVER_FILES` - `/usr` untouched. Probes from
+`tests/` (39 binaries via `scripts/build-test.sh`, plus `a740-unaligned-i2b-probe`
+and `a740-secondary-dirty-probe` built by hand), one GPU workload at a time.
+Full logs: `out/device-logs-2026-12-17/` (card); the ones cited below are
+committed under `results/device-2026-12-17-*`. Compile verification: every one of
+the 36 commits builds (`/tmp/opencode/sweep-summary.log`, 36/36 rc=0), so the
+series is bisectable in the Mesa sense as well.
+
+Per-branch gates, all green on the branch that owns the mechanism:
+format-list-base (format-list-tiling), copy-mutable + image-copy-regions
+(copy-image-ubwc), b2i-ccu-clean (ccu-clean), gmem-store-layers +
+msaa-store-layers + cp-store-bench + secondary-dirty + image-clear-ranges
+(clear-hoists), clear-attach-route + image-clear-ranges + depth-clear-mips
+(generic-clear-a7xx), lrz-clear + depth-clear-mips (lrz), the five region probes
++ staged-copy-batch + unaligned-i2b + copy-mutable (copy-hoists), many-cb-bench
++ pipe-create (pipeline-draw-state).
+
+Three results that are not branch regressions, each pinned down:
+
+- **a740-format-list-base fails on upstream and passes on
+  `rm/tu-format-list-tiling`** - the intended direction: upstream shows
+  `layout DIFFERS` and 1536-of-2048 words differing for the base-omitted shape,
+  the branch shows `AGREES`/`EXACT`. This is the 0064 gate confirmed on device
+  (`results/device-2026-12-17-format-list-base-{upstream,branch}.log`).
+- **a740-d32s8-attach-clear fails its under-synchronized family on the
+  generic-clear branch exactly as its header documents** (a readback without the
+  dependency the reader needs; the ship line loses the same family). The legal
+  gate `D32_LEGAL_ONLY=1 D32_REPEATS=8` passes 9/9 variants
+  (`results/device-2026-12-17-d32s8-legal-generic-clear-branch.log`).
+- **a740-sec-inherit SIGSEGVs (`si_addr=0x30`) identically on upstream,
+  clear-hoists and pipeline-draw-state** - the documented pre-existing
+  `pInheritanceInfo=NULL` read behind an `NDEBUG`-removed assert
+  (`results/device-2026-12-17-sec-inherit-upstream.log`). Not created and not
+  fixed by any branch.
+
+**a740-lrz-tile is the device evidence for the generic-clear MR.** Its three
+documented regression-gate cases (`stale-lrz-tiles`, `clear-load-load`,
+`one-load-nodraw`; see the probe header, 2026-12-06) fail identically -
+`color_bad=49152/1048576`, deterministic - on `upstream/main`, on
+`rm/tu-lrz`, and with `TU_DEBUG=no_lrz_memo` off the memo, because upstream
+enables `has_generic_clear` for a7xx without a per-pass load gate and a pass
+that fast-clears colour while loading depth loses the bottom rows. On
+`rm/tu-generic-clear-a7xx`, whose third commit is exactly that per-pass gate,
+the probe is `PROBE-PASS: 0 expectation mismatch(es)` (11/11):
+`results/device-2026-12-17-lrz-tile-{upstream,lrz-branch,lrz-branch-knoboff,generic-clear-branch}.log`.
+Suggested line for the MR description (the user posts it): *on a7xx a pass that
+fast-clears its colour attachment and loads its depth attachment loses the
+bottom rows of the loaded attachment; the `a740-lrz-tile-probe` cases
+`stale-lrz-tiles`, `clear-load-load` and `one-load-nodraw` fail on current main
+and pass with this series (11/11, Adreno 740, 2026-12-17).*
+
 ## What Mesa asks for
 
 From [Submitting Patches](https://docs.mesa3d.org/submittingpatches.html):

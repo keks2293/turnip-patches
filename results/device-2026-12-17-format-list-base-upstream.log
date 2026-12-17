@@ -1,0 +1,13 @@
+device: Turnip Adreno (TM) 740
+self-list R8G8_UNORM + {R8G8_UNORM}: memreq 0x2000
+self-list R16_UNORM  + {R16_UNORM}:  memreq 0x3000
+self-list BGRA8_UNORM + {BGRA8_UNORM}: memreq 0x3000
+self-list R8G8_UNORM + {R8G8,R8G8}: memreq 0x2000
+self-list NV12 + {NV12}: memreq 0x4000
+self-list NV12 + {NV12,NV12}: memreq 0x2000
+A base-omitted vs B control: memreq 0x2000 vs 0x1000 - layout DIFFERS
+D base-omitted vs E control: memreq 0x3000 vs 0x1000 - layout DIFFERS
+  first diff at (16,0): 00000000 vs 3f004080
+A base-omitted vs B control: 1536 of 2048 words differ - MISMATCH
+  first diff at (0,4): 3dc0c0c1 vs 00000000
+D base-omitted vs E control: 512 of 2048 words differ - MISMATCH

@@ -1,0 +1,2 @@
+calling vkBeginCommandBuffer(secondary, flags=0, pInheritanceInfo=NULL)
+SEGV si_addr=0x30 pc=0xffff9e500ff8 module=/var/home/armada/opencode/out/upstream/./libvulkan_freedreno.so module_base=0xffff9e3b0000 pc_offset=0x150ff8 symbol=?+0
