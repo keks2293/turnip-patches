@@ -67,11 +67,11 @@ with it, which is why the intermediate write is counted as well.
 
 Behind TU_AUTOTUNE_FLAGS=rmw_coalesce, off by default.
 
-Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
-@@ -109,6 +109,9 @@ enum class tu_autotune::mod_flag : uint8_t {
+@@ -103,6 +103,9 @@ enum class tu_autotune::mod_flag : uint8_t {
     TUNE_SMALL = BIT(2),       /* Try tuning all RPs with <= 5 draws, ignored by default. */
     PREEMPT_OPTIMIZE = BIT(3),  /* Attempts to minimize the preemption latency. */
     GMEM_TILE_REPLAY = BIT(4),  /* Charge GMEM for replaying every draw once per tile. */
@@ -81,7 +81,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
  };
  
  /* Metric flags, for internal tracking of enabled metrics. */
-@@ -218,6 +221,7 @@ struct PACKED tu_autotune::config_t {
+@@ -212,6 +215,7 @@ struct PACKED tu_autotune::config_t {
        MODF_STR(TUNE_SMALL);
        MODF_STR(PREEMPT_OPTIMIZE);
        MODF_STR(GMEM_TILE_REPLAY);
@@ -89,7 +89,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
        str += ")";
  
        str += ", Metric Flags: 0x" + std::to_string(metric_flags) + " (";
-@@ -345,7 +349,8 @@ tu_autotune::get_supported_mod_flags(tu_device *device) const
+@@ -339,7 +343,8 @@ tu_autotune::get_supported_mod_flags(tu_device *device) const
  {
     uint32_t supported_mod_flags =
        static_cast<uint32_t>(mod_flag::BIG_GMEM) | static_cast<uint32_t>(mod_flag::TUNE_SMALL) |
@@ -99,7 +99,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
     if (device->physical_device->info->props.max_draw_states > TU_DRAW_STATE_AT_WRITE_RP_HASH &&
         device->physical_device->is_perf_cntr_selectable) {
        supported_mod_flags |= static_cast<uint32_t>(mod_flag::PREEMPT_OPTIMIZE);
-@@ -401,6 +406,7 @@ tu_autotune::parse_mod_flags(const char *str, uint32_t defaults, uint32_t suppor
+@@ -395,6 +400,7 @@ tu_autotune::parse_mod_flags(const char *str, uint32_t defaults, uint32_t suppor
        { "tune_small", static_cast<uint32_t>(mod_flag::TUNE_SMALL) },
        { "preempt_optimize", static_cast<uint32_t>(mod_flag::PREEMPT_OPTIMIZE) },
        { "tile_replay", static_cast<uint32_t>(mod_flag::GMEM_TILE_REPLAY) },
@@ -107,7 +107,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
        { NULL, 0 }
     };
  
-@@ -1139,7 +1145,8 @@ struct tu_autotune::rp_history {
+@@ -1166,7 +1172,8 @@ struct tu_autotune::rp_history {
                                     const struct tu_framebuffer *framebuffer,
                                     const struct tu_render_pass_state *rp_state,
                                     uint32_t vsc_tile_count,
@@ -117,7 +117,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
        {
           uint32_t pass_pixel_count = 0;
           if (cmd_state->per_layer_render_area) {
-@@ -1172,10 +1179,75 @@ struct tu_autotune::rp_history {
+@@ -1199,10 +1206,75 @@ struct tu_autotune::rp_history {
           /* Drawcalls access the memory in SYSMEM rendering (ignoring CCU). */
           sysmem_bandwidth += total_draw_call_bandwidth;
  
@@ -196,7 +196,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
  
           /* GMEM does not render a draw once, it renders it once per tile: the binning
            * pass and each tile's rendering pass carry the draw's state, so a decoded
-@@ -1231,12 +1303,14 @@ struct tu_autotune::rp_history {
+@@ -1258,12 +1330,14 @@ struct tu_autotune::rp_history {
              "   mean_samples=%" PRIu64 ", draw_bandwidth_per_sample=%.2f, total_draw_call_bandwidth=%" PRIu64
              ", render_areas[0]=%" PRIu32 "x%" PRIu32 ", sysmem_bandwidth_per_pixel=%" PRIu32
              ", gmem_bandwidth_per_pixel=%" PRIu32 ", sysmem_bandwidth=%" PRIu64 ", gmem_bandwidth=%" PRIu64
@@ -213,7 +213,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
  
           return mode;
        }
-@@ -2108,9 +2182,10 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+@@ -2135,9 +2209,10 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
        return history.profiled.get_optimal_mode(history);
  
     if (config.is_enabled(algorithm::BANDWIDTH))
@@ -229,7 +229,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
  }
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -6471,6 +6471,8 @@ tu_render_pass_state_merge(struct tu_cmd_buffer *cmd, const struct tu_render_pas
+@@ -6601,6 +6601,8 @@ tu_render_pass_state_merge(struct tu_cmd_buffer *cmd, const struct tu_render_pas
  
     dst->drawcall_bandwidth_per_sample_sum +=
        src->drawcall_bandwidth_per_sample_sum;
@@ -238,7 +238,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
     if (!dst->lrz_disable_reason && src->lrz_disable_reason) {
        dst->lrz_disable_reason = src->lrz_disable_reason;
        dst->lrz_disabled_at_draw =
-@@ -8813,6 +8815,8 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+@@ -8957,6 +8959,8 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
  
     rp->drawcall_bandwidth_per_sample_sum +=
        cmd->state.bandwidth.color_bandwidth_per_sample;
@@ -263,7 +263,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
     const char *lrz_write_disable_reason;
 --- a/src/freedreno/vulkan/tu_pipeline.cc
 +++ b/src/freedreno/vulkan/tu_pipeline.cc
-@@ -3141,6 +3141,7 @@ tu_calc_bandwidth(struct tu_bandwidth *bandwidth,
+@@ -3177,6 +3177,7 @@ tu_calc_bandwidth(struct tu_bandwidth *bandwidth,
     bool rop_reads_dst = cb->logic_op_enable && tu_logic_op_reads_dst(static_cast<VkLogicOp>(cb->logic_op));
  
     uint32_t total_bpp = 0;
@@ -271,7 +271,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
     for (unsigned i = 0; i < cb->attachment_count; i++) {
        const struct vk_color_blend_attachment_state *att = &cb->attachments[i];
        if (!(cb->color_write_enables & (1u << i)))
-@@ -3166,10 +3167,12 @@ tu_calc_bandwidth(struct tu_bandwidth *bandwidth,
+@@ -3202,10 +3203,12 @@ tu_calc_bandwidth(struct tu_bandwidth *bandwidth,
  
        if (rop_reads_dst || att->blend_enable) {
           total_bpp += write_bpp;

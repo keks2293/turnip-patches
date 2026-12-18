@@ -4,7 +4,7 @@ variable.
 Relations: none - touches only diagnostics, does not affect format
 lists.
 
-Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
@@ -17,7 +17,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
  #include "util/cache_ops.h"
  #include "util/disk_cache.h"
  #include "util/driconf.h"
-@@ -1719,6 +1721,112 @@ static const VkQueueFamilyProperties tu_sparse_queue_family_properties = {
+@@ -1712,6 +1714,112 @@ static const VkQueueFamilyProperties tu_sparse_queue_family_properties = {
     .minImageTransferGranularity = { 1, 1, 1 },
  };
  
@@ -130,7 +130,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
  VkResult
  tu_physical_device_init(struct tu_physical_device *device,
                          struct tu_instance *instance)
-@@ -1733,9 +1841,11 @@ tu_physical_device_init(struct tu_physical_device *device,
+@@ -1726,9 +1834,11 @@ tu_physical_device_init(struct tu_physical_device *device,
                                 device->dev_id.chip_id, device->dev_id.gpu_id);
     }
  
@@ -140,6 +140,6 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
  
 +   tu_force_props(&info);
 +
-    /* Print a suffix if raytracing is disabled by the SW fuse, in an attempt
-     * to avoid confusion when apps don't work.
-     */
+    /* Print a suffix for GPUs with ray-intersection support if raytracing is
+     * disabled by the SW fuse, in an attempt to avoid confusion when apps
+     * don't work.

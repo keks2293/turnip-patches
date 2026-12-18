@@ -44,11 +44,11 @@ an A/B needs.
 
 Generated-by: LLM
 
-diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
-index e93c4717db8..3d1a157bafd 100644
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
-@@ -1308,8 +1308,45 @@ struct tu_autotune::rp_history {
+@@ -1335,8 +1335,45 @@ struct tu_autotune::rp_history {
           uint64_t sysmem_bandwidth = static_cast<uint64_t>(pass->sysmem_bandwidth_per_pixel) * pass_pixel_count;
           uint64_t gmem_bandwidth = static_cast<uint64_t>(pass->gmem_bandwidth_per_pixel) * pass_pixel_count;
  
@@ -95,7 +95,7 @@ index e93c4717db8..3d1a157bafd 100644
              /* The total draw call bandwidth is estimated as the average samples (collected via tracking samples passed
               * within the CS) multiplied by the drawcall bandwidth per sample, divided by the amount of draw calls.
               *
-@@ -1317,7 +1354,8 @@ struct tu_autotune::rp_history {
+@@ -1344,7 +1381,8 @@ struct tu_autotune::rp_history {
               * is used to determine whether to use SYSMEM or GMEM.
               */
              total_draw_call_bandwidth =
@@ -105,7 +105,7 @@ index e93c4717db8..3d1a157bafd 100644
           }
  
           /* Drawcalls access the memory in SYSMEM rendering (ignoring CCU). */
-@@ -1374,11 +1412,11 @@ struct tu_autotune::rp_history {
+@@ -1401,11 +1439,11 @@ struct tu_autotune::rp_history {
            */
           uint64_t coalesced_rmw_bandwidth = 0;
           if (credit_rmw) {
@@ -119,7 +119,7 @@ index e93c4717db8..3d1a157bafd 100644
                 coalesced_rmw_bandwidth =
                    MIN2(2 * repeated_samples * rmw_bandwidth_per_sample,
                         total_draw_call_bandwidth);
-@@ -1444,12 +1482,13 @@ struct tu_autotune::rp_history {
+@@ -1471,12 +1509,13 @@ struct tu_autotune::rp_history {
           UNUSED const VkExtent2D &extent = cmd_state->render_areas[0].extent;
           at_log_bandwidth_h(
              "%" PRIu32 " selecting %s\n"
@@ -134,11 +134,9 @@ index e93c4717db8..3d1a157bafd 100644
              static_cast<float>(rp_state->drawcall_bandwidth_per_sample_sum) / rp_state->drawcall_count,
              total_draw_call_bandwidth,
              extent.width, extent.height, pass->sysmem_bandwidth_per_pixel, pass->gmem_bandwidth_per_pixel,
-diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
-index 258532d460e..e126091a2c8 100644
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -8970,6 +8970,55 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+@@ -9128,6 +9128,55 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
     /* Fill draw stats for autotuner */
     rp->drawcall_count++;
  
@@ -194,8 +192,6 @@ index 258532d460e..e126091a2c8 100644
     rp->drawcall_bandwidth_per_sample_sum +=
        cmd->state.bandwidth.color_bandwidth_per_sample;
     rp->drawcall_rmw_bandwidth_per_sample_sum +=
-diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
-index daecbdd11dd..dcede973a0e 100644
 --- a/src/freedreno/vulkan/tu_cmd_buffer.h
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.h
 @@ -361,6 +361,21 @@ struct tu_render_pass_state
@@ -220,8 +216,6 @@ index daecbdd11dd..dcede973a0e 100644
     /* A calculated "draw cost" value for renderpass, which tries to
      * estimate the bandwidth-per-sample of all the draws according
      * to:
-diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
-index 3001d7093ad..8d69472cf04 100644
 --- a/src/freedreno/vulkan/tu_util.cc
 +++ b/src/freedreno/vulkan/tu_util.cc
 @@ -64,6 +64,7 @@ static const struct debug_control tu_debug_options[] = {
@@ -232,8 +226,6 @@ index 3001d7093ad..8d69472cf04 100644
     { NULL, 0 }
  };
  
-diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
-index 0c5f83f149f..a1a9cb5d045 100644
 --- a/src/freedreno/vulkan/tu_util.h
 +++ b/src/freedreno/vulkan/tu_util.h
 @@ -99,6 +99,12 @@ enum tu_debug_flags : uint64_t

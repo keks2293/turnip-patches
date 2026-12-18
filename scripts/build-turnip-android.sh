@@ -26,7 +26,7 @@ REPO=/var/home/armada/opencode/turnip-patches
 # The same shared worktree the bisect rounds use: a second checkout is ~900 MB of sources and
 # nothing here runs in parallel, so the artefact classes take turns in one tree.
 TREE=${TREE:-/var/home/armada/opencode/mesa27-bisect}
-BASE=${BASE:-adb5358d556}
+BASE=${BASE:-8be58d950fd}
 BUILD=${BUILD:-/tmp/opencode/android-build}
 OUTROOT=${OUTROOT:-/var/home/armada/opencode/out}
 IMG=localhost/mesa-build-fedora44-android-cross

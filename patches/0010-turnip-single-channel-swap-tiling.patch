@@ -16,8 +16,8 @@ Relations: requires 0005 (adds tu6_format_list_swaps_are_uniform()).
 The removed old test for descriptor equality is covered by the
 re-export against Mesa 27.0.0-devel adb5358d556.
 
-diff --git a/src/freedreno/vulkan/tu_formats.cc b/src/freedreno/vulkan/tu_formats.cc
-index 76a124ddc59..0222761b5bd 100644
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
 --- a/src/freedreno/vulkan/tu_formats.cc
 +++ b/src/freedreno/vulkan/tu_formats.cc
 @@ -163,6 +163,8 @@ tu6_format_list_reinterprets_r8g8_r16(

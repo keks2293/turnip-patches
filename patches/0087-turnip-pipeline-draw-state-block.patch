@@ -33,11 +33,11 @@ computes the entries, not how many, and it sits under both.
 Evidence: results/pipeline-draw-state-block-0087.log
 Source base: 38f33f321a (ship line through 0086, release-27.0.0-p77).  Built as git-ae726d2831.
 
-diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
-index c54e027c584..988a2332456 100644
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -1369,6 +1369,73 @@ tu_cs_emit_draw_state(struct tu_cs *cs, uint32_t id, struct tu_draw_state state)
+@@ -1373,6 +1373,73 @@ tu_cs_emit_draw_state(struct tu_cs *cs, uint32_t id, struct tu_draw_state state)
     tu_cs_emit_qw(cs, state.iova);
  }
  
@@ -111,7 +111,7 @@ index c54e027c584..988a2332456 100644
  template <chip CHIP>
  void
  tu6_emit_msaa(struct tu_cs *cs, VkSampleCountFlagBits vk_samples,
-@@ -5900,20 +5967,19 @@ tu_CmdBindPipeline(VkCommandBuffer commandBuffer,
+@@ -6028,20 +6095,19 @@ tu_CmdBindPipeline(VkCommandBuffer commandBuffer,
     if (!(cmd->state.dirty & TU_CMD_DIRTY_DRAW_STATE)) {
        struct tu_cs *cs = &cmd->draw_cs;
  
@@ -145,11 +145,9 @@ index c54e027c584..988a2332456 100644
     }
  
     cmd->state.pipeline_draw_states = set_state_mask;
-diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
-index e72cd70b74c..daecbdd11dd 100644
 --- a/src/freedreno/vulkan/tu_cmd_buffer.h
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.h
-@@ -973,6 +973,12 @@ void tu6_apply_depth_bounds_workaround(struct tu_device *device,
+@@ -983,6 +983,12 @@ void tu6_apply_depth_bounds_workaround(struct tu_device *device,
  void
  tu_cs_emit_draw_state(struct tu_cs *cs, uint32_t id, struct tu_draw_state state);
  
@@ -162,11 +160,9 @@ index e72cd70b74c..daecbdd11dd 100644
  bool tu_enable_fdm_offset(struct tu_cmd_buffer *cmd);
  
  typedef void (*tu_fdm_bin_apply_t)(struct tu_cmd_buffer *cmd,
-diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
-index bd633a67075..bda22b5a147 100644
 --- a/src/freedreno/vulkan/tu_pipeline.cc
 +++ b/src/freedreno/vulkan/tu_pipeline.cc
-@@ -4552,6 +4552,13 @@ tu_pipeline_finish(struct tu_pipeline *pipeline,
+@@ -4594,6 +4594,13 @@ tu_pipeline_finish(struct tu_pipeline *pipeline,
        vk_free2(&dev->vk.alloc, alloc, library->state_data);
     }
  
@@ -180,7 +176,7 @@ index bd633a67075..bda22b5a147 100644
     for (unsigned i = 0; i < ARRAY_SIZE(pipeline->shaders); i++) {
        if (pipeline->shaders[i])
           vk_pipeline_cache_object_unref(&dev->vk,
-@@ -4678,6 +4685,17 @@ tu_pipeline_builder_build(struct tu_pipeline_builder *builder,
+@@ -4720,6 +4727,17 @@ tu_pipeline_builder_build(struct tu_pipeline_builder *builder,
  
     tu_pipeline_builder_emit_state<CHIP>(builder, *pipeline);
  
@@ -198,8 +194,6 @@ index bd633a67075..bda22b5a147 100644
     if ((*pipeline)->type == TU_PIPELINE_GRAPHICS_LIB) {
        struct tu_graphics_lib_pipeline *library =
           tu_pipeline_to_graphics_lib(*pipeline);
-diff --git a/src/freedreno/vulkan/tu_pipeline.h b/src/freedreno/vulkan/tu_pipeline.h
-index 5be75ebe3e1..f6159685087 100644
 --- a/src/freedreno/vulkan/tu_pipeline.h
 +++ b/src/freedreno/vulkan/tu_pipeline.h
 @@ -277,6 +277,14 @@ struct tu_graphics_pipeline {
@@ -217,8 +211,6 @@ index 5be75ebe3e1..f6159685087 100644
  };
  
  struct tu_compute_pipeline {
-diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
-index c2c10814d54..3001d7093ad 100644
 --- a/src/freedreno/vulkan/tu_util.cc
 +++ b/src/freedreno/vulkan/tu_util.cc
 @@ -63,6 +63,7 @@ static const struct debug_control tu_debug_options[] = {
@@ -229,8 +221,6 @@ index c2c10814d54..3001d7093ad 100644
     { NULL, 0 }
  };
  
-diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
-index cf087de9be7..0c5f83f149f 100644
 --- a/src/freedreno/vulkan/tu_util.h
 +++ b/src/freedreno/vulkan/tu_util.h
 @@ -95,6 +95,10 @@ enum tu_debug_flags : uint64_t

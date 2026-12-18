@@ -23,11 +23,12 @@ makes the same two 128 KiB BOs, an atexit census of GEM objects is identical row
 identical but for the autotune metric addresses.  The neighbours move by -18 ns
 (renderpass) and -33 ns (renderpass_dynamic); the other kinds are flat.  CTS 953 smoke
 cases unchanged, probe battery 27 of 27.
-diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
-index b0049e8dc51..695ea1e4fc0 100644
+
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
-@@ -664,10 +664,11 @@ struct tu_autotune::rp_history_handle {
+@@ -660,10 +660,11 @@ struct tu_autotune::rp_history_handle {
   * given command buffer. */
  struct tu_autotune::rp_entry {
   private:
@@ -42,7 +43,7 @@ index b0049e8dc51..695ea1e4fc0 100644
  
     static_assert(alignof(rp_gpu_data) == 16);
     static_assert(offsetof(rp_gpu_data, samples_start) == 0);
-@@ -681,18 +682,16 @@ struct tu_autotune::rp_entry {
+@@ -678,18 +679,16 @@ struct tu_autotune::rp_entry {
     uint32_t tile_count;
     uint32_t draw_count;
  
@@ -68,7 +69,7 @@ index b0049e8dc51..695ea1e4fc0 100644
  
     /* Disable the copy/move operators as that shouldn't be done. */
     rp_entry(const rp_entry &) = delete;
-@@ -704,16 +703,15 @@ struct tu_autotune::rp_entry {
+@@ -701,16 +700,15 @@ struct tu_autotune::rp_entry {
     {
        this->sysmem = sysmem;
        this->tile_count = tile_count;
@@ -90,7 +91,7 @@ index b0049e8dc51..695ea1e4fc0 100644
        memset(map, 0, total_size);
     }
  
-@@ -828,22 +826,22 @@ struct tu_autotune::rp_entry {
+@@ -844,22 +842,22 @@ struct tu_autotune::rp_entry {
  
     void emit_binning_start(struct tu_cs *cs)
     {
@@ -116,10 +117,10 @@ index b0049e8dc51..695ea1e4fc0 100644
 -      uint64_t bo_iova = bo.iova;
 +      assert(map && iova);
 +      uint64_t bo_iova = iova;
-       if (config.test(metric_flag::SAMPLES))
-          emit_metric_samples_start(cmd, cs, bo_iova + offsetof(rp_gpu_data, samples_start));
- 
-@@ -853,8 +851,8 @@ struct tu_autotune::rp_entry {
+       if (config.test(metric_flag::SAMPLES)) {
+          if (samples_per_tile())
+             emit_metric_samples_reset(cs, bo_iova + offsetof(rp_gpu_data, samples_accum));
+@@ -873,8 +871,8 @@ struct tu_autotune::rp_entry {
  
     void emit_rp_end(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
     {
@@ -127,10 +128,10 @@ index b0049e8dc51..695ea1e4fc0 100644
 -      uint64_t bo_iova = bo.iova;
 +      assert(map && iova);
 +      uint64_t bo_iova = iova;
-       if (config.test(metric_flag::SAMPLES))
+       if (config.test(metric_flag::SAMPLES) && !samples_per_tile())
           emit_metric_samples_end(cmd, cs, bo_iova + offsetof(rp_gpu_data, samples_start),
                                   bo_iova + offsetof(rp_gpu_data, samples_end));
-@@ -865,20 +863,20 @@ struct tu_autotune::rp_entry {
+@@ -885,27 +883,27 @@ struct tu_autotune::rp_entry {
  
     void emit_tile_start(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint32_t tile_index)
     {
@@ -138,6 +139,10 @@ index b0049e8dc51..695ea1e4fc0 100644
 +      assert(map && iova);
        assert(!sysmem);
        assert(tile_index < tile_count);
+       if (config.test(metric_flag::SAMPLES) && samples_per_tile())
+-         emit_metric_samples_start(cmd, cs, bo.iova + offsetof(rp_gpu_data, samples_start));
++         emit_metric_samples_start(cmd, cs, iova + offsetof(rp_gpu_data, samples_start));
+ 
        if (config.test(metric_flag::TS_TILE))
 -         emit_metric_timestamp(cs, bo.iova + tile_gpu_data::offset(tile_index) + offsetof(tile_gpu_data, ts_start));
 +         emit_metric_timestamp(cs, iova + tile_gpu_data::offset(tile_index) + offsetof(tile_gpu_data, ts_start));
@@ -149,13 +154,19 @@ index b0049e8dc51..695ea1e4fc0 100644
 +      assert(map && iova);
        assert(!sysmem);
        assert(tile_index < tile_count);
+       if (config.test(metric_flag::SAMPLES) && samples_per_tile())
+-         emit_metric_samples_end(cmd, cs, bo.iova + offsetof(rp_gpu_data, samples_start),
+-                                 bo.iova + offsetof(rp_gpu_data, samples_end));
++         emit_metric_samples_end(cmd, cs, iova + offsetof(rp_gpu_data, samples_start),
++                                 iova + offsetof(rp_gpu_data, samples_end));
+ 
        if (config.test(metric_flag::TS_TILE))
 -         emit_metric_timestamp(cs, bo.iova + tile_gpu_data::offset(tile_index) + offsetof(tile_gpu_data, ts_end));
 +         emit_metric_timestamp(cs, iova + tile_gpu_data::offset(tile_index) + offsetof(tile_gpu_data, ts_end));
     }
  };
  
-@@ -921,10 +919,71 @@ tu_autotune::rp_batch_preempt_latency::get_gpu_data()
+@@ -948,10 +946,71 @@ tu_autotune::rp_batch_preempt_latency::get_gpu_data()
  }
  
  tu_autotune::rp_entry_batch::rp_entry_batch(struct tu_device *device, bool track_preempt_latency)
@@ -228,7 +239,7 @@ index b0049e8dc51..695ea1e4fc0 100644
  bool
  tu_autotune::rp_entry_batch::requires_processing() const
  {
-@@ -1856,6 +1915,12 @@ tu_autotune::process_entries()
+@@ -1883,6 +1942,12 @@ tu_autotune::process_entries()
        for (auto &entry : batch->entries)
           entry->history->process(*entry, *this);
  
@@ -241,7 +252,7 @@ index b0049e8dc51..695ea1e4fc0 100644
        batch->mark_inactive();
        active_batches.pop_front();
     }
-@@ -2064,7 +2129,8 @@ tu_autotune::cmd_buf_ctx::attach_rp_entry(struct tu_device *device,
+@@ -2091,7 +2156,8 @@ tu_autotune::cmd_buf_ctx::attach_rp_entry(struct tu_device *device,
                                            uint32_t drawcall_count)
  {
     std::unique_ptr<rp_entry> &new_entry =
@@ -251,8 +262,6 @@ index b0049e8dc51..695ea1e4fc0 100644
     return new_entry.get();
  }
  
-diff --git a/src/freedreno/vulkan/tu_autotune.h b/src/freedreno/vulkan/tu_autotune.h
-index d4c986b58a5..6b990af5432 100644
 --- a/src/freedreno/vulkan/tu_autotune.h
 +++ b/src/freedreno/vulkan/tu_autotune.h
 @@ -135,7 +135,30 @@ struct tu_autotune {

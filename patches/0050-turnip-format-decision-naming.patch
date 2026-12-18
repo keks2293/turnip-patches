@@ -19,10 +19,8 @@ a mutable image is always tiled was also dropped: it is false for legal
 linear mutable images on parts where the property is true.  The
 descriptor already gates MUTABLEEN on tile_mode == TILE6_3.
 
-Re-exported against Mesa 27.0.0-devel adb5358d556.
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
-diff --git a/src/freedreno/vulkan/tu_formats.cc b/src/freedreno/vulkan/tu_formats.cc
-index 7b8225f62b0..3963a3fa905 100644
 --- a/src/freedreno/vulkan/tu_formats.cc
 +++ b/src/freedreno/vulkan/tu_formats.cc
 @@ -290,6 +290,16 @@ tu6_mutable_compat_class(VkFormat format, VkFormat *list, unsigned max)
@@ -42,8 +40,6 @@ index 7b8225f62b0..3963a3fa905 100644
  bool
  tu_format_linear_filtering_supported(struct tu_physical_device *physical_device,
                                       VkFormat vk_format)
-diff --git a/src/freedreno/vulkan/tu_formats.h b/src/freedreno/vulkan/tu_formats.h
-index 834685ea894..e5e4aaf77fb 100644
 --- a/src/freedreno/vulkan/tu_formats.h
 +++ b/src/freedreno/vulkan/tu_formats.h
 @@ -45,6 +45,8 @@ bool tu6_format_list_swaps_are_uniform(
@@ -55,11 +51,9 @@ index 834685ea894..e5e4aaf77fb 100644
  bool tu_format_linear_filtering_supported(struct tu_physical_device *physical_device,
                                            VkFormat vk_format);
  
-diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
-index 82a4ac5a0ce..eda92b7518d 100644
 --- a/src/freedreno/vulkan/tu_image.cc
 +++ b/src/freedreno/vulkan/tu_image.cc
-@@ -572,7 +572,8 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -595,7 +595,8 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
        }
        if (!tu6_mutable_format_list_ubwc_compatible(device->physical_device->info,
                                                     ubwc_list)) {
@@ -69,7 +63,7 @@ index 82a4ac5a0ce..eda92b7518d 100644
  
           /* NV12's Y plane uses a compression scheme which does not support
            * reinterpretation, so this image must lose UBWC.  Only UBWC: the
-@@ -590,7 +591,7 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -613,7 +614,7 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
                    ubwc_list ? "present" : "missing");
              }
              ubwc_enabled = false;
@@ -78,7 +72,7 @@ index 82a4ac5a0ce..eda92b7518d 100644
              if (ubwc_enabled) {
                 if (ubwc_list && ubwc_list->viewFormatCount == 2) {
                    perf_debug(
-@@ -623,6 +624,10 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -646,6 +647,10 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
                 force_linear_tile = true;
              }
           } else {

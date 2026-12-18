@@ -57,11 +57,11 @@ this object is created once per pipeline and destroyed with it.
 Evidence: results/pipe-create-no-bo-0089.log
 Source base: fc650e50e8 (release-27.0.0-p78).  Built as git-9f18eab229.
 
-diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
-index 988a2332456..258532d460e 100644
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -1410,10 +1410,25 @@ tu_build_pipeline_draw_state_block(struct tu_device *device,
+@@ -1414,10 +1414,25 @@ tu_build_pipeline_draw_state_block(struct tu_device *device,
  {
     /* header + 10 fixed entries + one entry per dynamic bit, 3 dwords per entry */
     const uint32_t bound = 1 + 3 * (10 + util_bitcount(pipeline->set_state_mask));
@@ -88,7 +88,7 @@ index 988a2332456..258532d460e 100644
     tu_emit_draw_state_block(&cs, pipeline, pipeline->set_state_mask);
  
     if (tu_cs_get_status(&cs) == VK_SUCCESS) {
-@@ -1425,13 +1440,14 @@ tu_build_pipeline_draw_state_block(struct tu_device *device,
+@@ -1429,13 +1444,14 @@ tu_build_pipeline_draw_state_block(struct tu_device *device,
                                             dwords * sizeof(uint32_t), 8,
                                             VK_SYSTEM_ALLOCATION_SCOPE_OBJECT));
        if (block) {

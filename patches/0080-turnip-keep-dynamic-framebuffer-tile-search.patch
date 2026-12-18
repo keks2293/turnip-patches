@@ -36,11 +36,11 @@ the search.
 
 Generated-by: LLM
 
-diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
-index 1b029816ed5..e72cd70b74c 100644
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
 --- a/src/freedreno/vulkan/tu_cmd_buffer.h
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.h
-@@ -770,6 +770,7 @@ struct tu_cmd_buffer
+@@ -779,6 +779,7 @@ struct tu_cmd_buffer
     struct tu_render_pass dynamic_pass;
     struct tu_subpass dynamic_subpasses[2];
     struct tu_framebuffer dynamic_framebuffer;
@@ -48,8 +48,6 @@ index 1b029816ed5..e72cd70b74c 100644
  
     struct tu_cs cs;
     struct tu_cs draw_cs;
-diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
-index 961a46c0367..c8aa344f3fe 100644
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
 @@ -4506,6 +4506,12 @@ tu_setup_dynamic_framebuffer(struct tu_cmd_buffer *cmd_buffer,
@@ -104,11 +102,9 @@ index 961a46c0367..c8aa344f3fe 100644
  }
  
  VkResult
-diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
-index 4df89f14920..d113d633679 100644
 --- a/src/freedreno/vulkan/tu_device.h
 +++ b/src/freedreno/vulkan/tu_device.h
-@@ -585,6 +585,19 @@ struct tu_tiling_config {
+@@ -587,6 +587,19 @@ struct tu_tiling_config {
     struct tu_vsc_config vsc, fdm_offset_vsc;
  };
  
@@ -128,6 +124,3 @@ index 4df89f14920..d113d633679 100644
  struct tu_framebuffer
  {
     struct vk_object_base base;
--- 
-2.56.0
-

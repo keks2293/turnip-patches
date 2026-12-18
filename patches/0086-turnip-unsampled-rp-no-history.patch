@@ -59,11 +59,12 @@ that adds it to `patches/RELEASE-STACK.txt` has not been taken.
 Evidence: results/autotune-unsampled-0086.log, results/cts-rp-0086.log
 Source base: d1d3dae9546 (release-27.0.0-p76).  Built as git-7338080d0f; the branch tip 1e840f3ee3
 differs from that commit in comment lines only.
-diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
-index 695ea1e4fc0..e93c4717db8 100644
+
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
-@@ -1272,6 +1272,26 @@ struct tu_autotune::rp_history {
+@@ -1299,6 +1299,26 @@ struct tu_autotune::rp_history {
                                     uint32_t vsc_tile_count,
                                     bool charge_tile_replay,
                                     bool credit_rmw)
@@ -90,7 +91,7 @@ index 695ea1e4fc0..e93c4717db8 100644
        {
           uint32_t pass_pixel_count = 0;
           if (cmd_state->per_layer_render_area) {
-@@ -1289,7 +1309,6 @@ struct tu_autotune::rp_history {
+@@ -1316,7 +1336,6 @@ struct tu_autotune::rp_history {
           uint64_t gmem_bandwidth = static_cast<uint64_t>(pass->gmem_bandwidth_per_pixel) * pass_pixel_count;
  
           uint64_t total_draw_call_bandwidth = 0;
@@ -98,7 +99,7 @@ index 695ea1e4fc0..e93c4717db8 100644
           if (rp_state->drawcall_count && mean_samples > 0.0) {
              /* The total draw call bandwidth is estimated as the average samples (collected via tracking samples passed
               * within the CS) multiplied by the drawcall bandwidth per sample, divided by the amount of draw calls.
-@@ -1430,7 +1449,7 @@ struct tu_autotune::rp_history {
+@@ -1457,7 +1476,7 @@ struct tu_autotune::rp_history {
              ", gmem_bandwidth_per_pixel=%" PRIu32 ", sysmem_bandwidth=%" PRIu64 ", gmem_bandwidth=%" PRIu64
              ", vsc_tile_count=%" PRIu32 ", tile_replay_bandwidth=%" PRIu64
              ", coalesced_rmw_bandwidth=%" PRIu64 ", rmw_bandwidth_per_sample=%" PRIu32,
@@ -107,7 +108,7 @@ index 695ea1e4fc0..e93c4717db8 100644
              static_cast<float>(rp_state->drawcall_bandwidth_per_sample_sum) / rp_state->drawcall_count,
              total_draw_call_bandwidth,
              extent.width, extent.height, pass->sysmem_bandwidth_per_pixel, pass->gmem_bandwidth_per_pixel,
-@@ -2158,6 +2177,23 @@ tu_autotune::cmd_buf_ctx::generate_rp_key(const struct tu_render_pass *pass,
+@@ -2185,6 +2204,23 @@ tu_autotune::cmd_buf_ctx::generate_rp_key(const struct tu_render_pass *pass,
     return key;
  }
  
@@ -131,7 +132,7 @@ index 695ea1e4fc0..e93c4717db8 100644
  tu_autotune::render_mode
  tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx,
                                rp_key_opt key_opt, uint32_t vsc_tile_count)
-@@ -2367,6 +2403,71 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+@@ -2394,6 +2430,71 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
     else
        key = cb_ctx.generate_rp_key(pass, framebuffer, cmd_buffer);
  
@@ -203,11 +204,9 @@ index 695ea1e4fc0..e93c4717db8 100644
     rp_history_handle history_handle = find_or_create_rp_history(key);
     rp_history &history = *history_handle;
     if (config.test(mod_flag::PREEMPT_OPTIMIZE)) {
-diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
-index 034abfca498..c54e027c584 100644
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -8892,6 +8892,19 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+@@ -9037,6 +9037,19 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
        cmd->state.bandwidth.color_bandwidth_per_sample;
     rp->drawcall_rmw_bandwidth_per_sample_sum +=
        cmd->state.bandwidth.color_rmw_bandwidth_per_sample;
@@ -227,8 +226,6 @@ index 034abfca498..c54e027c584 100644
  
     /* add depth memory bandwidth cost */
     const uint32_t depth_bandwidth = cmd->state.bandwidth.depth_cpp_per_sample;
-diff --git a/src/freedreno/vulkan/tu_image.h b/src/freedreno/vulkan/tu_image.h
-index 4da4df177d2..33b2ed42b94 100644
 --- a/src/freedreno/vulkan/tu_image.h
 +++ b/src/freedreno/vulkan/tu_image.h
 @@ -49,6 +49,16 @@ struct tu_image
@@ -248,8 +245,6 @@ index 4da4df177d2..33b2ed42b94 100644
     /* Maximum width/height of tiles for use with this image, or ~0 if no constraints. */
     uint32_t max_tile_w_constraint_fdm;
     uint32_t max_tile_h_constraint_fdm;
-diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
-index 7bc6388559a..c2c10814d54 100644
 --- a/src/freedreno/vulkan/tu_util.cc
 +++ b/src/freedreno/vulkan/tu_util.cc
 @@ -62,6 +62,7 @@ static const struct debug_control tu_debug_options[] = {
@@ -260,8 +255,6 @@ index 7bc6388559a..c2c10814d54 100644
     { NULL, 0 }
  };
  
-diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
-index 4597b5d9dbb..cf087de9be7 100644
 --- a/src/freedreno/vulkan/tu_util.h
 +++ b/src/freedreno/vulkan/tu_util.h
 @@ -90,6 +90,11 @@ enum tu_debug_flags : uint64_t

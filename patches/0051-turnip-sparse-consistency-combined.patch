@@ -32,10 +32,8 @@ tile_mode == TILE6_3 || mip_tail_first_lod == 0.  The sparse bind assert
 requires mipLevel < mip_tail_first_lod; block bindings are only allowed
 outside the tail.
 
-Re-exported against Mesa 27.0.0-devel adb5358d556.
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
-diff --git a/src/freedreno/fdl/fd6_layout.c b/src/freedreno/fdl/fd6_layout.c
-index 19c38a2d031..57e567c776d 100644
 --- a/src/freedreno/fdl/fd6_layout.c
 +++ b/src/freedreno/fdl/fd6_layout.c
 @@ -262,9 +262,12 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
@@ -53,8 +51,6 @@ index 19c38a2d031..57e567c776d 100644
            !in_sparse_miptail) {
           in_sparse_miptail = true;
           layout->mip_tail_first_lod = level;
-diff --git a/src/freedreno/fdl/freedreno_layout.h b/src/freedreno/fdl/freedreno_layout.h
-index 7cf7ea48f81..05d472f301e 100644
 --- a/src/freedreno/fdl/freedreno_layout.h
 +++ b/src/freedreno/fdl/freedreno_layout.h
 @@ -106,7 +106,7 @@ struct fdl_image_params {
@@ -66,11 +62,9 @@ index 7cf7ea48f81..05d472f301e 100644
      */
     bool sparse;
  
-diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
-index c27d2224316..1e15b2baa3a 100644
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -1343,8 +1343,11 @@ tu_get_properties(struct tu_physical_device *pdevice,
+@@ -1344,8 +1344,11 @@ tu_get_properties(struct tu_physical_device *pdevice,
     props->dynamicRenderingLocalReadMultisampledAttachments = true;
  
     /* sparse properties */
@@ -84,8 +78,6 @@ index c27d2224316..1e15b2baa3a 100644
     props->sparseResidencyStandard3DBlockShape = false;
     props->sparseResidencyAlignedMipSize = false;
     props->sparseResidencyNonResidentStrict = true;
-diff --git a/src/freedreno/vulkan/tu_formats.cc b/src/freedreno/vulkan/tu_formats.cc
-index 3963a3fa905..88d3ae61e34 100644
 --- a/src/freedreno/vulkan/tu_formats.cc
 +++ b/src/freedreno/vulkan/tu_formats.cc
 @@ -790,7 +790,8 @@ tu_get_image_format_properties(
@@ -98,11 +90,9 @@ index 3963a3fa905..88d3ae61e34 100644
           return tu_image_unsupported_format(pImageFormatProperties);
  
        /* Don't support multi-planar formats with sparse yet */
-diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
-index eda92b7518d..27b7ec6dcef 100644
 --- a/src/freedreno/vulkan/tu_image.cc
 +++ b/src/freedreno/vulkan/tu_image.cc
-@@ -706,12 +706,6 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -729,12 +729,6 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
        tile_mode = TILE6_LINEAR;
     }
  
@@ -115,7 +105,7 @@ index eda92b7518d..27b7ec6dcef 100644
     for (uint32_t i = 0; i < tu6_plane_count(image->vk.format); i++) {
        struct fdl_layout *layout = &image->layout[i];
        enum pipe_format format = tu6_plane_format(image->vk.format, i);
-@@ -793,6 +787,12 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -816,6 +810,12 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
        }
  
        image->total_size = MAX2(image->total_size, layout->size);
@@ -128,7 +118,7 @@ index eda92b7518d..27b7ec6dcef 100644
     }
  
     image->max_tile_w_constraint_fdm = ~0;
-@@ -1302,11 +1302,30 @@ static VkSparseImageMemoryRequirements
+@@ -1325,11 +1325,30 @@ static VkSparseImageMemoryRequirements
  tu_fill_sparse_image_memory_reqs(const struct fdl_layout *layout,
                                   VkImageAspectFlags aspects)
  {
@@ -159,7 +149,7 @@ index eda92b7518d..27b7ec6dcef 100644
     VkSparseImageMemoryRequirements sparse_memory_reqs = {
        .formatProperties = sparse_format_props,
        .imageMipTailFirstLod = layout->mip_tail_first_lod,
-@@ -1685,6 +1704,9 @@ tu_bind_sparse_image(struct tu_device *device, void *submit,
+@@ -1708,6 +1727,9 @@ tu_bind_sparse_image(struct tu_device *device, void *submit,
     uint32_t bank_shift =
        fdl6_get_bank_shift(&device->physical_device->ubwc_config);
  

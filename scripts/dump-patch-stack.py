@@ -14,9 +14,9 @@ commit message carries.  The diff body is replaced by the diff of the commit or 
 commits that carries that patch in the line, so a re-export after a rebase refreshes only
 the hunk context.
 
-The number -> commit map is the STACK table below, in apply order.  A group of commits is
-one patch: 0024 is the hoist plus the follow-up that keeps the sync consistent with GMEM
-resolves, 0053 is the charge plus the two commits that set and explain its coefficient.
+The number -> commit map is the STACK table below, in apply order.  On the current line
+each patch is one commit (scripts/apply-patch-stack.sh lays them out that way); the STACK
+entry accepts a list of subjects so an older multi-commit export can still be matched.
 Every commit of `base..line-ref` must appear in the table; the script refuses to run if
 one is missing, because an unnumbered commit is a change no bundle would contain.
 """
@@ -24,48 +24,66 @@ import re
 import subprocess
 import sys
 
-# (number, [commit subjects, oldest first]) in the order the files have to be applied.
+# (number, [commit subjects], oldest first) in the order the files have to be applied.
+# The line is laid out from the patch files themselves by scripts/apply-patch-stack.sh,
+# one commit per file, so every entry here names that one commit.  Older ship lines
+# carried a few of these patches as several commits (0024, 0053); the file still covers
+# the whole patch either way.
 STACK = [
-    ("0004", ["0004:"]),
-    ("0005", ["0005:"]),
-    ("0006", ["0006:"]),
-    ("0007", ["0007:"]),
-    ("0008", ["0008:"]),
-    # 0009 returned to the stack on 04.12.2026 after the nv12 bench priced it;
-    # its commit carries no "0009:" prefix.
-    ("0009", ["NV12 + MUTABLE_FORMAT: do not drop the image to linear"]),
-    # 0010's file has no "0010:" prefix on its first line, so it cannot be matched by number.
-    ("0010", ["A format list where a single-channel format disagrees"]),
-    ("0011", ["0011:"]),
-    ("0012", ["0012:"]),
-    ("0013", ["0013:"]),
-    ("0014", ["0014:"]),
-    ("0015", ["turnip: clear A7XX CCU invalidates after init"]),
-    ("0016", ["turnip: use dst image mutability in copy-image swap check"]),
-    ("0017", ["turnip: use dst image mutability in copy-image UBWC reinterpretation"]),
-    ("0018", ["turnip: narrow UBWC-UBWC copy-image staging"]),
-    ("0019", ["turnip: emit GMEM clear state once per attachment"]),
-    ("0020", ["turnip: hoist GMEM store sync out of the layer loop"]),
-    ("0021", ["turnip: hoist GMEM clear resolve IDs out of rect loop"]),
-    ("0022", ["turnip: batch unaligned image-to-buffer copies when pitch is aligned"]),
-    ("0023", ["turnip: narrow dirty state after secondary command buffers"]),
-    ("0024", ["turnip: hoist GMEM store sync across attachments",
-              "turnip: keep per-store sync with GMEM resolves"]),
-    ("0025", ["turnip: hoist generic clear resolve IDs"]),
-    ("0026", ["turnip: hoist generic clear layer setup"]),
-    ("0050", ["Name the layout question that ubwc_all_formats_compatible"]),
-    ("0051", ["Keep sparse residency self-consistent"]),
-    ("0053", ["mode: charge GMEM for replaying every draw once per tile",
-              "mode: place the tile-replay coefficient at 2 MiB",
-              "mode: fit the tile-replay comment to the measured window"]),
+    ("0004", ["tu: drop the UBWC gate on sparseResidencyImage2D"]),
+    ("0005", ["tu: keep tiling for mutable format lists with uniform swaps"]),
+    ("0006", ["0006: the FD6_UBWC_B8G8R8A8_INT type in the compat table of freedreno_ubwc.h."]),
+    ("0007", ["0007: TU_FORCE_PROPS - force driver properties from an environment variable."]),
+    ("0008", ["0008: enable QCTDD12766770 on gen2 and gate generic clear per pass"]),
+    ("0009", ["tu: keep tiling for mutable NV12, disable only UBWC"]),
+    ("0010", ["tu: do not demote a format list for a single-channel swap difference"]),
+    ("0011", ["0011: rows for single-channel 16-bit and packed 10-bit in fd6_ubwc_compat_mode()."]),
+    ("0012", ["0012: _SFLOAT members in the integer UBWC compat classes of fd6_ubwc_compat_mode()."]),
+    ("0013", ["0013: mark a CCU color clean after buffer->image on A7XX."]),
+    ("0014", ["tu: use the mutable compatibility class when no format list is given"]),
+    ("0015", ["0015: clear A7XX CCU invalidates already performed by tu_init_hw() from pending."]),
+    ("0016", ["0016: use destination image mutability in copy-image swapped-format check."]),
+    ("0017", ["0017: use destination image mutability in copy-image UBWC reinterpretation."]),
+    ("0018", ["0018: reinterpret UBWC-UBWC copies when the device says the storage agrees."]),
+    ("0019", ["0019: emit GMEM clear state once per attachment, not once per clear rectangle."]),
+    ("0020", ["0020: hoist GMEM store sync out of the layer loop."]),
+    ("0021", ["0021: hoist GMEM clear resolve-group IDs out of the rect/layer loops."]),
+    ("0022", ["0022: batch unaligned image-to-buffer copies when the pitch is 64-byte aligned."]),
+    ("0023", ["0023: narrow the dirty-state reset after vkCmdExecuteCommands()."]),
+    ("0024", ["0024: hoist the GMEM store sync across attachments."]),
+    ("0025", ["0025: hoist generic clear resolve IDs, format and write mask."]),
+    ("0026", ["0026: hoist generic clear layer setup."]),
+    ("0050", ["tu: name the tiled-layout format-independence question"]),
+    ("0051", ["tu: keep sparse residency self-consistent"]),
+    ("0053", ["Charge GMEM for replaying every draw once per tile (tile_replay autotune flag)"]),
     ("0056", ["mode: turn the tile-replay charge on by default"]),
     ("0057", ["mode: credit GMEM only for the destination reads it keeps off memory"]),
     ("0058", ["mode: turn the RMW credit on by default"]),
-    ("0059", ["mode: let the bandwidth estimator decide a render pass"]),
+    ("0059", ["mode: let the bandwidth estimator decide a render pass of fewer than five draws"]),
     ("0060", ["mode: decide render passes of fewer than five draws by default"]),
     ("0061", ["tile: drop the tile-end wait by default"]),
-    ("0048", ["store: hoist the MSAA slow GMEM store setup out of the layer loop"]),
+    ("0048", ["Hoist layer-invariant setup out of the MSAA slow GMEM store loop."]),
     ("0062", ["Defer the slow GMEM store CCU clean for simple multi-layer stores."]),
+    ("0064", ["tu: include the image format in mutable format-list queries"]),
+    ("0066", ["Keep LRZ for the next renderpass after a depth clear over a partial render area"]),
+    ("0036", ["Hoist copy_buffer() setup out of the vkCmdCopyBuffer2() region loop."]),
+    ("0041", ["Hoist invariant blit setup out of the multi-region loop."]),
+    ("0037", ["Hoist buffer<->image setup out of the multi-region command loops."]),
+    ("0068", ["Batch a multi-region vkCmdCopyImage2 behind a single setup."]),
+    ("0071", ["turnip: remember that an image's LRZ memory has been written"]),
+    ("0072", ["turnip: only clean the CCU at end of a command buffer that could have dirtied it"]),
+    ("0073", ["turnip: answer a draw-free render pass without the autotuner"]),
+    ("0074", ["turnip: drop the samples metric from a pass that cannot earn the credit"]),
+    ("0075", ["tu: do not report an address for a NULL buffer binding"]),
+    ("0077", ["tu: handle a NULL image binding without swapchain info"]),
+    ("0080", ["turnip: keep the dynamic framebuffer's tile search"]),
+    ("0083", ["turnip: take the autotune render-pass buffers from one chunk per command buffer"]),
+    ("0086", ["An unsampled render pass answers from the model, without its history"]),
+    ("0087", ["A graphics pipeline packs the draw-state block its bind emits"]),
+    ("0089", ["The pipeline draw-state block is built in a buffer, not in a command stream"]),
+    ("0090", ["candidate: a pipeline pool recycles more than one BO"]),
+    ("0091", ["A command buffer that executes a secondary hands its autotune batch to the queue"]),
+    ("0092", ["turnip: give the render-mode estimator a bound on samples while its counter is empty"]),
 ]
 
 NOTE = ("Re-exported against {base} ({date}): the prose above is unchanged, the hunk "

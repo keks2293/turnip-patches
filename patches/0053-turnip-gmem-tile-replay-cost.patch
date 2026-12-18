@@ -56,11 +56,11 @@ of a kind that cannot answer this question.
 
 Applies after 0050 and 0051.  Enable with TU_AUTOTUNE_FLAGS=tile_replay.
 
-Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
-@@ -108,6 +108,7 @@ enum class tu_autotune::mod_flag : uint8_t {
+@@ -102,6 +102,7 @@ enum class tu_autotune::mod_flag : uint8_t {
     BIG_GMEM = BIT(1),         /* All RPs with >= 10 draws use GMEM. */
     TUNE_SMALL = BIT(2),       /* Try tuning all RPs with <= 5 draws, ignored by default. */
     PREEMPT_OPTIMIZE = BIT(3),  /* Attempts to minimize the preemption latency. */
@@ -68,7 +68,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
  };
  
  /* Metric flags, for internal tracking of enabled metrics. */
-@@ -216,6 +217,7 @@ struct PACKED tu_autotune::config_t {
+@@ -210,6 +211,7 @@ struct PACKED tu_autotune::config_t {
        MODF_STR(BIG_GMEM);
        MODF_STR(TUNE_SMALL);
        MODF_STR(PREEMPT_OPTIMIZE);
@@ -76,7 +76,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
        str += ")";
  
        str += ", Metric Flags: 0x" + std::to_string(metric_flags) + " (";
-@@ -309,6 +311,7 @@ tu_autotune::get_env_config()
+@@ -303,6 +305,7 @@ tu_autotune::get_env_config()
              { "big_gmem", static_cast<uint32_t>(mod_flag::BIG_GMEM) },
              { "tune_small", static_cast<uint32_t>(mod_flag::TUNE_SMALL) },
              { "preempt_optimize", static_cast<uint32_t>(mod_flag::PREEMPT_OPTIMIZE) },
@@ -84,7 +84,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
              { NULL, 0 }
           };
  
-@@ -336,7 +339,8 @@ uint32_t
+@@ -330,7 +333,8 @@ uint32_t
  tu_autotune::get_supported_mod_flags(tu_device *device) const
  {
     uint32_t supported_mod_flags =
@@ -94,7 +94,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
     if (device->physical_device->info->props.max_draw_states > TU_DRAW_STATE_AT_WRITE_RP_HASH &&
         device->physical_device->is_perf_cntr_selectable) {
        supported_mod_flags |= static_cast<uint32_t>(mod_flag::PREEMPT_OPTIMIZE);
-@@ -1016,6 +1020,12 @@ struct tu_autotune::rp_history {
+@@ -1043,6 +1047,12 @@ struct tu_autotune::rp_history {
      private:
        exponential_average<uint32_t> mean_samples_passed;
  
@@ -107,7 +107,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
      public:
        void update(uint32_t samples)
        {
-@@ -1026,7 +1036,9 @@ struct tu_autotune::rp_history {
+@@ -1053,7 +1063,9 @@ struct tu_autotune::rp_history {
                                     const struct tu_cmd_state *cmd_state,
                                     const struct tu_render_pass *pass,
                                     const struct tu_framebuffer *framebuffer,
@@ -118,7 +118,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
        {
           uint32_t pass_pixel_count = 0;
           if (cmd_state->per_layer_render_area) {
-@@ -1064,6 +1076,51 @@ struct tu_autotune::rp_history {
+@@ -1091,6 +1103,51 @@ struct tu_autotune::rp_history {
            */
           gmem_bandwidth = (gmem_bandwidth * 11 + total_draw_call_bandwidth) / 10;
  
@@ -170,7 +170,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
           bool select_sysmem = sysmem_bandwidth <= gmem_bandwidth;
           render_mode mode = select_sysmem ? render_mode::SYSMEM : render_mode::GMEM;
  
-@@ -1072,12 +1129,13 @@ struct tu_autotune::rp_history {
+@@ -1099,12 +1156,13 @@ struct tu_autotune::rp_history {
              "%" PRIu32 " selecting %s\n"
              "   mean_samples=%" PRIu64 ", draw_bandwidth_per_sample=%.2f, total_draw_call_bandwidth=%" PRIu64
              ", render_areas[0]=%" PRIu32 "x%" PRIu32 ", sysmem_bandwidth_per_pixel=%" PRIu32
@@ -186,7 +186,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
  
           return mode;
        }
-@@ -1793,7 +1851,8 @@ tu_autotune::cmd_buf_ctx::generate_rp_key(const struct tu_render_pass *pass,
+@@ -1820,7 +1878,8 @@ tu_autotune::cmd_buf_ctx::generate_rp_key(const struct tu_render_pass *pass,
  }
  
  tu_autotune::render_mode
@@ -196,7 +196,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
  {
     const struct tu_cmd_state *cmd_state = &cmd_buffer->state;
     const struct tu_render_pass *pass = cmd_state->pass;
-@@ -1948,7 +2007,9 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+@@ -1975,7 +2034,9 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
        return history.profiled.get_optimal_mode(history);
  
     if (config.is_enabled(algorithm::BANDWIDTH))
@@ -217,11 +217,11 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
 +   render_mode get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx,
 +                                rp_key_opt key_opt, uint32_t vsc_tile_count);
  
-    /* Returns the optimal tile size divisor for the given CB state. */
-    uint32_t get_tile_size_divisor(struct tu_cmd_buffer *cmd_buffer);
+    /* Returns true if the autotuner picks SYSMEM for every render pass that it
+     * decides on, for example with TU_AUTOTUNE_ALGO=prefer_sysmem.
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -1547,8 +1547,11 @@ use_sysmem_rendering(struct tu_cmd_buffer *cmd,
+@@ -1575,8 +1575,11 @@ use_sysmem_rendering(struct tu_cmd_buffer *cmd,
        return true;
     }
  

@@ -172,6 +172,18 @@ Two rules the design encodes:
 `build-line.sh` gates nothing: the gates of `docs/release.md` apply to whatever the path changed,
 and the commands to run next are printed at the end.
 
+### Re-exporting the release set onto a new base
+
+The patch files are the source (`scripts/apply-patch-stack.sh` applies them as one commit per
+file).  When upstream's base moves, apply the current files in `RELEASE-STACK.txt` order onto
+the new base, commit each conflict resolution (no fixups), update the subject strings in the
+`STACK` table of `scripts/dump-patch-stack.py` if a subject changed, then run
+`scripts/dump-patch-stack.py <tree> <new-base> patches <line-ref>`.  Regenerate
+`patches/INDEX.md` with `scripts/patch-index.py --mesa <clean-tree> --base <new-base>`, and
+check the tree with `BASE=<new-base> scripts/build-line.sh ours <level> --apply-only`.
+Re-export refreshes hunk context and the base note; the prose and its measured numbers keep
+the base they were measured on.
+
 ## Android build (a different artefact class)
 
 `scripts/build-turnip-android.sh` produces the library that an Android Vulkan loader opens.

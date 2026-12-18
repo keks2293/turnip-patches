@@ -17,10 +17,8 @@ hunks that updated the rejected sparse+mutable query refusal and the
 removed tu6_mutable_format_list_forces_linear() predicate; the remaining
 callers are tu_image_init() and the DRM-format-modifier query.
 
-Re-exported against Mesa 27.0.0-devel adb5358d556.
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
-diff --git a/src/freedreno/vulkan/tu_formats.cc b/src/freedreno/vulkan/tu_formats.cc
-index 88d3ae61e34..cbbd3204a8f 100644
 --- a/src/freedreno/vulkan/tu_formats.cc
 +++ b/src/freedreno/vulkan/tu_formats.cc
 @@ -73,24 +73,22 @@ tu6_ubwc_compat_mode(const struct fd_dev_info *info, VkFormat format)
@@ -171,8 +169,6 @@ index 88d3ae61e34..cbbd3204a8f 100644
                                                           format_list))
                 return VK_ERROR_FORMAT_NOT_SUPPORTED;
           }
-diff --git a/src/freedreno/vulkan/tu_formats.h b/src/freedreno/vulkan/tu_formats.h
-index e5e4aaf77fb..b9c161f4e86 100644
 --- a/src/freedreno/vulkan/tu_formats.h
 +++ b/src/freedreno/vulkan/tu_formats.h
 @@ -30,15 +30,17 @@ struct tu_native_format tu6_format_texture(enum pipe_format format, enum a6xx_ti
@@ -195,11 +191,9 @@ index e5e4aaf77fb..b9c161f4e86 100644
  
  /* Formats a mutable image with no format list may be viewed as; returns
   * the number written to list, or 0 if the base format has no class.
-diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
-index 27b7ec6dcef..75c264d49bd 100644
 --- a/src/freedreno/vulkan/tu_image.cc
 +++ b/src/freedreno/vulkan/tu_image.cc
-@@ -571,6 +571,7 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -594,6 +594,7 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
           }
        }
        if (!tu6_mutable_format_list_ubwc_compatible(device->physical_device->info,
@@ -207,7 +201,7 @@ index 27b7ec6dcef..75c264d49bd 100644
                                                     ubwc_list)) {
           const bool independent_tiling = tu6_tiled_layout_is_format_independent(
              device->physical_device->info);
-@@ -615,11 +616,11 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -638,11 +639,11 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
              }
  
              bool r8g8_r16 = tu6_format_list_reinterprets_r8g8_r16(vk_format_to_pipe_format(image->vk.format), fmt_list);

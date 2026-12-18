@@ -16,12 +16,11 @@ TU_DEBUG=no_zero_draw_fast restores the decision.
 
 Generated-by: LLM
 
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
-diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
-index 01a86d7acaf..a59aa4143db 100644
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
-@@ -2199,6 +2199,66 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+@@ -2226,6 +2226,66 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
        return forced(early_return_reason, *early_return_mode);
     }
  
@@ -88,8 +87,6 @@ index 01a86d7acaf..a59aa4143db 100644
     rp_key key(0);
     if (key_opt)
        key = *key_opt;
-diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
-index b0723beadc3..07e90e3ddbd 100644
 --- a/src/freedreno/vulkan/tu_util.cc
 +++ b/src/freedreno/vulkan/tu_util.cc
 @@ -60,6 +60,7 @@ static const struct debug_control tu_debug_options[] = {
@@ -100,8 +97,6 @@ index b0723beadc3..07e90e3ddbd 100644
     { NULL, 0 }
  };
  
-diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
-index 618fa24a4ba..4bb20b89001 100644
 --- a/src/freedreno/vulkan/tu_util.h
 +++ b/src/freedreno/vulkan/tu_util.h
 @@ -81,6 +81,10 @@ enum tu_debug_flags : uint64_t

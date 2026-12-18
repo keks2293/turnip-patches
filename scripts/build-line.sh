@@ -26,7 +26,7 @@
 # real build under MIN_FREE, because /var had 4.7 G free when those numbers were taken.
 #
 # Env:
-#   BASE      Mesa commit the stack goes onto       (default adb5358d556)
+#   BASE      Mesa commit the stack goes onto       (default 8be58d950fd)
 #   MESA      git repository to take worktrees from (default .../mesa27-amble0065)
 #   TREES     where worktrees live                  (default /var/home/armada/opencode/trees)
 #   OUT       artefact root                         (default /var/home/armada/opencode/out)
@@ -57,7 +57,7 @@ done
     die "unknown path '$variant'. Extras live in patches/stacks/extras/, one file per path."
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-BASE=${BASE:-adb5358d556}
+BASE=${BASE:-8be58d950fd}
 MESA=${MESA:-/var/home/armada/opencode/mesa27-amble0065}
 TREES=${TREES:-/var/home/armada/opencode/trees}
 OUT=${OUT:-/var/home/armada/opencode/out}

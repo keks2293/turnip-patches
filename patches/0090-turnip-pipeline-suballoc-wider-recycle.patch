@@ -63,11 +63,11 @@ base minmax; a pinned-clock rp-bench frame pair -104 ns against a 1 927 ns floor
 Source base: fc650e50e8 (release-27.0.0-p78 line, includes 0087).  Built as
 git-3e33565a3.  Evidence: results/pipe-suballoc-cache-0090.log
 
-diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
-index c8aa344f3fe..17c98820f45 100644
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -3231,6 +3231,23 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+@@ -3232,6 +3232,23 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
                                            TU_BO_ALLOC_ALLOW_DUMP |
                                            TU_BO_ALLOC_INTERNAL_RESOURCE),
        "pipeline_suballoc");
@@ -91,8 +91,6 @@ index c8aa344f3fe..17c98820f45 100644
     if (is_kgsl(physical_device->instance)) {
        tu_bo_suballocator_init(&device->kgsl_profiling_suballoc, device,
                                128 * 1024, TU_BO_ALLOC_INTERNAL_RESOURCE,
-diff --git a/src/freedreno/vulkan/tu_suballoc.cc b/src/freedreno/vulkan/tu_suballoc.cc
-index 81eadc8d4c1..b5863b2a3ba 100644
 --- a/src/freedreno/vulkan/tu_suballoc.cc
 +++ b/src/freedreno/vulkan/tu_suballoc.cc
 @@ -13,11 +13,14 @@
@@ -204,8 +202,6 @@ index 81eadc8d4c1..b5863b2a3ba 100644
        return;
     }
  
-diff --git a/src/freedreno/vulkan/tu_suballoc.h b/src/freedreno/vulkan/tu_suballoc.h
-index 0c82d0b62d1..40a0308616a 100644
 --- a/src/freedreno/vulkan/tu_suballoc.h
 +++ b/src/freedreno/vulkan/tu_suballoc.h
 @@ -14,6 +14,9 @@
@@ -252,6 +248,3 @@ index 0c82d0b62d1..40a0308616a 100644
  tu_bo_suballocator_finish(struct tu_suballocator *suballoc);
  
  VkResult
--- 
-2.56.0
-

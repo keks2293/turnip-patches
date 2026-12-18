@@ -1,49 +1,12 @@
 # The release set, in the order the commits sit in the ship line, onto Mesa
-# 27.0.0-devel adb5358d556
-# (2026-12-06, line 602c61b2211 = branch release-27.0.0-p67, rewritten that day:
-# 0008 was re-exported to carry the per-pass gate on its has_generic_clear, folded
-# in from what was exported as candidate/0070; the earlier staging d06878772ab /
-# tree 22eccfa8ea8 is withdrawn). The source bundle
+# 27.0.0-devel 8be58d950fd
+# (2026-12-18, line 6f4ada84d9a). Written by scripts/dump-patch-stack.py; the source bundle
 # carries exactly these files. Applying them in sorted file order - the loop in
-# HOW-TO-APPLY.txt - gives the same tree, and that is the order that is checked:
-# both this order and the sorted one were applied onto adb5358d556 on 2026-12-17
-# after the sparse rewrite and gave tree
-# f28f4f669a50b436a7c9dd0826b21940417ddbef (not built); the earlier p67 tree
-# was 50310c75922.
-# 0062 sits after 0048 in both orders on purpose: its hunk context is the layer
-# loop 0048 restructures.  0064 is the correctness fix for the format-list
-# predicates introduced by 0004/0005/0010.
-# The last four are the multi-region hoists.  Each was a candidate until it was
-# priced per command on the p66 bytes with tests/a740-region-record-bench.c
-# (results/region-hoists-p67.log), and 0068 replaces candidate/0034 and
-# candidate/0040: those two stay in patches/candidate/ as the record of the
-# original exports and must not be applied together with 0068.
-# 0073 sits last in both orders: its tu_util.h and tu_util.cc hunks have the
-# bit-41 line 0072 adds as context, and its tu_autotune.cc hunk sits inside the
-# function 0059/0060 introduced. It is the answer for a draw-free render pass,
-# priced on the CPU record-cost census and gated by proving the mode it answers
-# is the mode the estimator picks (results/zero-draw-rp-autotune.log).
-# 0074 sits between 0073 and 0075 in both orders: it edits the same
-# tu_autotune.cc function 0059/0060/0073 touch and the same tu_util.cc/.h
-# bit-41 family 0072/0073 touch, and its own hunks are independent of 0075/0077.
+# HOW-TO-APPLY.txt - gives the same tree, and that is the order that is checked.
 # Everything else is in a subdirectory: patches/candidate/ (measured, in no
 # release), patches/diag/ (instrumented builds) and patches/armada/ (the image
 # patches). The map of all of it, with the apply constraint measured on the base,
 # is patches/INDEX.md.
-# 0091 and 0092 are the two render-mode candidates taken up at level 80.  0091 comes first: a
-# command buffer that executes a secondary hands its autotune batch to the queue, which is the path
-# 0092's per-pass draw statistics feed, and 0092 then edits the same draw-stats block of
-# tu6_draw_common and the mean_samples use in tu_autotune.cc, so it applies on top of 0091's hunks.
-# Measured as a pair against the p79 line in results/stack-0091-0092.log (-21.0% and -17.8% on the
-# cold cells, 0.0% everywhere else, probe battery 28/28, 953-case CTS with no status change), and
-# individually in results/secondary-cb-autotune-0091.log and results/rp-cold-samples-bound-0092.log.
-# 0092's knob is TU_DEBUG=no_static_samples (bit 46), read on Android from debug.mesa.tu.debug.
-#
-# Upstream status of the sparse turnaround (2026-12-16): 0004 and 0051 were
-# rewritten to the mesa!47479 model after review of mesa!47454 rejected the
-# create and query refusals (a linear sparse image is legal and lives in the
-# sparse mip tail). They are not superseded any more; docs/mesa-fork-branches.md,
-# "The sparse residency review", has the reasons.
 0004-turnip-sparse-residency-gate-lift.patch
 0005-turnip-mutable-uniform-swap-tiling.patch
 0006-turnip-b8g8r8a8-int-compat-type.patch

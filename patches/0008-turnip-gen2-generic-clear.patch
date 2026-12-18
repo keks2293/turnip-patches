@@ -1,8 +1,9 @@
-0008: gen2 gets has_generic_clear + QCTDD12766770_r8g8_fc_alignment by
-default (device table in freedreno_devices.py), gated per render pass.
+0008: enable QCTDD12766770 on gen2 and gate generic clear per pass
 
-The device half: a7xx_gen2 sets has_generic_clear and the QCTDD12766770 quirk
-(the A740 composes its props from a7xx_base + a7xx_gen2).
+The device half: a7xx_gen2 sets the QCTDD12766770 quirk (the A740
+composes its props from a7xx_base + a7xx_gen2).  It does not set
+has_generic_clear any more: upstream 7a43431e65f enables generic clear
+on all A7XX from a7xx_base, and this stack is on a base that contains it.
 
 The gate, folded in on 2026-12-06 after the wrong-colour investigation of
 results/lrz-stale-clear-probe.log: the generic clear - the CCU_RESOLVE
@@ -10,10 +11,10 @@ BLIT_EVENT_CLEAR that replaces the cp_blit of a load-op clear - loses the
 bottom 48 rows of a 1024x1024 colour image exactly when the render pass that
 clears also LOADS an attachment.  It does so on this hardware and on stock
 code with the flag set in the device table, and moving the emission ahead of
-the loads changes nothing (patches/diag/exp-18), so upstream's leaving the
-flag off on a7xx_gen2 has this reason behind it, not only the QCTDD r8g8 one.
-The loss hides under any draw that covers the band, which is why no game
-frame, RP_CHECK hash or earlier probe caught it; tests/a740-lrz-tile-probe.c
+the loads changes nothing (patches/diag/exp-18); upstream enables the flag
+on every A7XX without this gate.  The loss hides under any draw that covers
+the band, which is why no game frame, RP_CHECK hash or earlier probe caught
+it; tests/a740-lrz-tile-probe.c
 cases one-load-nodraw, clear-load-load and stale-lrz-tiles pin it.  A pass
 may therefore use the generic clear only when no attachment is loaded - the
 all-clears shape two-clear-nodraw proves correct on this device - and passes
@@ -45,29 +46,21 @@ flag.
 Rewritten on 2026-12-06 (was: device table only).  The prose above replaces
 "Relations: none - touches only the device table."; the freedreno_devices.py
 hunk is unchanged from the re-export of 2026-12-03 onto adb5358d556.
-diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
-index daf63f36629..970cb448567 100644
+Rebased onto Mesa main 8be58d950fd on 2026-12-18: the device hunk now adds
+only QCTDD12766770 because has_generic_clear is in the base.
+
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
 --- a/src/freedreno/common/freedreno_devices.py
 +++ b/src/freedreno/common/freedreno_devices.py
-@@ -849,6 +849,16 @@ a7xx_gen2 = GPUProps(
-         has_implicit_fragface_fragcoord_ij_linear = True,
-         has_resbase = True,
+@@ -859,6 +859,7 @@ a7xx_gen2 = GPUProps(
+         has_subpass_fence = True,
+         has_mad32_bf16 = True,
  
-+        # Generic clear (event record instead of cp_blit) and the limiting
-+        # quirk are enabled as a pair: the quirk alone does nothing (outer
-+        # && in use_generic_clear_for_image_clear), and without it R8G8
-+        # clears down the generic path give a GPU fault (fast-clear + sizes
-+        # like 960x540 + GMEM renderpass, tu_clear_blit.cc). Measurements
-+        # 30.09.2026: vkmark vertex/shading/texture -61..-65%, RE4 0% (median
-+        # 12.4 matched, n=77), no frame divergence. See docs/analysis.md §15.
-+        has_generic_clear = True,
 +        QCTDD12766770 = True,
-+
          QCTDD08049535 = True,
          QCTDD08901551 = True,
          QCTDD08517960 = True,
-diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
-index 47de1edabc7..d6c95b32c56 100644
 --- a/src/freedreno/vulkan/tu_clear_blit.cc
 +++ b/src/freedreno/vulkan/tu_clear_blit.cc
 @@ -5312,7 +5312,7 @@ tu_CmdClearAttachments(VkCommandBuffer commandBuffer,
@@ -79,11 +72,9 @@ index 47de1edabc7..d6c95b32c56 100644
         /* Both having predication and not knowing layout could be solved
          * by cs patching, which is exactly what prop driver is doing.
          * We don't implement it because we don't expect a reasonable impact.
-diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
-index 2deb4fb0769..b9b28f61b12 100644
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -6927,7 +6927,7 @@ tu_emit_subpass_begin_gmem(struct tu_cmd_buffer *cmd, struct tu_resolve_group *r
+@@ -7062,7 +7062,7 @@ tu_emit_subpass_begin_gmem(struct tu_cmd_buffer *cmd, struct tu_resolve_group *r
                                      cond_load_allowed, true);
     }
  
@@ -92,7 +83,7 @@ index 2deb4fb0769..b9b28f61b12 100644
        /* Emit gmem clears that are first used in this subpass. */
        emitted_scissor = false;
        for (uint32_t i = 0; i < cmd->state.pass->attachment_count; ++i) {
-@@ -6956,8 +6956,7 @@ template <chip CHIP>
+@@ -7091,8 +7091,7 @@ template <chip CHIP>
  static void
  tu_emit_subpass_begin_sysmem(struct tu_cmd_buffer *cmd)
  {
@@ -102,7 +93,7 @@ index 2deb4fb0769..b9b28f61b12 100644
        return;
  
     struct tu_cs *cs = &cmd->draw_cs;
-@@ -7161,7 +7160,7 @@ tu_emit_subpass_begin(struct tu_cmd_buffer *cmd)
+@@ -7304,7 +7303,7 @@ tu_emit_subpass_begin(struct tu_cmd_buffer *cmd)
     tu_emit_subpass_custom_resolve<CHIP>(cmd);
     tu_emit_subpass_begin_gmem<CHIP>(cmd, &resolve_group);
     tu_emit_subpass_begin_sysmem<CHIP>(cmd);
@@ -111,11 +102,9 @@ index 2deb4fb0769..b9b28f61b12 100644
        tu7_emit_subpass_clear(cmd, &resolve_group);
     }
  
-diff --git a/src/freedreno/vulkan/tu_pass.cc b/src/freedreno/vulkan/tu_pass.cc
-index 613ccf51eac..01c92bfb34f 100644
 --- a/src/freedreno/vulkan/tu_pass.cc
 +++ b/src/freedreno/vulkan/tu_pass.cc
-@@ -586,10 +586,25 @@ static void
+@@ -622,10 +622,25 @@ static void
  tu_render_pass_cond_config(struct tu_device *device,
                             struct tu_render_pass *pass)
  {
@@ -142,11 +131,9 @@ index 613ccf51eac..01c92bfb34f 100644
        return;
  
     for (uint32_t i = 0; i < pass->attachment_count; i++) {
-diff --git a/src/freedreno/vulkan/tu_pass.h b/src/freedreno/vulkan/tu_pass.h
-index c1b9f6205fe..cee633db63f 100644
 --- a/src/freedreno/vulkan/tu_pass.h
 +++ b/src/freedreno/vulkan/tu_pass.h
-@@ -159,6 +159,10 @@ struct tu_render_pass
+@@ -164,6 +164,10 @@ struct tu_render_pass
     struct tu_subpass_attachment *subpass_attachments;
  
     struct tu_render_pass_attachment *attachments;

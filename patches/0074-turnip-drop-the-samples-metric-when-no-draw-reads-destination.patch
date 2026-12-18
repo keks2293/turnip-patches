@@ -34,12 +34,11 @@ of the gate's coverage needs and that the captured streams do not have.
 
 Generated-by: LLM
 
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
-diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
-index a59aa4143db..b0049e8dc51 100644
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
-@@ -197,6 +197,16 @@ struct PACKED tu_autotune::config_t {
+@@ -191,6 +191,16 @@ struct PACKED tu_autotune::config_t {
        return true;
     }
  
@@ -56,7 +55,7 @@ index a59aa4143db..b0049e8dc51 100644
     std::string to_string() const
     {
  #define ALGO_STR(algo_name)                                                                                            \
-@@ -1158,6 +1168,13 @@ struct tu_autotune::rp_history {
+@@ -1185,6 +1195,13 @@ struct tu_autotune::rp_history {
      private:
        exponential_average<uint32_t> mean_samples_passed;
  
@@ -70,7 +69,7 @@ index a59aa4143db..b0049e8dc51 100644
        /* GMEM overhead to charge per draw call per extra tile, in the model units
         * (bytes) the terms of get_optimal_mode are counted in.  Where the number comes
         * from is written there.
-@@ -1165,6 +1182,24 @@ struct tu_autotune::rp_history {
+@@ -1192,6 +1209,24 @@ struct tu_autotune::rp_history {
        static constexpr uint64_t TILE_REPLAY_BANDWIDTH = 2ull << 20;
  
      public:
@@ -95,7 +94,7 @@ index a59aa4143db..b0049e8dc51 100644
        void update(uint32_t samples)
        {
           mean_samples_passed.add(samples);
-@@ -1335,13 +1370,14 @@ struct tu_autotune::rp_history {
+@@ -1362,13 +1397,14 @@ struct tu_autotune::rp_history {
              ", render_areas[0]=%" PRIu32 "x%" PRIu32 ", sysmem_bandwidth_per_pixel=%" PRIu32
              ", gmem_bandwidth_per_pixel=%" PRIu32 ", sysmem_bandwidth=%" PRIu64 ", gmem_bandwidth=%" PRIu64
              ", vsc_tile_count=%" PRIu32 ", tile_replay_bandwidth=%" PRIu64
@@ -112,7 +111,7 @@ index a59aa4143db..b0049e8dc51 100644
  
           return mode;
        }
-@@ -2286,6 +2322,51 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+@@ -2313,6 +2349,51 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
           history.preempt_optimize.mark_as_latency_sensitive();
        }
     }
@@ -164,8 +163,6 @@ index a59aa4143db..b0049e8dc51 100644
     *rp_ctx = cb_ctx.attach_rp_entry(device, std::move(history_handle), config, rp_state->drawcall_count);
  
     if (config.test(mod_flag::PREEMPT_OPTIMIZE) && history.preempt_optimize.is_latency_sensitive()) {
-diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
-index 07e90e3ddbd..7bc6388559a 100644
 --- a/src/freedreno/vulkan/tu_util.cc
 +++ b/src/freedreno/vulkan/tu_util.cc
 @@ -61,6 +61,7 @@ static const struct debug_control tu_debug_options[] = {
@@ -176,8 +173,6 @@ index 07e90e3ddbd..7bc6388559a 100644
     { NULL, 0 }
  };
  
-diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
-index 4bb20b89001..4597b5d9dbb 100644
 --- a/src/freedreno/vulkan/tu_util.h
 +++ b/src/freedreno/vulkan/tu_util.h
 @@ -85,6 +85,11 @@ enum tu_debug_flags : uint64_t

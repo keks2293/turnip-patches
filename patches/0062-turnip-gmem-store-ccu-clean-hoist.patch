@@ -28,11 +28,11 @@ without `TU_DEBUG=gmem` all came out inside the floor.  Correctness:
 `tests/a740-gmem-store-layers-probe.c` reports bad_bytes=0 on the candidate for
 the four-layer unaligned store.
 
-diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
-index 7de5d087671..c8f9b1ae8fa 100644
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
 --- a/src/freedreno/vulkan/tu_clear_blit.cc
 +++ b/src/freedreno/vulkan/tu_clear_blit.cc
-@@ -6200,7 +6200,8 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
+@@ -6209,7 +6209,8 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
                uint32_t layer,
                uint32_t gmem_offset,
                uint32_t cpp,
@@ -42,7 +42,7 @@ index 7de5d087671..c8f9b1ae8fa 100644
  {
     const struct fdl6_view *dst_fdl_view = tu_image_view_fdl_view(dst_iview, separate_stencil);
  
-@@ -6270,7 +6271,8 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
+@@ -6279,7 +6280,8 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
      * sysmem, and we generally assume that GMEM renderpasses leave their
      * results in sysmem, so we need to flush manually here.
      */
@@ -52,7 +52,7 @@ index 7de5d087671..c8f9b1ae8fa 100644
  }
  
  template <chip CHIP>
-@@ -6766,6 +6768,15 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -6840,6 +6842,15 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
        if (emit_sync)
           tu_emit_gmem_store_sync<CHIP>(cmd, cs);
  
@@ -68,7 +68,7 @@ index 7de5d087671..c8f9b1ae8fa 100644
        for_each_layer (i, layer_mask, layers) {
           if (per_layer_render_area) {
              const VkRect2D *render_area = &cmd->state.render_areas[i];
-@@ -6803,14 +6814,17 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -6877,14 +6888,17 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
           if (store_common) {
              store_cp_blit<CHIP>(cmd, cs, src_iview, dst_iview, src->samples, false, src_format,
                            dst_format, i, tu_attachment_gmem_offset(cmd, src, i), src->cpp,

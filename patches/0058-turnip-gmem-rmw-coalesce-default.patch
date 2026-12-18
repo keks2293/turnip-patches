@@ -38,11 +38,11 @@ reads nothing the mode it decides can influence: mean_samples comes from the CP
 samples-passed counter and pixels from the render area, so the decision cannot
 oscillate the way a measurement of the render itself would.
 
-Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
-@@ -320,8 +320,8 @@ tu_autotune::get_env_config()
+@@ -314,8 +314,8 @@ tu_autotune::get_env_config()
           mod_flags = parse_mod_flags(flags_env_str, mod_flags, supported_mod_flags, &unknown);
           if (unknown) {
              mesa_logw("Unrecognized name in TU_AUTOTUNE_FLAGS='%s'; supported: big_gmem, "
@@ -53,7 +53,7 @@ Re-exported against Mesa 27.0.0-devel adb5358d556 (2026-12-03): the prose above 
                        flags_env_str);
           }
  
-@@ -380,11 +380,22 @@ tu_autotune::get_supported_mod_flags(tu_device *device) const
+@@ -374,11 +374,22 @@ tu_autotune::get_supported_mod_flags(tu_device *device) const
   *
   * TU_AUTOTUNE_FLAGS=no_tile_replay turns it off, which restores the behaviour of a
   * driver without the term.

@@ -33,11 +33,12 @@ Generated-by: LLM
 
 Evidence: results/secondary-cb-autotune-0091.log
 Source base: fc650e50e8 (release-27.0.0-p78).  Built as git-9954a71159.
-diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
-index e93c4717db8..0fd946e3da4 100644
+
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
-@@ -2020,11 +2020,20 @@ tu_autotune::on_submit(struct tu_cmd_buffer **cmd_buffers, uint32_t cmd_buffer_c
+@@ -2047,11 +2047,20 @@ tu_autotune::on_submit(struct tu_cmd_buffer **cmd_buffers, uint32_t cmd_buffer_c
  
     bool has_results = false;
     for (uint32_t i = 0; i < cmd_buffer_count; i++) {
@@ -60,7 +61,7 @@ index e93c4717db8..0fd946e3da4 100644
     }
     if (!has_results)
        return nullptr; /* No results to process, return early. */
-@@ -2035,19 +2044,40 @@ tu_autotune::on_submit(struct tu_cmd_buffer **cmd_buffers, uint32_t cmd_buffer_c
+@@ -2062,19 +2071,40 @@ tu_autotune::on_submit(struct tu_cmd_buffer **cmd_buffers, uint32_t cmd_buffer_c
     for (uint32_t i = 0; i < cmd_buffer_count; i++) {
        /* Transfer the entries from the command buffers to the active queue. */
        struct tu_cmd_buffer *cmdbuf = cmd_buffers[i];
@@ -112,7 +113,7 @@ index e93c4717db8..0fd946e3da4 100644
     }
  
     return fence_cs;
-@@ -2139,6 +2169,40 @@ void
+@@ -2166,6 +2196,40 @@ void
  tu_autotune::cmd_buf_ctx::reset(struct tu_autotune &autotune)
  {
     batch = autotune.create_batch();
@@ -153,8 +154,6 @@ index e93c4717db8..0fd946e3da4 100644
  }
  
  tu_autotune::rp_entry *
-diff --git a/src/freedreno/vulkan/tu_autotune.h b/src/freedreno/vulkan/tu_autotune.h
-index 6b990af5432..c2fb716a974 100644
 --- a/src/freedreno/vulkan/tu_autotune.h
 +++ b/src/freedreno/vulkan/tu_autotune.h
 @@ -309,6 +309,27 @@ struct tu_autotune {
@@ -185,7 +184,7 @@ index 6b990af5432..c2fb716a974 100644
        /* Creates a new RP entry attached to this CB. */
        rp_entry *
        attach_rp_entry(struct tu_device *device, rp_history_handle &&history, config_t config, uint32_t draw_count);
-@@ -379,6 +400,21 @@ struct tu_autotune {
+@@ -384,6 +405,21 @@ struct tu_autotune {
      */
     struct tu_cs *on_submit(struct tu_cmd_buffer **cmd_buffers, uint32_t cmd_buffer_count);
  
@@ -207,11 +206,9 @@ index 6b990af5432..c2fb716a974 100644
     /** Preemption Latency Tracking API **/
  
     uint32_t get_switch_away_amble_size() const;
-diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
-index 988a2332456..a1f68d055dd 100644
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -6978,6 +6978,19 @@ tu_CmdExecuteCommands(VkCommandBuffer commandBuffer,
+@@ -7128,6 +7128,19 @@ tu_CmdExecuteCommands(VkCommandBuffer commandBuffer,
  
           cmd->state.total_renderpasses += secondary->state.total_renderpasses;
           cmd->state.total_dispatches += secondary->state.total_dispatches;
