@@ -32,7 +32,7 @@ render-pass root `renderpasses`, not `renderpass` (`vktTestPackage.cpp:1461`,
 children are `renderpass1`, `renderpass2` and `dynamic_rendering`
 (`renderpass/vktRenderPassTests.cpp:8915-8921`). A bounded 300 s probe of
 `dEQP-VK.renderpasses*` started 26 185 cases before its timeout, so the family is
-tens of thousands of cases. So the 953-case smoke set carries no render-pass
+tens of thousands of cases (measured 2026-12-18 at CTS main: 80 671 executed). So the 953-case smoke set carries no render-pass
 coverage at all, and a render-pass candidate needs the `dEQP-VK.renderpasses*`
 pattern run beside it. One quirk of this `deqp-vk` build, measured:
 `--deqp-runmode=txt-caselist` together with `--deqp-case` exports zero `TEST:`
@@ -114,6 +114,40 @@ Six alternating rounds give a stable win, baseline (`out/base0017`) -> candidate
 116926 ns -> 38775 ns (**-66.84%**), GPU median -66.82%, CPU p5 176666 ns -> 108359 ns
 (**-38.66%**), faster in 6/6 rounds. This is a targeted synthetic copy
 microbenchmark, not an FPS claim; the RE4 census still found no staging hits.
+
+## renderpasses family, full runs against upstream and the generic-clear MR (2026-12-18)
+
+The 953-case gate carries no render-pass coverage, so the whole
+`dEQP-VK.renderpasses.*` family (80 671 cases at CTS main `27af26d178a4`) was
+run twice on the device with `scripts/run-cts.sh`, once per ICD:
+
+| ICD | build | pass | fail | NotSupported |
+|---|---|---|---|---|
+| `out/upstream` | vanilla `f44daa52b38` | 53 758 | 54 | 26 859 |
+| `out/rm_tu-generic-clear-a7xx` | MR tip `cfb6c34d413` | 53 758 | 54 | 26 859 |
+
+The two fail sets are byte-identical
+(`results/cts-rp-family-2026-12-18-{upstream,mrbranch}-fails.txt`, summary
+`results/cts-rp-family-2026-12-18-summary.log`), so the MR changes nothing in
+this family on this device - it neither fixes nor breaks any existing case.
+
+The 54 pre-existing fails fall in four groups, none of them a zero-draw shape:
+
+- 20 `fragment_density_map.*density_formula*static_subsampled_4_4` - the test's
+  own limit formula rejects the device's reported FragSize limits;
+- 12 `suballocation.unused_clear_attachments.{depthonly,stencilonly}_*_used_clear_both_aspects`
+  (dynamic_rendering only) - "mismatched stencil value ... expected 0 found 255",
+  adjacent to the vkCmdClearAttachments area, worth its own investigation;
+- 16 `local_read.*conditional_clear` (GPL, dynamic_rendering) - bare "Fail";
+- 4 `suballocation.low_resolution_z.renderpass_exclusive.*` - bare "Fail".
+
+For the generic-clear bug this run is the negative half of the coverage
+argument: with the bug present on vanilla upstream, no existing case in the
+family observes it, exactly as the extent sweep predicted (the zero-draw cases
+are 1x1 colour-only or 8x8, below the 16 px threshold, and check single pixels
+or four diagonal fragments instead of the image). The positive half - a case
+that does fail upstream and pass on the MR - is the draft in the CTS tree,
+verified separately below.
 
 ## Conclusions
 

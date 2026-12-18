@@ -1,0 +1,24 @@
+dEQP-VK.renderpasses.* full-family runs, 2026-12-18, CTS main 27af26d178a4, deqp-vk DEQP_TARGET=vulkan_headless, pbuffer+hidden, seed 0
+
+== upstream (vanilla f44daa52b38, out/upstream):
+DONE!
+
+Test run totals:
+  Passed:        53758/80671 (66.6%)
+  Failed:        54/80671 (0.1%)
+  Not supported: 26859/80671 (33.3%)
+  Warnings:      0/80671 (0.0%)
+  Waived:        0/80671 (0.0%)
+
+== MR branch (rm/tu-generic-clear-a7xx cfb6c34d413, out/rm_tu-generic-clear-a7xx):
+DONE!
+
+Test run totals:
+  Passed:        53758/80671 (66.6%)
+  Failed:        54/80671 (0.1%)
+  Not supported: 26859/80671 (33.3%)
+  Warnings:      0/80671 (0.0%)
+  Waived:        0/80671 (0.0%)
+
+== fail-set diff (upstream vs MR):
+IDENTICAL
