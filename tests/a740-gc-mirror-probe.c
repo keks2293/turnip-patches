@@ -395,6 +395,14 @@ static const struct rp rp_mirror_cload_dload[] = {
    { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
    { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, NULL, 0 },
 };
+/* Does the trigger need the first pass to DRAW?  Both passes here are
+ * zero-draw clears; the second still has colour CLEAR + depth LOAD.  If this
+ * fails on upstream, a shader-free two-pass CTS case suffices; if it passes,
+ * the CTS case needs a draw pass first (LRZ state from real geometry). */
+static const struct rp rp_preclear_zero_dload[] = {
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0 },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_LOAD, NULL, 0 },
+};
 /* Colour stays draw_c1 (0xFF4080C0); depth is 1.0 after the clear or the 0.5
  * the first pass's draw left, per shape. */
 static const struct draw want_c1_depth1 = {
@@ -538,6 +546,8 @@ static const struct case_desc cases[] = {
      &want_c1_depth1 },
    { "mirror64-cload-dload", 64, 64, rp_mirror_cload_dload, 2,
      &want_c1_depth05 },
+   { "preclear-dload-64", 64, 64, rp_preclear_zero_dload, 2, &want_black2 },
+   { "preclear-dload-1024", 1024, 1024, rp_preclear_zero_dload, 2, &want_black2 },
    { "memo-two-forfeits", 1024, 1024, rp_memo_two_forfeits, 4,
      &want_black_at_025 },
    { "memo-forfeit-stale-draw", 1024, 1024, rp_memo_forfeit_stale_draw, 4,
