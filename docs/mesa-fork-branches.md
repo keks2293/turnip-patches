@@ -443,6 +443,44 @@ fix.  The uncommitted change in `/var/home/armada/opencode/cts` was reverted
 is left alone).  The draft files stay in `/tmp/opencode/cts-patch/` as the
 record of what was dropped and why.
 
+## Is QCTDD12766770 needed on Adreno 740? The experiment (2026-12-18)
+
+The quirk (upstream: a7xx gen3 only) routes every R8G8 `vkCmdClearColorImage`
+to cp_blit instead of the generic clear, because of a Qualcomm TDD fault:
+"Clearing VK_FORMAT_R8G8_* with fast-clear value, certain dimensions (e.g.
+960x540), and having GMEM renderpass afterwards".  Our device is a7xx gen2,
+the fault was never reproduced here, and its full faulty dimension set is
+unknown.  The A/B experiment, driven by a new probe
+`tests/a740-r8g8-fastclear-stress.c`:
+
+- Per case: clear a whole R8G8 image (UNORM/SNORM/UINT/SINT) with a uniform
+  colour, then a GMEM renderpass over the same image (LOAD + scissored
+  fullscreen draw + STORE), then copy-to-host and readback.  Grid: 12 extents
+  around 960x540 (+-8 texels, plus ordinary sizes) x 4 formats x 4 colours x
+  `RS_ITERS=8` = 1536 iterations per build.
+- Three builds off the same `8be58d950fd`: `out/quirk-off` (no quirk on gen2
+  - R8G8 image clears go through the generic clear), `out/quirk-on`
+  (`+ QCTDD12766770 = True` on gen2, commit `49c2fc97ad3` - clears go to
+  cp_blit), and the release stack `out/stack-rebase-v3` (patch 0008 carries
+  the same pair).
+- Result: all three PASS, 1536/1536 iterations, zero readback mismatches, and
+  `dmesg` shows no new `gpu fault`, hang or reset around any run
+  (`results/quirk-ab-summary.log`, `results/stress-*.log`).
+
+Verdict: evidence of absence for the swept shapes, not proof the quirk is
+unnecessary - the TDD comment says "e.g. 960x540", so the faulty set is
+broader than this grid.  The quirk stays: measured cost is ~zero (R8G8 image
+clears only) and the fault it guards against cannot be characterised from
+here.  The generic-clear MR stays framed as hardening, and the quirk split
+out as its own commit there is right regardless of this result.
+
+Probe-semantics notes that cost a debug cycle (kept in the probe's comments):
+`VkClearColorValue` array elements map to R,G,B,A and the member must match
+the format's numeric type (normalised floats for UNORM/SNORM, integer
+members for UINT/SINT); and the marker-draw expectation is per-format -
+SNORM clamps 1.0 to 0x7f, and float-to-int packing is not predictable, so
+the marker rectangle is not byte-checked for the integer formats.
+
 ## What Mesa asks for
 
 From [Submitting Patches](https://docs.mesa3d.org/submittingpatches.html):

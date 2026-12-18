@@ -1,0 +1,34 @@
+# QCTDD12766770 necessity experiment on Adreno 740 (a7xx gen2), 2026-12-18
+
+Probe: tests/a740-r8g8-fastclear-stress.c - vkCmdClearColorImage of whole R8G8
+images (UNORM/SNORM/UINT/SINT) with uniform colours (every uniform colour is a
+fast-clear value for the event-write path), then a GMEM renderpass over the same
+image (LOAD + scissored draw + STORE), then readback.  Grid: 12 extents around the
+documented faulty shape (960x540 +-8 texels, plus 640x480, 1280x720, 512x512, 16x16)
+x 4 formats x 4 colours x RS_ITERS=8 = 1536 iterations per build.
+
+Builds (all from 8be58d950fd, differing only as stated):
+Mesa 27.0.0-devel (git-8be58d950f
+  quirk-off = upstream 8be58d950fd, no QCTDD12766770 on gen2 -> R8G8 image clears go through the generic clear
+  quirk-on  = + QCTDD12766770 = True on a7xx_gen2 (commit 49c2fc97ad3) -> R8G8 image clears go to cp_blit
+  stack-v3  = the release stack (patch 0008 carries the same pair on gen2)
+
+Results:
+  stress-quirk-off.log: DONE cases=192 iters=1536 bad_cases=0
+  stress-quirk-on.log: DONE cases=192 iters=1536 bad_cases=0
+  stress-stack-v3.log: DONE cases=192 iters=1536 bad_cases=0
+
+dmesg checked around each run: no new 'gpu fault', hang or reset events.
+
+Verdict: the TDD fault (R8G8 fast-clear value + certain dimensions + GMEM renderpass
+after) did NOT reproduce on this device in the swept shapes, on either clear path.
+The full faulty dimension set is unknown (the code comment says 'e.g. 960x540'), so
+this is evidence of absence for these shapes, not proof the quirk is unnecessary.
+The quirk stays: its cost is measured at ~zero (R8G8 image clears only, vkmark/RE4
+within noise) and the fault it guards against cannot be characterised from here.
+
+Probe fixes found on the way (recorded because they cost a debug cycle): the
+VkClearColorValue array elements map to R,G,B,A in order and the member must match
+the format type (normalised floats for UNORM/SNORM, integer members for UINT/SINT);
+the marker-draw expectation is per-format (SNORM clamps 1.0 to 0x7f, and float->int
+packing is not predictable, so the marker rectangle is not byte-checked for UINT/SINT).
