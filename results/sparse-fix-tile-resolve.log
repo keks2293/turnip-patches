@@ -1,0 +1,6 @@
+device: Turnip Adreno (TM) 740
+chain: 1600x900, 5 passes, 100 iterations, one submit per chain, R8G8B8A8_UINT, readback every iteration
+readback: image 4 of 4
+env: TU_AUTOTUNE_ALGO=(default) TU_DEBUG=(none)
+PASS 144000000 pixels checked (100 iterations x 5 passes x 1600x900), 0 mismatches
+sample: (0,0) iteration 0 expected 663092ec

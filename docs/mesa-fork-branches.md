@@ -335,15 +335,106 @@ Device gates on that build:
   `a740-gc-mirror-probe` 26/26 (including the three new trigger shapes);
 - `a740-tile-resolve-probe` PASS (144000000 px, 0 mismatches);
 - `scripts/probe-battery.sh` available subset: 21 of 28 pass, 5 probes are not
-  built in `/tmp/opencode/probe-bin`.  The one failure is
+  built in `/tmp/opencode/probe-bin`.  The one failure was
   `a740-sparse-layout-gate-probe`: the `RGBA8_linear_tiling` case expects
   `vkCreateImage` to refuse sparse residency with linear tiling, and the
-  rebased build returns SUCCESS.  Upstream and the MR branches cannot even
+  rebased build returned SUCCESS.  Upstream and the MR branches cannot even
   create the device for this probe (`VK_ERROR_FEATURE_NOT_PRESENT`, the stock
-  `sparseResidencyImage2D=0`), so there is no baseline to compare against;
-  this needs its own bisect before the stack is called clean.
+  `sparseResidencyImage2D=0`), so there is no baseline to compare against.
+  Resolved in the next section; the stack was fixed before it was called
+  clean.
 
 Logs `results/rebase-8be58d950fd-{build,device,battery}.log`.
+
+## The sparse mismatch was patch 0051's premise, not the probe (2026-12-18)
+
+The `RGBA8_linear_tiling` EXPECT-MISMATCH(create) traced to a contradiction
+inside patch 0051 itself.  `VUID-VkImageCreateInfo-tiling-04121` is verbatim:
+"If tiling is VK_IMAGE_TILING_LINEAR, flags must not contain
+VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT" - sparse residency with linear tiling is
+spec-invalid, so the probe's refuse-expectation is the correct one and 0051's
+premise ("a sparse image may be linear") only holds for images the *driver*
+demotes to linear on its own, not for images the application asked to create
+that way.  Before 0051 the create path already refused
+sparse+LINEAR (FEAT_NOT_PRESENT, `results/probe-0049-sparse-layout-gate.log`);
+0051 removed that refusal by accident while adding the mip-tail handling for
+driver-demoted linear sparse images, and the format query kept refusing the
+combination.
+
+Fix, amended into 0051 ("tu: keep sparse residency self-consistent",
+`3a1f3bbab73`): `tu_image_init` refuses `VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT`
+when `VK_IMAGE_TILING_LINEAR` was requested (VK_ERROR_FEATURE_NOT_PRESENT),
+and the commit message now says the mip-tail handling is for images the
+layout falls back on its own.  The narrow-width tiled fallback and mutable
+format lists still work as 0051 intends - those images are created OPTIMAL
+and the driver demotes them.
+
+The stack was re-rebased onto the amended 0051
+(`stack-rebase-final` = `1a2e3a746d3`, tree `cb6d3bf3355`), all 54 patch
+files re-exported (`scripts/dump-patch-stack.py`; only 0051 plus hunk-offset
+lines in 0064/0071/0077 changed), and the patch-only application re-verified
+in `/tmp/opencode/verify-rebase2` (`293d60f076e`, tree matches).  Rebuilt as `out/stack-rebase-v2`
+(sha256 `d98f91576d54def2`, identity `Mesa 27.0.0-devel (git-293d60f076)`);
+`a740-sparse-layout-gate-probe` on it is now 11/11 EXPECT-OK including
+`RGBA8_linear_tiling` (query FMT_NOT_SUPPORTED, create FEAT_NOT_PRESENT),
+`a740-sparse-unbind-probe` passes, and the battery is 22 of 28 (up from 21;
+the 6 not built are the same as before, zero failures).  The other gates hold:
+`a740-gc-mirror-probe` 0 mismatches, extent sweep 23/23,
+`a740-tile-resolve-probe` PASS (144000000 px, 0 mismatches).
+Logs `results/sparse-fix-{gate,unbind,battery}.log`.
+
+## MR rm/tu-generic-clear-a7xx reworked onto 8be58d950fd (2026-12-18)
+
+The MR was reworked from three commits on `f44daa52b38` to four on
+`8be58d950fd` (HEAD `dad813215be`, force-pushed):
+
+- `5d3f951b5eb` / `f900ad60bf7` - the two hoists, unchanged except for the
+  rebase;
+- `a9c5000cef9` "tu: restrict generic clear to passes without attachment
+  loads" - message rewritten to the honest framing: the Specification gives no
+  implicit ordering between separate render passes
+  (`renderpass-multipassorderingnote`), so barrier-less chains have no defined
+  result and there is no conformance failure to point at; the change restores
+  ordering behaviour for passes that load attachments and keeps the fast path
+  for all-clear passes.  It cites the measurement (49152 px at 1024x1024
+  before, none after; barriered variants pass either way);
+- `dad813215be` "freedreno: enable QCTDD12766770 on a7xx gen2" - the quirk
+  was split out of the restriction commit into its own commit (it is an
+  unrelated r8g8 fast-clear alignment fault guard, matching gen3 and the
+  local A740 line), with the rebase conflict in `freedreno_devices.py`
+  resolved against upstream's new `has_mad32_bf16` line.
+
+Device gates on the rebuilt branch (`out/rm_tu-generic-clear-a7xx-rebased`,
+identity `git-dad813215b`): `a740-gc-mirror-probe` PASS 0 mismatches,
+`a740-gc-extent-sweep-probe` 23/23 PASS, `a740-lrz-tile-probe`,
+`a740-clear-attach-route-probe` 64/64, `a740-depth-clear-mips-probe`,
+`a740-image-clear-ranges-probe`, `a740-lrz-clear-probe`,
+`a740-b2i-ccu-clean-probe`, `a740-dyn-tiling-memo-probe` all PASS, and
+`a740-d32s8-attach-clear-probe` PASS with `D32_LEGAL_ONLY=1` (the battery's
+own setting; the unordered shapes it also carries fail on this branch and on
+the whole release stack - they are the barrier-less load shapes the spec does
+not define, and only upstream passes them because upstream keeps generic
+clear off).
+
+The two remaining probe failures were run down and are not MR regressions:
+`a740-format-list-base-probe` fails identically on plain upstream
+(`f44daa52b38`) and only passes with the release stack's format-list patches;
+`a740-d32s8-attach-clear-probe`'s DS-load family is the same unordered-shape
+story as above (fails on old and new MR builds and on the stack, passes on
+upstream, deterministic over 3 repeats each).
+
+## The CTS contribution is dropped (2026-12-18)
+
+The dEQP case drafted for `vktRenderPassTests.cpp`
+(`/tmp/opencode/cts-patch/`, +509 lines) is abandoned: the trigger shape
+(needs an unordered barrier-less pass chain) has no defined result in the
+Specification, so no valid CTS regression case exists for this bug - a case
+built from the trigger would be testing undefined behaviour, and any CTS case
+with the canonical barriers upstream inserts would pass with or without the
+fix.  The uncommitted change in `/var/home/armada/opencode/cts` was reverted
+(`git checkout` of `vktRenderPassTests.cpp`; the untracked `build/` directory
+is left alone).  The draft files stay in `/tmp/opencode/cts-patch/` as the
+record of what was dropped and why.
 
 ## What Mesa asks for
 

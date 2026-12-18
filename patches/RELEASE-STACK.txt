@@ -1,6 +1,6 @@
 # The release set, in the order the commits sit in the ship line, onto Mesa
 # 27.0.0-devel 8be58d950fd
-# (2026-12-18, line 6f4ada84d9a). Written by scripts/dump-patch-stack.py; the source bundle
+# (2026-12-18, line 1a2e3a746d3). Written by scripts/dump-patch-stack.py; the source bundle
 # carries exactly these files. Applying them in sorted file order - the loop in
 # HOW-TO-APPLY.txt - gives the same tree, and that is the order that is checked.
 # Everything else is in a subdirectory: patches/candidate/ (measured, in no

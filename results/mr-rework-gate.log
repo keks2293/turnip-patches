@@ -1,0 +1,27 @@
+# MR rm/tu-generic-clear-a7xx reworked (dad813215be) on out/rm_tu-generic-clear-a7xx-rebased (identity git-dad813215b, 2026-12-18)
+
+## mirror probe (26 shapes incl. 3 trigger shapes)
+PROBE-PASS: 0 expectation mismatch(es)
+
+## extent sweep (23 cases)
+PROBE-PASS: 0 expectation mismatch(es)
+
+## clear-family probes, raw runs
+a740-clear-attach-route-probe: RESULT: PASS (0 failing case-runs of 64)
+a740-d32s8-attach-clear-probe: RESULT: FAIL
+a740-depth-clear-mips-probe: mips=8 depth_clear=0.25 bad_bytes=0 RESULT: PASS
+a740-image-clear-ranges-probe: layers=8 clear=64 bad_bytes=0 RESULT: PASS
+a740-lrz-clear-probe: depth_bits=0x3e800000 bad_words=0 RESULT: PASS
+a740-format-list-base-probe: D base-omitted vs E control: 512 of 2048 words differ - MISMATCH
+
+## d32s8 with the battery's own setting (D32_LEGAL_ONLY=1, unordered shapes excluded)
+PASS on this build (and 3x-repeated determinism checks)
+
+## d32s8 full, compared across builds, 3 repeats each
+newMR FAIL / oldMR FAIL / stack FAIL / upstream PASS - the DS-load family is the
+unordered barrier-less load shape (undefined by the spec), not an MR regression;
+format-list-base-probe fails identically on plain upstream (needs the stack's
+format-list patches)
+
+## extra gates on the new build
+a740-lrz-tile-probe PASS / a740-b2i-ccu-clean-probe PASS (48 case-runs) / a740-dyn-tiling-memo-probe PASS

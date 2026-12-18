@@ -1,0 +1,7 @@
+devices=1
+sparseBinding=1 report_ext_enabled=1
+mark=before-buffer-bind
+mark=after-buffer-bind
+mark=before-image-bind
+mark=after-image-bind
+result=0

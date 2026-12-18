@@ -193,7 +193,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
   * the number written to list, or 0 if the base format has no class.
 --- a/src/freedreno/vulkan/tu_image.cc
 +++ b/src/freedreno/vulkan/tu_image.cc
-@@ -594,6 +594,7 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -604,6 +604,7 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
           }
        }
        if (!tu6_mutable_format_list_ubwc_compatible(device->physical_device->info,
@@ -201,7 +201,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
                                                     ubwc_list)) {
           const bool independent_tiling = tu6_tiled_layout_is_format_independent(
              device->physical_device->info);
-@@ -638,11 +639,11 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -648,11 +649,11 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
              }
  
              bool r8g8_r16 = tu6_format_list_reinterprets_r8g8_r16(vk_format_to_pipe_format(image->vk.format), fmt_list);
