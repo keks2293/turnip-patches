@@ -5,7 +5,7 @@
 #
 # The paths differ only in the extra patches, so this script is thin: it composes the list with
 # scripts/stack-compose.sh, lays it onto a tree, builds, and records what the .so came from.  It
-# never touches the bench tree (mesa27-amble0065): a line built for release and a tree a candidate
+# never touches the bench tree: a line built for release and a tree a candidate
 # experiment is running must not share a checkout, which is how a rebuilt artefact once stopped
 # matching its patch files.
 #
@@ -27,7 +27,7 @@
 #
 # Env:
 #   BASE      Mesa commit the stack goes onto       (default 8be58d950fd)
-#   MESA      git repository to take worktrees from (default .../mesa27-amble0065)
+#   MESA      git repository to take worktrees from (default /var/home/armada/mesa-fork)
 #   TREES     where worktrees live                  (default /var/home/armada/opencode/trees)
 #   OUT       artefact root                         (default /var/home/armada/opencode/out)
 #   MIN_FREE  required free GiB for a build         (default 2)
@@ -58,7 +58,7 @@ done
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 BASE=${BASE:-8be58d950fd}
-MESA=${MESA:-/var/home/armada/opencode/mesa27-amble0065}
+MESA=${MESA:-/var/home/armada/mesa-fork}
 TREES=${TREES:-/var/home/armada/opencode/trees}
 OUT=${OUT:-/var/home/armada/opencode/out}
 MIN_FREE=${MIN_FREE:-2}

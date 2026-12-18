@@ -15,7 +15,7 @@
 #      an hour, artifacts to OUT on disk (a few MB).
 #
 # Usage:
-#   SRC=/var/home/armada/opencode/mesa27-amble0065 OUT=out/amble0065 \
+#   SRC=/var/home/armada/mesa-fork OUT=out/amble0065 \
 #     scripts/build-candidate.sh [extra ninja targets...]
 #
 # Env:
