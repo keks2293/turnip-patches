@@ -1,0 +1,34 @@
+device: Turnip Adreno (TM) 740 (vendor 0x5143, chip_id 0x43050a01)
+case clear-onetile      256x256 rps=1 color_bad=0/65536 depth_bad=0/65536 (want rgba 0xff4080c0 depth 0x3f000000) PASS
+case clear-multitile    1024x1024 rps=1 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0xff4080c0 depth 0x3f000000) PASS
+case reject-behind      1024x1024 rps=1 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0xff4080c0 depth 0x3f000000) PASS
+case load-reuses-lrz    1024x1024 rps=2 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0xff00ff00 depth 0x3e800000) PASS
+case subrect-clear-col  1024x1024 rps=2 color_bad=0/1048576 split=col@512 (want 0xffffff00 then 0xff4080c0) PASS
+case subrect-clear-row  1024x1024 rps=2 color_bad=0/1048576 split=row@512 (want 0xffffff00 then 0xff4080c0) PASS
+case subrect-reuse-load 1024x1024 rps=2 color_bad=0/1048576 split=col@512 (want 0xff00ff00 then 0xff4080c0) PASS
+case nonfc-clear-then-load 1024x1024 rps=3 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0xffffff00 depth 0x3f000000) PASS
+     color: first mismatch at px 917632 (x=128 y=896), got 0xff00ff00 want 0x00000000
+case stale-lrz-tiles    1024x1024 rps=4 color_bad=49152/1048576 split=col@512 (want 0x00000000 then 0xffffff00) FAIL
+     color: first mismatch at px 983040 (x=0 y=960), got 0xff00ff00 want 0x00000000
+case clear-load-load    1024x1024 rps=4 color_bad=49152/1048576 depth_bad=0/1048576 (want rgba 0x00000000 depth 0x3e000000) FAIL
+case one-load-draw      1024x1024 rps=2 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0xff00ff00 depth 0x3e000000) PASS
+     color: first mismatch at px 983040 (x=0 y=960), got 0xff4080c0 want 0x00000000
+case one-load-nodraw    1024x1024 rps=2 color_bad=49152/1048576 depth_bad=0/1048576 (want rgba 0x00000000 depth 0x3f000000) FAIL
+case sweep-8            8x8 rps=2 color_bad=0/64 depth_bad=0/64 (want rgba 0x00000000 depth 0x3f000000) PASS
+     color: first mismatch at px 0 (x=0 y=0), got 0xff4080c0 want 0x00000000
+case sweep-16           16x16 rps=2 color_bad=256/256 depth_bad=0/256 (want rgba 0x00000000 depth 0x3f000000) FAIL
+     color: first mismatch at px 0 (x=0 y=0), got 0xff4080c0 want 0x00000000
+case sweep-32           32x32 rps=2 color_bad=1024/1024 depth_bad=0/1024 (want rgba 0x00000000 depth 0x3f000000) FAIL
+     color: first mismatch at px 0 (x=0 y=0), got 0xff4080c0 want 0x00000000
+case sweep-64           64x64 rps=2 color_bad=4096/4096 depth_bad=0/4096 (want rgba 0x00000000 depth 0x3f000000) FAIL
+     color: first mismatch at px 0 (x=0 y=0), got 0xff4080c0 want 0x00000000
+case sweep-128          128x128 rps=2 color_bad=16384/16384 depth_bad=0/16384 (want rgba 0x00000000 depth 0x3f000000) FAIL
+     color: first mismatch at px 4112 (x=16 y=16), got 0xff4080c0 want 0x00000000
+case sweep-256          256x256 rps=2 color_bad=49152/65536 depth_bad=0/65536 (want rgba 0x00000000 depth 0x3f000000) FAIL
+     color: first mismatch at px 196640 (x=32 y=384), got 0xff4080c0 want 0x00000000
+case sweep-512          512x512 rps=2 color_bad=49152/262144 depth_bad=0/262144 (want rgba 0x00000000 depth 0x3f000000) FAIL
+case two-clear-nodraw   1024x1024 rps=2 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0x00000000 depth 0x3f800000) PASS
+case memo-two-forfeits  1024x1024 rps=4 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0x00000000 depth 0x3e800000) PASS
+case memo-forfeit-stale-draw 1024x1024 rps=4 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0x00000000 depth 0x3e800000) PASS
+case memo-stale-gap     1024x1024 rps=5 color_bad=0/1048576 depth_bad=0/1048576 (want rgba 0xffff00ff depth 0x3e19999a) PASS
+PROBE-FAIL: 9 expectation mismatch(es)

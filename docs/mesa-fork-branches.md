@@ -206,6 +206,32 @@ loses.
 Logs `results/device-2026-12-17-xcheck-{upstream,diag-gc-x,generic-clear-branch}-lrz-tile.log`;
 build identity `git-de36c6a9b6`, published under `out/diag-gc-x/`.
 
+## Extent sweep: where the bottom-rows bug starts (2026-12-18)
+
+`tests/a740-gc-extent-sweep-probe.c` repeats the `one-load-nodraw` shape
+(colour CLEAR + depth LOAD + zero draws, full renderArea) at 8..512 px beside
+the 1024 px case, on `upstream` and on the gate branch:
+
+| extent | upstream `main` | `rm/tu-generic-clear-a7xx` |
+|---|---|---|
+| 8x8 | PASS | PASS |
+| 16x16, 32x32, 64x64 | FAIL, every pixel bad | PASS |
+| 128x128 | FAIL, every pixel bad | PASS |
+| 256x256, 512x512, 1024x1024 | FAIL, exactly 49152 px bad | PASS |
+
+`two-clear-nodraw` (second pass depth CLEAR instead of LOAD) passes at 1024 px
+on upstream too - the trigger needs the depth LOAD in the same pass, which is
+what the per-pass gate removes. The lost count is constant at 49152 px from
+256 px up, so the corrupted band is a fixed-size region, not a fraction of the
+extent; the per-extent first-mismatch coordinates are in
+`results/gc-extent-sweep-upstream.log`.
+
+The threshold matters for CTS coverage: the existing zero-draw cases are
+`renderpasses.renderpass1/2.no_draw_load_store` (1x1 image) and
+`renderpasses.clear_some_attachments` (8x8 image) - both below the 16 px
+threshold, so no existing CTS case can observe this bug at any correctness
+level. A regression case needs an extent of at least 16 px.
+
 ## What Mesa asks for
 
 From [Submitting Patches](https://docs.mesa3d.org/submittingpatches.html):
