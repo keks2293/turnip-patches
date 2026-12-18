@@ -1,0 +1,15 @@
+# mixed-pass clear cost 4-way, rerun in one session 2026-12-18
+# same method as mixedpass-bench.log; added gc-ccu-variant (CCU invalidate + WFI before clear).
+
+== quirk-off (git-8be58d950f)
+clearall  gpu med=    2343 p5=    1927 p95=    2447 | cpu med=   61510 p5=   57136 p95=   92291  (ns, n=200)
+mixed     gpu med=    2343 p5=    1927 p95=    2447 | cpu med=   63490 p5=   55261 p95=  113906  (ns, n=200)
+== mr-no-quirk (git-c690a98f38)
+clearall  gpu med=    2395 p5=    1927 p95=    2447 | cpu med=   64531 p5=   61667 p95=   81511  (ns, n=200)
+mixed     gpu med=    2395 p5=    1927 p95=    2447 | cpu med=   63750 p5=   61875 p95=   81146  (ns, n=200)
+== gc-wfi-variant (git-7a3db2abd4)
+clearall  gpu med=    2395 p5=    1927 p95=    2499 | cpu med=   61719 p5=   58646 p95=   96094  (ns, n=200)
+mixed     gpu med=    2395 p5=    1927 p95=    2499 | cpu med=   63073 p5=   60781 p95=   99063  (ns, n=200)
+== gc-ccu-variant (git-c95a6aa03a)
+clearall  gpu med=    2395 p5=    1927 p95=    2447 | cpu med=   66458 p5=   62396 p95=  117083  (ns, n=200)
+mixed     gpu med=    2447 p5=    1979 p95=    2499 | cpu med=   66719 p5=   63906 p95=  110157  (ns, n=200)

@@ -521,6 +521,36 @@ differences, so it is a smoke number, not a precise cost.  The realistic
 client check is vkmark (rebuilt in the container; the old binary was in
 /tmp and got cleaned).
 
+## The mechanism, found: dirty CCU lines, not CP ordering (2026-12-18)
+
+The WFI result pointed at caches, and the follow-up confirmed it.  The
+upstream image-clear path already guards its generic clear with
+`TU_CMD_FLAG_CCU_INVALIDATE_COLOR | TU_CMD_FLAG_WAIT_FOR_IDLE` ("Generic
+clear doesn't go through CCU"); the renderpass load-op clears had no such
+guard.  Test branch `rm/gc-ccu-test` (`/tmp/opencode/ccu-var`, build
+`out/gc-ccu-variant`, identity `git-c95a6aa03a7`): before the generic clear
+in a pass that loads an attachment, set the same flush bits the image-clear
+path uses and emit the cache flush.  Result: **mirror probe PROBE-PASS, 0
+mismatches** - the loss is gone.
+
+So the story is: the previous pass leaves dirty lines in the CCU; the
+generic clear writes sysmem around them; the later resolve writes the stale
+lines back over the cleared band (the `col@512` split is the tile/column
+granularity of that writeback).  A WFI orders commands but does not touch
+the CCU, which is why it changes nothing; an application barrier works
+because in Tu it triggers exactly these CCU invalidations.
+
+Cost of the CCU variant, same 4-way bench rerun in one session
+(`results/mixedpass-bench-4way.log`): mixed-pass GPU median 2447ns vs
+2343-2395ns for the other three builds - one timestamp quantum, within this
+bench's noise.  The MR nonetheless stays on the restriction: the CCU
+invalidate is a whole-cache hammer on every mixed pass whose real-workload
+cost is unmeasured (vkmark-style clients don't run barrier-less mixed
+passes), while the restriction only demotes the undefined-behaviour shape,
+is simpler, and needs no cache-coherency guessing on a7xx.  The CCU finding
+is the answer to "why not just flush the caches instead" - it was tested,
+it works synthetically, and it is a bigger hammer than the problem needs.
+
 ## What Mesa asks for
 
 From [Submitting Patches](https://docs.mesa3d.org/submittingpatches.html):
