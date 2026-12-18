@@ -469,10 +469,17 @@ unknown.  The A/B experiment, driven by a new probe
 
 Verdict: evidence of absence for the swept shapes, not proof the quirk is
 unnecessary - the TDD comment says "e.g. 960x540", so the faulty set is
-broader than this grid.  The quirk stays: measured cost is ~zero (R8G8 image
-clears only) and the fault it guards against cannot be characterised from
-here.  The generic-clear MR stays framed as hardening, and the quirk split
-out as its own commit there is right regardless of this result.
+broader than this grid.
+
+Outcome: the quirk commit was dropped from the MR anyway (user's call,
+2026-12-18): shipping a guard for a fault nobody here can reproduce, whose
+only effect on passing workloads is a few extra cp_blits, was not worth the
+review noise.  The branch `rm/tu-generic-clear-a7xx` is now the 3
+generic-clear commits ending at `a9c5000cef9`, force-pushed after a rebuild
+(`out/mr-no-quirk`) and a device smoke (mirror probe PASS, 0 mismatches).
+The question stays recorded here with its A/B logs, so if a fault is ever
+seen on a real workload the answer - and the exact one-line change
+(`49c2fc97ad3`) - is one commit away.
 
 Probe-semantics notes that cost a debug cycle (kept in the probe's comments):
 `VkClearColorValue` array elements map to R,G,B,A and the member must match
