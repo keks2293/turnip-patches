@@ -1,0 +1,13 @@
+# mixed-pass clear cost: base vs MR restrict vs WFI variant, 2026-12-18
+# a740-mixedpass-bench, 1024x1024 B8G8R8A8 + D32S8, zero draws, 20 warmup + 200 iters,
+# GPU = timestamp ns per pass, CPU = submit+wait ns. gpu med/p5/p95 | cpu med/p5/p95.
+
+== quirk-off (git-8be58d950f)
+clearall  gpu med=    2343 p5=    1874 p95=    2447 | cpu med=   60990 p5=   58594 p95=  104114  (ns, n=200)
+mixed     gpu med=    1927 p5=    1874 p95=    2395 | cpu med=   63385 p5=   58438 p95=  103906  (ns, n=200)
+== mr-no-quirk (git-c690a98f38)
+clearall  gpu med=    5937 p5=    1979 p95=    6041 | cpu med=   85312 p5=   58177 p95=  107500  (ns, n=200)
+mixed     gpu med=    2343 p5=    1927 p95=    2447 | cpu med=   63802 p5=   60937 p95=  100000  (ns, n=200)
+== gc-wfi-variant (git-7a3db2abd4)
+clearall  gpu med=    2395 p5=    1927 p95=    5937 | cpu med=   63073 p5=   59375 p95=  107135  (ns, n=200)
+mixed     gpu med=    2395 p5=    1927 p95=    2447 | cpu med=   63490 p5=   60417 p95=   97240  (ns, n=200)

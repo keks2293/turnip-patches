@@ -488,6 +488,39 @@ members for UINT/SINT); and the marker-draw expectation is per-format -
 SNORM clamps 1.0 to 0x7f, and float-to-int packing is not predictable, so
 the marker rectangle is not byte-checked for the integer formats.
 
+## The cheaper alternative was tested and does not work: WFI before the clear (2026-12-18)
+
+Before defending the MR's cost (generic clear off in passes with attachment
+loads), the cheap alternative got a fair test: keep the generic clear
+everywhere and emit a WFI (`tu_cs_emit_wfi`, i.e. CP wait-for-idle) before
+`tu7_emit_subpass_clear()` whenever the pass loads an attachment.  Test
+branch `rm/gc-wfi-test` (`/tmp/opencode/wfi-var`, build
+`out/gc-wfi-variant`, identity `git-7a3db2abd4`), built off the rebased MR.
+
+Result: the WFI does NOT fix the loss.  The mirror probe fails the same
+three shapes with the same 49152 lost pixels and the same `col@512` split as
+the unpatched base.  A full CP-idle wait before the clear does not order
+whatever overlaps with it - so the racing actor is not simply "previous pass
+commands the CP has not finished", and no obvious in-stream barrier fixes it.
+That kills the "just insert a cheap barrier instead" review objection with a
+measurement instead of an argument, and it means the mechanism is NOT settled:
+the loss reproduces identically with and without the WFI, so what overlaps
+with the generic clear's tile traffic is still unexplained.  The MR's claim
+stays at the behavioural level (barrier-less chains lose pixels; restricting
+the generic clear restores them), not a microarchitectural one.
+
+Cost of the restriction, measured with `tests/a740-mixedpass-bench.c`
+(1024x1024 B8G8R8A8 + D32S8, zero draws, one pass per iteration, 20 warmup +
+200 timed, GPU timestamp ns and CPU submit+wait ns; `results/mixedpass-bench.log`):
+on this zero-draw shape the clear route is below the bench's noise - all
+three builds sit at ~2.3us GPU median per pass with a bimodal ~2/6us spread
+(timestamp quantisation plus clocks), and the CPU medians (~60-64us) are
+submit+wait dominated.  Honest reading: the fallback costs nothing visible
+at this shape, but this bench cannot resolve sub-microsecond clear-route
+differences, so it is a smoke number, not a precise cost.  The realistic
+client check is vkmark (rebuilt in the container; the old binary was in
+/tmp and got cleaned).
+
 ## What Mesa asks for
 
 From [Submitting Patches](https://docs.mesa3d.org/submittingpatches.html):
