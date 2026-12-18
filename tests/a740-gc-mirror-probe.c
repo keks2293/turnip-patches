@@ -147,6 +147,11 @@ struct rp {
     * unlike a small render area it leaves the whole image well defined, so every
     * pixel of the following passes is legal to check.  0.0f means 1.0f. */
    float depth_clear;
+   /* The colour clear value as the little-endian B8G8R8A8 word it must read
+    * back as.  0 means black, which is what every case before this field used;
+    * a non-zero value lets a pass leave a colour behind that a lost clear in a
+    * later pass cannot imitate. */
+   uint32_t clear_color;
 };
 
 /* A case whose final image is two regions with two different expectations.
@@ -168,6 +173,10 @@ struct case_desc {
    unsigned nrps;
    const struct draw *want; /* expected final colour and depth */
    const struct region_split *split; /* two-region case; want then unused */
+   /* Define the attachments with vkCmdClearColorImage / vkCmdClearDepthStencilImage
+    * before the first render pass, so the first pass can LOAD without a previous
+    * render pass or draw having written them. */
+   bool pre_clear;
 };
 
 static const struct draw draw_c1 = {
@@ -351,6 +360,10 @@ static const struct draw want_black_at_125 = {
    .z = 0.125f,    /* depth left by the accepted green draw */
    .rgba_bytes = 0x00000000u, /* the last pass draws nothing over its own clear */
 };
+static const struct draw want_black_at_05 = {
+   .z = 0.5f,      /* depth left by the first pass's 0.5 clear */
+   .rgba_bytes = 0x00000000u,
+};
 static const struct rp rp_load_load_noscissor[] = {
    { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1,
      { { 0, 0 }, { 0, 0 } }, 0.0f },
@@ -398,9 +411,44 @@ static const struct rp rp_mirror_cload_dload[] = {
 /* Does the trigger need the first pass to DRAW?  Both passes here are
  * zero-draw clears; the second still has colour CLEAR + depth LOAD.  If this
  * fails on upstream, a shader-free two-pass CTS case suffices; if it passes,
- * the CTS case needs a draw pass first (LRZ state from real geometry). */
+ * the CTS case needs a draw pass first (LRZ state from real geometry).
+ *
+ * This first version clears the same value in both passes, so a clear lost in
+ * the second pass is invisible: the image is black either way.  It stayed in
+ * the table as a shape record, but it is not evidence; the distinct-colour
+ * shape below is. */
 static const struct rp rp_preclear_zero_dload[] = {
    { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0 },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_LOAD, NULL, 0 },
+};
+
+/* The same zero-draw two-pass shape with the first pass clearing the colour to
+ * a value the second pass's black clear cannot imitate.  If the second pass's
+ * colour clear is lost, the bottom band keeps 0xFF4080C0 instead of turning
+ * black; if it passes, the lost-clear mechanism needs the first pass's draw,
+ * not merely its clear. */
+static const struct rp rp_preclear_distinct[] = {
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
+     { { 0, 0 }, { 0, 0 } }, 0.0f, 0xFF4080C0u },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_LOAD, NULL, 0 },
+};
+
+/* The same shape, but the first pass clears depth to 0.5 instead of leaving the
+ * fast-clear value 1.0.  That is the difference between a draw writing 0.5 and
+ * a clear writing 0.5 with no fragment: if this fails, the trigger is the depth
+ * value the first pass leaves (and the slow LRZ clear that writes it), not the
+ * draw itself. */
+static const struct rp rp_preclear_nonfc[] = {
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
+     { { 0, 0 }, { 0, 0 } }, 0.5f, 0xFF4080C0u },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_LOAD, NULL, 0 },
+};
+
+/* One pass only: colour CLEAR + depth LOAD + zero draws, with both attachments
+ * defined by image clears before the pass.  If this fails, the generic-clear
+ * band loss needs no previous render pass and no draw at all - only a pass that
+ * clears colour while loading depth. */
+static const struct rp rp_single_dload[] = {
    { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_LOAD, NULL, 0 },
 };
 /* Colour stays draw_c1 (0xFF4080C0); depth is 1.0 after the clear or the 0.5
@@ -548,6 +596,14 @@ static const struct case_desc cases[] = {
      &want_c1_depth05 },
    { "preclear-dload-64", 64, 64, rp_preclear_zero_dload, 2, &want_black2 },
    { "preclear-dload-1024", 1024, 1024, rp_preclear_zero_dload, 2, &want_black2 },
+   { "preclear-distinct-64", 64, 64, rp_preclear_distinct, 2, &want_black2 },
+   { "preclear-distinct-1024", 1024, 1024, rp_preclear_distinct, 2, &want_black2 },
+   { "preclear-nonfc-64", 64, 64, rp_preclear_nonfc, 2, &want_black_at_05 },
+   { "preclear-nonfc-1024", 1024, 1024, rp_preclear_nonfc, 2, &want_black_at_05 },
+   { "single-dload-64", 64, 64, rp_single_dload, 1, &want_black_at_05,
+     NULL, true },
+   { "single-dload-1024", 1024, 1024, rp_single_dload, 1, &want_black_at_05,
+     NULL, true },
    { "memo-two-forfeits", 1024, 1024, rp_memo_two_forfeits, 4,
      &want_black_at_025 },
    { "memo-forfeit-stale-draw", 1024, 1024, rp_memo_forfeit_stale_draw, 4,
@@ -892,7 +948,9 @@ static void
 record_renderpass (struct fixture *fx, VkCommandBuffer cb,
                    const struct case_desc *c, const struct rp *r)
 {
-   VkClearColorValue clear_color = { .float32 = { 0.0f, 0.0f, 0.0f, 0.0f } };
+   VkClearColorValue clear_color = { .uint32 = { 0, 0, 0, 0 } };
+   if (r->clear_color)
+      clear_color.uint32[0] = r->clear_color;
    VkClearDepthStencilValue clear_depth = {
       .depth = r->depth_clear != 0.0f ? r->depth_clear : 1.0f, .stencil = 0
    };
@@ -1041,6 +1099,86 @@ run_case (struct fixture *fx, const struct case_desc *c)
       vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
                            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, 0, NULL, 0,
                            NULL, 2, to_undefined);
+   }
+
+   if (c->pre_clear) {
+      const VkImageLayout from = fx->readback_done
+         ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+         : VK_IMAGE_LAYOUT_UNDEFINED;
+      const VkImageMemoryBarrier to_transfer_dst[2] = {
+         [0] = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = fx->readback_done ? VK_ACCESS_TRANSFER_READ_BIT : 0,
+            .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .oldLayout = from,
+            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = fx.color,
+            .subresourceRange = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                                  .levelCount = 1, .layerCount = 1 },
+         },
+         [1] = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = fx->readback_done ? VK_ACCESS_TRANSFER_READ_BIT : 0,
+            .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .oldLayout = from,
+            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = fx.depth,
+            .subresourceRange = { .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
+                                  .levelCount = 1, .layerCount = 1 },
+         },
+      };
+      vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL,
+                           2, to_transfer_dst);
+
+      const VkClearColorValue cc = { .uint32 = { 0xFF4080C0u, 0, 0, 0 } };
+      vkCmdClearColorImage(cb, fx.color, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           &cc, 1, &(VkImageSubresourceRange){
+                              .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                              .levelCount = 1, .layerCount = 1 });
+
+      const VkClearDepthStencilValue ds = { .depth = 0.5f, .stencil = 0 };
+      vkCmdClearDepthStencilImage(cb, fx.depth,
+                                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &ds, 1,
+                                  &(VkImageSubresourceRange){
+                                     .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
+                                     .levelCount = 1, .layerCount = 1 });
+
+      const VkImageMemoryBarrier to_attachment[2] = {
+         [0] = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = fx.color,
+            .subresourceRange = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                                  .levelCount = 1, .layerCount = 1 },
+         },
+         [1] = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = fx.depth,
+            .subresourceRange = { .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
+                                  .levelCount = 1, .layerCount = 1 },
+         },
+      };
+      vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                              VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+                           0, 0, NULL, 0, NULL, 2, to_attachment);
    }
 
    for (unsigned i = 0; i < c->nrps; i++)
@@ -1241,11 +1379,13 @@ main (int argc, char **argv)
    fixture_init(&fx);
 
    create_attachment(&fx, VK_FORMAT_B8G8R8A8_UNORM,
-                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                        VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                      VK_IMAGE_ASPECT_COLOR_BIT, &fx.color, &fx.color_mem,
                      &fx.color_view);
    create_attachment(&fx, VK_FORMAT_D32_SFLOAT,
-                     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                        VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                      VK_IMAGE_ASPECT_DEPTH_BIT, &fx.depth, &fx.depth_mem,
                      &fx.depth_view);
    create_readback(&fx, &fx.color_buf, &fx.color_buf_mem, &fx.color_map);

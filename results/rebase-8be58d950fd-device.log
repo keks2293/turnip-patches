@@ -1,0 +1,7 @@
+Device gates on out/stack-rebase-8be58d950fd, 2026-12-18
+device: Turnip Adreno (TM) 740 (vendor 0x5143, chip_id 0x43050a01)
+PROBE-PASS: 0 expectation mismatch(es)
+device: Turnip Adreno (TM) 740 (vendor 0x5143, chip_id 0x43050a01)
+PROBE-PASS: 0 expectation mismatch(es)
+PASS 144000000 pixels checked (100 iterations x 5 passes x 1600x900), 0 mismatches
+sample: (0,0) iteration 0 expected 663092ec

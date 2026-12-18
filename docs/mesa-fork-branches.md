@@ -248,6 +248,64 @@ shape on the LOAD side needs it.
 
 Logs `results/gc-mirror-{upstream,mr}.log`.
 
+## Generic-clear trigger: a previous draw is required (2026-12-18)
+
+`tests/a740-gc-mirror-probe.c` grew three shapes that separate the failing
+`one-load-nodraw` from its near misses, all measured on `upstream/main`
+`f44daa52b38` and on the gate builds in one session:
+
+| shape | passes 1 | pass 2 | upstream | gate / MR |
+|---|---|---|---|---|
+| `preclear-distinct` | colour CLEAR `0xFF4080C0`, depth CLEAR 1.0, no draw | colour CLEAR black, depth LOAD, no draw | PASS | PASS |
+| `preclear-nonfc` | colour CLEAR `0xFF4080C0`, depth CLEAR 0.5, no draw | colour CLEAR black, depth LOAD, no draw | PASS | PASS |
+| `single-dload` | none; both attachments defined by image clears | one pass: colour CLEAR black, depth LOAD, no draw | PASS | PASS |
+| `one-load-nodraw` | colour CLEAR `0xFF4080C0`, draw z=0.5 | colour CLEAR black, depth LOAD, no draw | FAIL 49152 px | PASS |
+
+A first pass that only clears - even a non-fast-clear 0.5 depth clear that
+writes the depth memory - is not enough.  A single pass with no previous render
+pass at all is not enough.  The failing shape needs the first pass to *draw*:
+fragments, not just clear values, are what makes the second pass's generic
+colour clear lose its bottom band.  That points at state a draw establishes
+(LRZ memory/direction, GMEM residency, or the autotuner's view of the pass)
+rather than at the depth value itself.  The mechanism is still unproven; the
+per-pass gate remains the safe workaround, and the second-colour-LOAD variant
+that would separate "any loaded attachment" from "depth LOAD" is not measured
+yet.
+
+Logs `results/gc-trigger-{upstream,rm,diag-gc-x,rebased}.log`.
+
+## Release stack rebased onto 8be58d950fd (2026-12-18)
+
+The 54-patch release stack was rebased from `adb5358d556` onto upstream
+`8be58d950fd`, which carries `7a43431e65f` (generic clear on all A7XX).  The
+rebased series is `stack-rebase-final` at `6f4ada84d9a` (54 commits, tree
+`282d28955f9`), pushed as `rm/release-stack-8be58d950fd`.  The only conflict
+was `0019`: upstream's `tu_flush_for_access` now takes a `struct tu_device *`,
+so the `tu_clear_blit.cc` call became
+`tu_flush_for_access<CHIP>(cmd->device, &cmd->state.renderpass_cache, ...)`.
+
+A clean patch-files-only application in `/tmp/opencode/verify-rebase`
+(`58595f2b93d`) produces the same tree `282d28955f9`; the diff against
+`8be58d950fd` is 27 files, 3674 insertions, 673 deletions.  The verification
+build is `out/stack-rebase-8be58d950fd/libvulkan_freedreno.so`
+(sha256 `b914de76...`, identity `Mesa 27.0.0-devel (git-58595f2b93)`).
+
+Device gates on that build:
+
+- `a740-lrz-tile-probe` 16/16, `a740-gc-extent-sweep-probe` 23/23,
+  `a740-gc-mirror-probe` 26/26 (including the three new trigger shapes);
+- `a740-tile-resolve-probe` PASS (144000000 px, 0 mismatches);
+- `scripts/probe-battery.sh` available subset: 21 of 28 pass, 5 probes are not
+  built in `/tmp/opencode/probe-bin`.  The one failure is
+  `a740-sparse-layout-gate-probe`: the `RGBA8_linear_tiling` case expects
+  `vkCreateImage` to refuse sparse residency with linear tiling, and the
+  rebased build returns SUCCESS.  Upstream and the MR branches cannot even
+  create the device for this probe (`VK_ERROR_FEATURE_NOT_PRESENT`, the stock
+  `sparseResidencyImage2D=0`), so there is no baseline to compare against;
+  this needs its own bisect before the stack is called clean.
+
+Logs `results/rebase-8be58d950fd-{build,device,battery}.log`.
+
 ## What Mesa asks for
 
 From [Submitting Patches](https://docs.mesa3d.org/submittingpatches.html):

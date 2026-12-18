@@ -1,0 +1,6 @@
+Rebased release stack build, 2026-12-18
+source: /tmp/opencode/verify-rebase @ 58595f2b93d (tree 282d28955f9)
+branch: stack-rebase-final @ 6f4ada84d9a (rm/release-stack-8be58d950fd)
+base: 8be58d950fd
+b914de764b983ae3cc0f90f6e47f499c8ae8acbb8ce8eb0a4848413b4a1075a4  /var/home/armada/opencode/out/stack-rebase-8be58d950fd/libvulkan_freedreno.so
+11435192 bytes
