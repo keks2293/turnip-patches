@@ -227,10 +227,26 @@ extent; the per-extent first-mismatch coordinates are in
 `results/gc-extent-sweep-upstream.log`.
 
 The threshold matters for CTS coverage: the existing zero-draw cases are
-`renderpasses.renderpass1/2.no_draw_load_store` (1x1 image) and
+`renderpasses.renderpass1/2.no_draws.no_draw_clear_load_store` (1x1 image,
+colour-only, single-pixel check - `vktRenderPassTests.cpp:6128`) and
 `renderpasses.clear_some_attachments` (8x8 image) - both below the 16 px
 threshold, so no existing CTS case can observe this bug at any correctness
 level. A regression case needs an extent of at least 16 px.
+
+## Mirror shapes (colour LOAD + zero draws) are not affected (2026-12-18)
+
+`tests/a740-gc-mirror-probe.c` extends the probe's rp struct with the colour
+load op and measures the mirror zero-draw shapes the translation-layer
+viewmodel/HUD/decal passes produce: colour LOAD + depth CLEAR and colour LOAD
++ depth LOAD, no draws in the second pass, at 1024 and 64 px. Result: all four
+PASS on `upstream/main` as well as on the gate branch (which passes 20/20);
+upstream's three known failures are the usual colour-CLEAR cases. The bug is
+asymmetric - it needs the pass's own colour fast clear emitted on the generic
+path together with a depth LOAD; a colour LOAD pass emits no generic clear and
+loses nothing. The gate remains symmetric by construction, but no measured
+shape on the LOAD side needs it.
+
+Logs `results/gc-mirror-{upstream,mr}.log`.
 
 ## What Mesa asks for
 
