@@ -112,11 +112,9 @@ struct draw {
 };
 
 struct rp {
-   /* Unused: create_renderpass() hardcodes the colour loadOp to CLEAR for
-    * both renderpass objects, and depth_load alone selects which one a pass
-    * records with.  An {LOAD, LOAD} entry below is an rp_load pass: colour
-    * cleared again, depth loaded. */
-   VkAttachmentLoadOp color_load;
+   /* The depth load op; it alone selects rp_clear vs rp_load.  The colour
+    * attachment is always cleared - create_renderpass() hardcodes its loadOp
+    * to CLEAR - so there is no per-pass colour load op to vary here. */
    VkAttachmentLoadOp depth_load;
    const struct draw *draws;
    unsigned ndraws;
@@ -199,15 +197,15 @@ expected_depth_bits (const struct draw *d)
 }
 
 static const struct rp rp_single_clear[] = {
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
 };
 static const struct rp rp_two_draws[] = {
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR,
+   { VK_ATTACHMENT_LOAD_OP_CLEAR,
      (const struct draw[]){ draw_c1, draw_c2 }, 2 },
 };
 static const struct rp rp_reuse[] = {
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c3, 1 },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
+   { VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c3, 1 },
 };
 
 /* The three partial-render-area shapes.  A render area smaller than the image
@@ -225,21 +223,21 @@ static const struct rp rp_reuse[] = {
  *     checked against the first pass's colour here rather than ignored.
  */
 static const struct rp rp_subrect_cols[] = {
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c4, 1,
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c4, 1,
      {{ 0, 0 }, { 512, 1024 }} },
 };
 static const struct rp rp_subrect_rows[] = {
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c4, 1,
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c4, 1,
      {{ 0, 0 }, { 1024, 512 }} },
 };
 /* No clear in the second pass: that is the reuse_previous_state path 0066 keeps
  * alive for a partial area, so the reusing pass has to cull against what the
  * first pass stored, and its own small area must not change that. */
 static const struct rp rp_subrect_reuse[] = {
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
-   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c5, 1,
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
+   { VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c5, 1,
      {{ 0, 0 }, { 512, 1024 }} },
 };
 
@@ -260,11 +258,11 @@ static const struct rp rp_subrect_reuse[] = {
  * later load cannot observe, and step 3 is such a load.
  */
 static const struct rp rp_nonfc_clear_then_load[] = {
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1,
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1,
      { { 0, 0 }, { 0, 0 } }, 0.0f },
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
      { { 0, 0 }, { 0, 0 } }, 0.75f },
-   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c4, 1,
+   { VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c4, 1,
      { { 0, 0 }, { 0, 0 } }, 0.0f },
 };
 
@@ -284,13 +282,13 @@ static const struct draw draw_c5_left = {
    .scissor = { { 0, 0 }, { 512, 1024 } },
 };
 static const struct rp rp_stale_lrz_tiles[] = {
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1,
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1,
      { { 0, 0 }, { 0, 0 } }, 0.0f },
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
      { { 0, 0 }, { 0, 0 } }, 0.75f },
-   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c5_left, 1,
+   { VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c5_left, 1,
      { { 0, 0 }, { 0, 0 } }, 0.0f },
-   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c4, 1,
+   { VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c4, 1,
      { { 0, 0 }, { 0, 0 } }, 0.0f },
 };
 
@@ -335,13 +333,13 @@ static const struct draw want_black_at_125 = {
    .rgba_bytes = 0x00000000u, /* the last pass draws nothing over its own clear */
 };
 static const struct rp rp_load_load_noscissor[] = {
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1,
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1,
      { { 0, 0 }, { 0, 0 } }, 0.0f },
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
      { { 0, 0 }, { 0, 0 } }, 0.75f },
-   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c5, 1,
+   { VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c5, 1,
      { { 0, 0 }, { 0, 0 } }, 0.0f },
-   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c4, 1,
+   { VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c4, 1,
      { { 0, 0 }, { 0, 0 } }, 0.0f },
 };
 
@@ -349,20 +347,20 @@ static const struct rp rp_load_load_noscissor[] = {
  * band loss bisected to 0008: does the colour clear go missing already when the
  * same pass loads depth (rp_load), or only later in the chain? */
 static const struct rp rp_one_load[] = {
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
-   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c5, 1 },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
+   { VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c5, 1 },
 };
 static const struct rp rp_one_load_nodraw[] = {
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
-   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, NULL, 0 },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
+   { VK_ATTACHMENT_LOAD_OP_LOAD, NULL, 0 },
 };
 
 /* The same zero-draw pass 2 as one-load-nodraw with the depth attachment
  * cleared rather than loaded: separates "generic colour clear on a pass with no
  * draws" from its combination with a depth LOAD in the same pass. */
 static const struct rp rp_two_clear_nodraw[] = {
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0 },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1 },
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0 },
 };
 
 /* The two shapes the LRZ memo (candidate 0071) has to answer for, and the only
@@ -397,23 +395,23 @@ static const struct draw want_black_at_025 = {
    .rgba_bytes = 0x00000000u,
 };
 static const struct rp rp_memo_two_forfeits[] = {
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1,
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1,
      { { 0, 0 }, { 0, 0 } }, 0.0f },
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
      { { 0, 0 }, { 0, 0 } }, 0.75f },
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
      { { 0, 0 }, { 0, 0 } }, 0.25f },
-   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c4, 1,
+   { VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c4, 1,
      { { 0, 0 }, { 0, 0 } }, 0.0f },
 };
 static const struct rp rp_memo_forfeit_stale_draw[] = {
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1,
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c1, 1,
      { { 0, 0 }, { 0, 0 } }, 0.0f },
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c4, 1,
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c4, 1,
      { { 0, 0 }, { 0, 0 } }, 0.75f },
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
      { { 0, 0 }, { 0, 0 } }, 0.25f },
-   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c6, 1,
+   { VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c6, 1,
      { { 0, 0 }, { 0, 0 } }, 0.0f },
 };
 
@@ -460,15 +458,15 @@ static const struct draw want_all_magenta = {
    .rgba_bytes = 0xFFFF00FFu,
 };
 static const struct rp rp_memo_stale_gap[] = {
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c7, 1,
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, &draw_c7, 1,
      { { 0, 0 }, { 0, 0 } }, 0.0f },
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
      { { 0, 0 }, { 0, 0 } }, 0.1f },
-   { VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
+   { VK_ATTACHMENT_LOAD_OP_CLEAR, NULL, 0,
      { { 0, 0 }, { 0, 0 } }, 0.25f },
-   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c8, 1,
+   { VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c8, 1,
      { { 0, 0 }, { 0, 0 } }, 0.0f },
-   { VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c9, 1,
+   { VK_ATTACHMENT_LOAD_OP_LOAD, &draw_c9, 1,
      { { 0, 0 }, { 0, 0 } }, 0.0f },
 };
 
