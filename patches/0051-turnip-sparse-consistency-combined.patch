@@ -92,24 +92,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
        /* Don't support multi-planar formats with sparse yet */
 --- a/src/freedreno/vulkan/tu_image.cc
 +++ b/src/freedreno/vulkan/tu_image.cc
-@@ -514,6 +514,16 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
- 
-    /* use linear tiling if requested */
-    if (pCreateInfo->tiling == VK_IMAGE_TILING_LINEAR) {
-+      /* VUID-VkImageCreateInfo-tiling-04121 forbids sparse residency with
-+       * linear tiling, and the format query refuses the combination.  Refuse
-+       * it here too instead of building a linear sparse image whose sparse
-+       * requirements would be wrong; the mip-tail handling below is for
-+       * images whose layout falls back to linear on its own, which the
-+       * application asked to be optimal.
-+       */
-+      if (pCreateInfo->flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT)
-+         return vk_error(device, VK_ERROR_FEATURE_NOT_PRESENT);
-+
-       force_linear_tile = true;
-    }
- 
-@@ -729,12 +739,6 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -729,12 +729,6 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
        tile_mode = TILE6_LINEAR;
     }
  
@@ -122,7 +105,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
     for (uint32_t i = 0; i < tu6_plane_count(image->vk.format); i++) {
        struct fdl_layout *layout = &image->layout[i];
        enum pipe_format format = tu6_plane_format(image->vk.format, i);
-@@ -816,6 +820,12 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -816,6 +810,12 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
        }
  
        image->total_size = MAX2(image->total_size, layout->size);
@@ -135,7 +118,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
     }
  
     image->max_tile_w_constraint_fdm = ~0;
-@@ -1325,11 +1335,30 @@ static VkSparseImageMemoryRequirements
+@@ -1325,11 +1325,30 @@ static VkSparseImageMemoryRequirements
  tu_fill_sparse_image_memory_reqs(const struct fdl_layout *layout,
                                   VkImageAspectFlags aspects)
  {
@@ -166,7 +149,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
     VkSparseImageMemoryRequirements sparse_memory_reqs = {
        .formatProperties = sparse_format_props,
        .imageMipTailFirstLod = layout->mip_tail_first_lod,
-@@ -1708,6 +1737,9 @@ tu_bind_sparse_image(struct tu_device *device, void *submit,
+@@ -1708,6 +1727,9 @@ tu_bind_sparse_image(struct tu_device *device, void *submit,
     uint32_t bank_shift =
        fdl6_get_bank_shift(&device->physical_device->ubwc_config);
  

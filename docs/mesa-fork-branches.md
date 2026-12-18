@@ -341,47 +341,54 @@ Device gates on that build:
   rebased build returned SUCCESS.  Upstream and the MR branches cannot even
   create the device for this probe (`VK_ERROR_FEATURE_NOT_PRESENT`, the stock
   `sparseResidencyImage2D=0`), so there is no baseline to compare against.
-  Resolved in the next section; the stack was fixed before it was called
-  clean.
+  Resolved in the next section - the probe's expectation was the wrong half -
+  before the stack was called clean.
 
 Logs `results/rebase-8be58d950fd-{build,device,battery}.log`.
 
-## The sparse mismatch was patch 0051's premise, not the probe (2026-12-18)
+## The sparse mismatch: the probe's expectation was wrong, not the driver (2026-12-18)
 
-The `RGBA8_linear_tiling` EXPECT-MISMATCH(create) traced to a contradiction
-inside patch 0051 itself.  `VUID-VkImageCreateInfo-tiling-04121` is verbatim:
-"If tiling is VK_IMAGE_TILING_LINEAR, flags must not contain
-VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT" - sparse residency with linear tiling is
-spec-invalid, so the probe's refuse-expectation is the correct one and 0051's
-premise ("a sparse image may be linear") only holds for images the *driver*
-demotes to linear on its own, not for images the application asked to create
-that way.  Before 0051 the create path already refused
-sparse+LINEAR (FEAT_NOT_PRESENT, `results/probe-0049-sparse-layout-gate.log`);
-0051 removed that refusal by accident while adding the mip-tail handling for
-driver-demoted linear sparse images, and the format query kept refusing the
-combination.
+The `RGBA8_linear_tiling` EXPECT-MISMATCH(create) was first "fixed" by adding
+a create refusal back (`VK_ERROR_FEATURE_NOT_PRESENT` for
+sparse+LINEAR, amended 0051 `3a1f3bbab73`, built as `out/stack-rebase-v2`).
+That was wrong and was reverted the same day: `AGENTS.md` and the
+mesa!47454 review above already answer this.  Danil: a create refusal "is not
+a valid return for vkCreateImage, should be either remove or turn into an
+assert" - the spec lists neither `VK_ERROR_FEATURE_NOT_PRESENT` nor
+`VK_ERROR_FORMAT_NOT_SUPPORTED` - and the adopted mesa!47479 model is that a
+linear sparse image works: whole image in the sparse mip tail, non-standard
+block size.  The rewritten 0051 already implemented exactly that; the probe
+was still expecting the old refuse behaviour.
 
-Fix, amended into 0051 ("tu: keep sparse residency self-consistent",
-`3a1f3bbab73`): `tu_image_init` refuses `VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT`
-when `VK_IMAGE_TILING_LINEAR` was requested (VK_ERROR_FEATURE_NOT_PRESENT),
-and the commit message now says the mip-tail handling is for images the
-layout falls back on its own.  The narrow-width tiled fallback and mutable
-format lists still work as 0051 intends - those images are created OPTIMAL
-and the driver demotes them.
+The correct resolution, now in place:
 
-The stack was re-rebased onto the amended 0051
-(`stack-rebase-final` = `1a2e3a746d3`, tree `cb6d3bf3355`), all 54 patch
-files re-exported (`scripts/dump-patch-stack.py`; only 0051 plus hunk-offset
-lines in 0064/0071/0077 changed), and the patch-only application re-verified
-in `/tmp/opencode/verify-rebase2` (`293d60f076e`, tree matches).  Rebuilt as `out/stack-rebase-v2`
-(sha256 `d98f91576d54def2`, identity `Mesa 27.0.0-devel (git-293d60f076)`);
-`a740-sparse-layout-gate-probe` on it is now 11/11 EXPECT-OK including
-`RGBA8_linear_tiling` (query FMT_NOT_SUPPORTED, create FEAT_NOT_PRESENT),
-`a740-sparse-unbind-probe` passes, and the battery is 22 of 28 (up from 21;
-the 6 not built are the same as before, zero failures).  The other gates hold:
-`a740-gc-mirror-probe` 0 mismatches, extent sweep 23/23,
-`a740-tile-resolve-probe` PASS (144000000 px, 0 mismatches).
+- **Query** keeps refusing sparse+LINEAR (`VK_FORMAT_NOT_SUPPORTED`, a legal
+  result there, and right per `VUID-VkImageCreateInfo-tiling-04121`: the
+  combination is invalid application usage).
+- **Create** does not refuse: a create that arrives anyway succeeds, with the
+  whole image in the mip tail (`fd6_layout.c` puts all of a linear sparse
+  image there; `tu_fill_sparse_image_memory_reqs()` reports the
+  non-standard block shape).  0051's code is unchanged from the first rebase;
+  only its commit message records the VUID-04121 story.
+- **Probe** `RGBA8_linear_tiling` now expects query-refuse + create-SUCCESS;
+  its header describes the mip-tail model instead of the rejected keep-tiled
+  approach.
+
+Final state: 0051 re-amended message-only (`ac64930e572`), stack
+`stack-rebase-final` = `36108457912`, tree `282d28955f9` - the same tree as
+the first rebase, so the stack code never carried the refusal into any
+measurement.  Patch files re-exported, patch-only application re-verified
+(tree match).  Rebuilt as `out/stack-rebase-v3` (sha256 `65733fde81e22438`,
+identity `Mesa 27.0.0-devel (git-3610845791)`): `a740-sparse-layout-gate-probe`
+11/11 (linear case: query FMT_NOT_SUPPORTED, create SUCCESS, imgreq 65536,
+functional bind/fill/readback EXACT), `a740-sparse-unbind-probe` pass,
+battery 22 of 28 with zero failures, mirror 0 mismatches, extent sweep 23/23.
 Logs `results/sparse-fix-{gate,unbind,battery}.log`.
+
+Lesson recorded per AGENTS.md ("reuse the repo before improvising"): the
+answer to the mismatch was already written in this repo's own review section;
+the refusal detour came from reasoning at the spec without checking the
+maintainers' model first.
 
 ## MR rm/tu-generic-clear-a7xx reworked onto 8be58d950fd (2026-12-18)
 

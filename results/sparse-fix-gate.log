@@ -22,8 +22,8 @@ D32S8_8x8              SUCCESS            SUCCESS            SUCCESS            
                          why: depth/stencil never falls back: linear D/S is not supported by HW
 BC1_64x64              SUCCESS            SUCCESS            SUCCESS                  65536 EXPECT-OK
                          why: width0 64 == threshold -> stays tiled
-RGBA8_linear_tiling    SUCCESS            FMT_NOT_SUPPORTED  FEAT_NOT_PRESENT             0 EXPECT-OK
-                         why: sparse residency with LINEAR tiling is invalid usage (VUID-VkImageCreateInfo-tiling-04121): query and create must refuse
+RGBA8_linear_tiling    SUCCESS            FMT_NOT_SUPPORTED  SUCCESS                  65536 EXPECT-OK
+                         why: sparse residency with LINEAR tiling is invalid application usage (VUID-VkImageCreateInfo-tiling-04121) and the format query refuses it, but a create refusal is not a legal VkResult for vkCreateImage: a create that arrives anyway must work, with the whole image in the sparse mip tail and a non-standard block size
 
 === functional: 128x128 RGBA8 sparse bind/fill/readback ===
 create 128x128 sparse: SUCCESS

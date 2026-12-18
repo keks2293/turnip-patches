@@ -21,9 +21,11 @@
  *   - query fixed, create refuses a linear layout: the below-threshold cases
  *     are refused although the query called them supported, which is the
  *     mismatch dEQP-VK.sparse_resources.* then reports as a hard failure;
- *   - query fixed and sparse images kept tiled (the fd6_layout.c guard): the
- *     query and the create agree on every case, and narrow levels go to the
- *     sparse mip tail instead of to a linear layout.
+ *   - query fixed and linear sparse images handled (the fd6_layout.c and
+ *     tu_fill_sparse_image_memory_reqs() changes): the query and the create
+ *     agree on every case, and narrow, demoted or application-linear sparse
+ *     levels go to the sparse mip tail with a non-standard block size instead
+ *     of being bound block by block over a linear layout.
  *
  * Per case the probe prints:
  *   plain  - vkGetPhysicalDeviceImageFormatProperties2 without the sparse flags
@@ -81,7 +83,8 @@ struct sample {
    /* Query and create have to agree with each other and with the advertised
     * sparseResidencyImage2D feature.  VkPhysicalDeviceImageFormatInfo2 carries
     * no extent, so the query cannot know the linear fallback threshold; that is
-    * exactly why the layout code keeps sparse images tiled instead.
+    * exactly why the layout code puts a sparse image that ends up linear whole
+    * into the sparse mip tail instead.
     */
    bool expect_sparse_query_ok;
    bool expect_create_ok;
@@ -187,9 +190,12 @@ main(void)
         VK_IMAGE_TILING_OPTIMAL, true, true,
         "width0 64 == threshold -> stays tiled" },
       { "RGBA8_linear_tiling", VK_FORMAT_R8G8B8A8_UNORM, 64, 64,
-        VK_IMAGE_TILING_LINEAR, false, false,
-        "sparse residency with LINEAR tiling is invalid usage "
-        "(VUID-VkImageCreateInfo-tiling-04121): query and create must refuse" },
+        VK_IMAGE_TILING_LINEAR, false, true,
+        "sparse residency with LINEAR tiling is invalid application usage "
+        "(VUID-VkImageCreateInfo-tiling-04121) and the format query refuses it, "
+        "but a create refusal is not a legal VkResult for vkCreateImage: a create "
+        "that arrives anyway must work, with the whole image in the sparse mip "
+        "tail and a non-standard block size" },
    };
 
    VkApplicationInfo ai = {
