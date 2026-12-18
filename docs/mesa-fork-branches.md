@@ -260,6 +260,8 @@ Logs `results/gc-mirror-{upstream,mr}.log`.
 | `preclear-nonfc` | colour CLEAR `0xFF4080C0`, depth CLEAR 0.5, no draw | colour CLEAR black, depth LOAD, no draw | PASS | PASS |
 | `single-dload` | none; both attachments defined by image clears | one pass: colour CLEAR black, depth LOAD, no draw | PASS | PASS |
 | `one-load-nodraw` | colour CLEAR `0xFF4080C0`, draw z=0.5 | colour CLEAR black, depth LOAD, no draw | FAIL 49152 px | PASS |
+| `one-load-nodraw-depth-barrier` | as `one-load-nodraw` | same, plus a depth barrier `LATE_FRAGMENT_TESTS -> EARLY_FRAGMENT_TESTS`, depth write -> read+write | PASS | PASS |
+| `one-load-nodraw-exec-barrier` | as `one-load-nodraw` | same, plus the barrier with both access masks 0 (execution ordering only) | PASS | PASS |
 
 A first pass that only clears - even a non-fast-clear 0.5 depth clear that
 writes the depth memory - is not enough.  A single pass with no previous render
@@ -267,12 +269,49 @@ pass at all is not enough.  The failing shape needs the first pass to *draw*:
 fragments, not just clear values, are what makes the second pass's generic
 colour clear lose its bottom band.  That points at state a draw establishes
 (LRZ memory/direction, GMEM residency, or the autotuner's view of the pass)
-rather than at the depth value itself.  The mechanism is still unproven; the
-per-pass gate remains the safe workaround, and the second-colour-LOAD variant
-that would separate "any loaded attachment" from "depth LOAD" is not measured
-yet.
+rather than at the depth value itself.
 
-Logs `results/gc-trigger-{upstream,rm,diag-gc-x,rebased}.log`.
+The failing pixels are not garbage: they hold `0xFF4080C0`, the *first* pass's
+clear colour (the same is true of `stale-lrz-tiles` and `clear-load-load`,
+whose bad pixels hold that case's earlier colour).  And any inter-pass barrier
+- even one with both access masks 0, which establishes no memory dependency at
+all - makes the failure disappear on unpatched upstream.  Both facts point at
+the same mechanism: without an ordering dependency between the two passes, the
+driver lets the first pass's tile traffic overlap the second pass's generic
+colour clear, and the bottom band ends up keeping the first pass's content
+instead of the clear value.  The barrier forces the first pass to finish
+first, so the overlap never happens.
+
+## The unordered shape is outside the Specification (2026-12-18)
+
+That mechanism decides the status of the whole quirk.  The Vulkan Specification
+(chapter "Render Passes", note `renderpass-multipassorderingnote`) says:
+
+> There is no implicit ordering between separate render passes, even in the
+> same command buffer, and even when the attachments match. [...]
+> New applications should avoid relying on this ordering until an appropriate
+> barrier is added to the API. [...]
+> Implementations where applications are performing this splitting are
+> encouraged to continue supporting this guarantee [...]
+
+(The implicit subpass dependency the spec does define, from
+`VK_SUBPASS_EXTERNAL` into the first subpass, only exists when there is an
+automatic layout transition away from `initialLayout`, and it releases nothing:
+`srcAccessMask` is 0.)
+
+So `one-load-nodraw` as recorded - two passes, no barrier - has no defined
+result, and upstream's stale band there is not a conformance violation.  With
+the canonical depth barrier the shape is fully defined, and upstream passes it:
+there is no spec-defined failing shape, therefore no valid VK-GL-CTS regression
+case for this quirk can exist.  The per-pass gate in `rm/tu-generic-clear-a7xx`
+is hardening in the unspecified region - it restores the de-facto ordering
+guarantee the note asks implementations to keep providing, which real apps that
+chain passes without barriers do rely on - and the MR description must say so
+instead of claiming a conformance fix.
+
+Logs `results/gc-trigger-{upstream,rm,diag-gc-x,rebased}.log` and
+`results/gc-barrier-{upstream,rm,diag-gc-x,rebased}.log` (the latter with the
+two barrier cases; upstream fails only the three unordered shapes).
 
 ## Release stack rebased onto 8be58d950fd (2026-12-18)
 

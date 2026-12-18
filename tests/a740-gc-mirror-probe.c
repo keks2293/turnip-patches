@@ -177,6 +177,14 @@ struct case_desc {
     * before the first render pass, so the first pass can LOAD without a previous
     * render pass or draw having written them. */
    bool pre_clear;
+   /* Insert a depth-only pipeline barrier between the passes.  The colour
+    * attachment is cleared by the second pass, so it needs no barrier; the
+    * depth LOAD does.  This is the sync a CTS case can use without touching
+    * the colour attachment at all. */
+   bool depth_barrier;
+   /* Same position, but an execution-only barrier (access masks 0).  If this
+    * also masks the bug, no legal inter-pass sync can be a regression gate. */
+   bool exec_barrier;
 };
 
 static const struct draw draw_c1 = {
@@ -585,6 +593,10 @@ static const struct case_desc cases[] = {
    { "one-load-draw", 1024, 1024, rp_one_load, 2, &draw_c5 },
    { "one-load-nodraw", 1024, 1024, rp_one_load_nodraw, 2,
      &want_black },
+   { "one-load-nodraw-depth-barrier", 1024, 1024, rp_one_load_nodraw, 2,
+     &want_black, NULL, false, true, false },
+   { "one-load-nodraw-exec-barrier", 1024, 1024, rp_one_load_nodraw, 2,
+     &want_black, NULL, false, false, true },
    { "two-clear-nodraw", 1024, 1024, rp_two_clear_nodraw, 2, &want_black2 },
    { "mirror-cload-dclear", 1024, 1024, rp_mirror_cload_dclear, 2,
      &want_c1_depth1 },
@@ -1181,8 +1193,32 @@ run_case (struct fixture *fx, const struct case_desc *c)
                            0, 0, NULL, 0, NULL, 2, to_attachment);
    }
 
-   for (unsigned i = 0; i < c->nrps; i++)
+   for (unsigned i = 0; i < c->nrps; i++) {
+      if ((c->depth_barrier || c->exec_barrier) && i > 0) {
+         const VkAccessFlags src = c->depth_barrier
+            ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0;
+         const VkAccessFlags dst = c->depth_barrier
+            ? (VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+               VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
+            : 0;
+         const VkImageMemoryBarrier depth_barrier = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = src,
+            .dstAccessMask = dst,
+            .oldLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = fx.depth,
+            .subresourceRange = { .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
+                                  .levelCount = 1, .layerCount = 1 },
+         };
+         vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                              VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT, 0,
+                              0, NULL, 0, NULL, 1, &depth_barrier);
+      }
       record_renderpass(fx, cb, c, &c->rps[i]);
+   }
    CHECK(vkEndCommandBuffer(cb));
 
    VkSubmitInfo render_submit = {
