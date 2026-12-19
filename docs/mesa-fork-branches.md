@@ -713,7 +713,13 @@ still describe only the first commit and are the owner's to update.
 hoists (release 0025/0026) were comment-synced to the MR text (fixup + autosquash, code
 tokens identical, only the `__LINE__` immediates of `vk_errorf` call sites below shift by
 -2), so fork and MR now carry the same words; the line was rebuilt as
-`out/audit-conformance-44` (identity `git-363c68b596`).
+`out/audit-conformance-44` (identity `git-363c68b596`).  The MR itself was re-cut on the
+owner's instruction after !47617's close: branch `rm/tu-generic-clear-hoists` on the then
+-current `upstream/main` `46414519dbf` (upstream had not touched `tu_clear_blit.cc` since
+the old base, so the cherry-picks are clean and the changed-line set is identical to the
+old branch), commit messages rewritten with the VK pseudocode and Specification quotes,
+built as `out/mr-gc-hoists-v2` (identity `git-4ccb9d8c8f`, rc=0) with
+`a740-clear-attach-route-probe` 64/64 and the clearval probe PASS on it.
 
 ### `0008` generic-clear gate completed spec-conformantly
 
