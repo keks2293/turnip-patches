@@ -18,14 +18,21 @@ Assisted-by: LLM
 
 0051: port mesa!47479 for linear sparse residency.
 
-Relations: applies after 0004 (feature gate lift), 0009, 0014 and 0050.
-Replaces the rejected 0051 export that forced sparse images tiled and
-returned VK_ERROR_FORMAT_NOT_SUPPORTED from vkCreateImage; review of
-mesa!47454 rejected both (an invalid vkCreateImage result and a
-query/create refusal rejecting legal linear sparse images).  This is the
-model of mesa!47479: no create or query refusals, linear sparse images
-live in the sparse mip tail, and the format query gate matches the
-feature gate.
+Waiting: left the release set on 2026-12-19.  mesa!47479 (Danil) carries
+the same answer upstream - the gate lift and the mip-tail layout for
+linear sparse images - so the stack waits for that MR instead of shipping
+a local copy; see patches/waiting-for-mr/README.md.  The sparseResidencyImage2D
+gate lift this file was paired with (the second half of the old 0004)
+left the release the same day.
+
+Relations: as it sat in the release, applied after 0004 (feature gate
+lift), 0009, 0014 and 0050.  Replaces the rejected 0051 export that
+forced sparse images tiled and returned VK_ERROR_FORMAT_NOT_SUPPORTED
+from vkCreateImage; review of mesa!47454 rejected both (an invalid
+vkCreateImage result and a query/create refusal rejecting legal linear
+sparse images).  This is the model of mesa!47479: no create or query
+refusals, linear sparse images live in the sparse mip tail, and the
+format query gate matches the feature gate.
 
 The post-layout assert documents the fdl invariant
 tile_mode == TILE6_3 || mip_tail_first_lod == 0.  The sparse bind assert

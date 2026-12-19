@@ -1,5 +1,23 @@
 0012: _SFLOAT members in the integer UBWC compat classes of fd6_ubwc_compat_mode().
 
+Status: in the release set (`patches/RELEASE-STACK.txt`), restored on
+2026-12-19 by the provisional-drop review. The Mesa commit is
+`tmp-audit-restore` f4a2fb70a8d, line built as `out/audit-conformance-44`
+(identity git-f4a2fb70a8). The restoration gate, all on that line: all
+five vkd3d TYPELESS classes keep UBWC on their lists (memreq list=0x102000
+/ 0x202000 / 0x404000 against the linear 0x100000 / 0x200000 / 0x400000),
+the 90-line vkd3d roundtrip matrix is 90/90 EXACT, and the new clear-value
+probe `tests/a740-ubwc-list-clearval-probe.c` closes the stated risk - a
+clear through a float interpretation decodes to the exact IEEE pattern on
+both clear paths (vkCmdClearColorImage and zero-draw render pass), list
+image against a same-format control. The clear-bandwidth A/B
+`tests/a740-ubwc-clear-bw-bench.c` (1024x1024 R32G32B32A32 list, ABBA at
+the top pstate) prices the kept compression at -64.4% per clear, 7x the
+floor. What was NOT measured: a game or vkd3d-app A/B; the -64.4% is a
+synthetic clear-traffic proxy for the vkd3d gain. The a660 comment in the
+stock code is about the blob's table having no float rows, not about
+hardware; the layout argument does not depend on the blob.
+
 Relations: standalone - edits only fd6_ubwc_compat_mode()
 (src/freedreno/common/freedreno_ubwc.h). Complements 0006 (other rows of
 the same switch) and 0011 (other format families): three edits of one
@@ -58,7 +76,7 @@ Promoted from patches/diag/exp-8-sfloat-int-ubwc-compat.patch
 (04.10.2026). The fast-clear caveat is kept; analysis - docs/analysis.md,
 section 20.5.
 
-Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/common/freedreno_ubwc.h
 +++ b/src/freedreno/common/freedreno_ubwc.h

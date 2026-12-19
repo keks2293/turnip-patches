@@ -30,14 +30,14 @@ import sys
 # carried a few of these patches as several commits (0024, 0053); the file still covers
 # the whole patch either way.
 STACK = [
-    ("0004", ["tu: drop the UBWC gate on sparseResidencyImage2D"]),
+    ("0004", ["tu: move the mutable format-list predicates to tu_formats"]),
     ("0005", ["tu: keep tiling for mutable format lists with uniform swaps"]),
     ("0006", ["0006: the FD6_UBWC_B8G8R8A8_INT type in the compat table of freedreno_ubwc.h."]),
     ("0007", ["0007: TU_FORCE_PROPS - force driver properties from an environment variable."]),
-    ("0008", ["0008: enable QCTDD12766770 on gen2 and gate generic clear per pass"]),
     ("0009", ["tu: keep tiling for mutable NV12, disable only UBWC"]),
     ("0010", ["tu: do not demote a format list for a single-channel swap difference"]),
-    ("0013", ["0013: mark a CCU color clean after buffer->image on A7XX."]),
+    ("0011", ["turnip: add R16 and packed-10-bit rows to the UBWC compat table"]),
+    ("0012", ["turnip: add the _SFLOAT members to the integer UBWC compat classes"]),
     ("0014", ["tu: use the mutable compatibility class when no format list is given"]),
     ("0018", ["0018: reinterpret UBWC-UBWC copies when the device says the storage agrees."]),
     ("0019", ["0019: emit GMEM clear state once per attachment, not once per clear rectangle."]),
@@ -48,7 +48,6 @@ STACK = [
     ("0025", ["0025: hoist generic clear resolve IDs, format and write mask."]),
     ("0026", ["0026: hoist generic clear layer setup."]),
     ("0050", ["tu: name the tiled-layout format-independence question"]),
-    ("0051", ["tu: keep sparse residency self-consistent"]),
     ("0053", ["Charge GMEM for replaying every draw once per tile (tile_replay autotune flag)"]),
     ("0056", ["mode: turn the tile-replay charge on by default"]),
     ("0057", ["mode: credit GMEM only for the destination reads it keeps off memory"]),
@@ -67,8 +66,6 @@ STACK = [
     ("0072", ["turnip: only clean the CCU at end of a command buffer that could have dirtied it"]),
     ("0073", ["turnip: answer a draw-free render pass without the autotuner"]),
     ("0074", ["turnip: drop the samples metric from a pass that cannot earn the credit"]),
-    ("0075", ["tu: do not report an address for a NULL buffer binding"]),
-    ("0077", ["tu: handle a NULL image binding without swapchain info"]),
     ("0080", ["turnip: keep the dynamic framebuffer's tile search"]),
     ("0083", ["turnip: take the autotune render-pass buffers from one chunk per command buffer"]),
     ("0086", ["An unsampled render pass answers from the model, without its history"]),
@@ -180,6 +177,7 @@ def main(argv):
                 "# HOW-TO-APPLY.txt - gives the same tree, and that is the order that is checked.\n")
         f.write("# Everything else is in a subdirectory: patches/candidate/ (measured, in no\n"
                 "# release), patches/dropped/ (retired by the 2026-12-19 audit, in no recipe),\n"
+                "# patches/waiting-for-mr/ (waiting on an upstream MR, in no recipe),\n"
                 "# patches/diag/ (instrumented builds) and patches/armada/ (the image patches).\n"
                 "# The map of all of it, with the apply constraint measured on the base, is\n"
                 "# patches/INDEX.md.\n")

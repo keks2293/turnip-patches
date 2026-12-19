@@ -1,6 +1,18 @@
 0023: narrow the dirty-state reset after vkCmdExecuteCommands().
 
-Status: candidate patch. Source change is in the a740-opt worktree
+Status: dropped, re-measured on the 2026-12-19 audit line and the drop
+stands. The re-measurement, on `tmp-audit-drop` 571db2b26dd vs a build
+carrying this patch alone (`out/var-0023`): `a740-secondary-dirty-probe`
+RESULT: PASS, and the secondary workload of `tests/a740-candidates-bench`
+in ABBA at the top pstate prices the change at -0.9% gpu_ns with a 313 ns
+run-to-run floor - inside the floor, the report verdict "same", with the
+CPU medians mixed across rounds. That reproduces the original "no stable
+win" on the new line, so under the restore criterion (a measured GPU/CPU
+acceleration or expense reduction without compromises) there is nothing
+to restore. The safety gaps in the Validation plan below (suspend/resume
+secondaries, tessellation state) are therefore moot, not repaired.
+
+Source change is in the a740-opt worktree
 (/tmp/opencode/mesa27-a740-opt, branch a740-opt, base commit 9e0858afd0b,
 commit 9b2b1975879). A clean candidate driver was built in podman
 (build/ccache under /tmp, -j2) and persisted in out/secondary-dirty-0023/.

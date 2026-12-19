@@ -54,11 +54,11 @@ Rollback:
 
     git apply -R patches/0024-turnip-hoist-store-sync-batch.patch
 
-Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_clear_blit.cc
 +++ b/src/freedreno/vulkan/tu_clear_blit.cc
-@@ -6096,7 +6096,7 @@ tu_load_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -6063,7 +6063,7 @@ tu_load_gmem_attachment(struct tu_cmd_buffer *cmd,
  TU_GENX(tu_load_gmem_attachment);
  
  template <chip CHIP>
@@ -67,7 +67,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  tu_emit_gmem_store_sync(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
  {
     /* sync GMEM writes with CACHE. */
-@@ -6319,6 +6319,58 @@ tu_attachment_store_mismatched_mutability(struct tu_cmd_buffer *cmd, uint32_t a,
+@@ -6286,6 +6286,58 @@ tu_attachment_store_mismatched_mutability(struct tu_cmd_buffer *cmd, uint32_t a,
     return dst_iview->view.is_mutable != src_iview->view.is_mutable;
  }
  
@@ -126,7 +126,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  /* Choose the GMEM layout (use the CCU space or not) based on whether the
   * current attachments will need.  This has to happen at vkBeginRenderPass()
   * time because tu_attachment_store_unaligned() looks at the image views, which
-@@ -6491,7 +6543,8 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -6458,7 +6510,8 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
                           uint32_t layers,
                           uint32_t layer_mask,
                           bool per_layer_render_area,
@@ -136,7 +136,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  {
     struct tu_render_pass_attachment *dst = &cmd->state.pass->attachments[a];
     const struct tu_image_view *dst_iview = cmd->state.attachments[a];
-@@ -6506,8 +6559,6 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -6473,8 +6526,6 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
        return;
  
     bool unaligned = tu_attachment_store_unaligned(cmd, a);
@@ -145,7 +145,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  
     /* D32_SFLOAT_S8_UINT is quite special format: it has two planes,
      * one for depth and other for stencil. When resolving a MSAA
-@@ -6517,20 +6568,10 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -6484,20 +6535,10 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
        src->format == VK_FORMAT_D32_SFLOAT_S8_UINT &&
        dst->format == VK_FORMAT_S8_UINT;
  
@@ -167,7 +167,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  
     bool fast_path_conditional = use_fast_path && cmd->state.pass->has_fdm;
  
-@@ -6643,9 +6684,11 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -6610,9 +6651,11 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
  
        /* The GMEM writes and GMEM load/clear blits are the same for every
         * layer, so wait for them once before the layer loop instead of once
@@ -181,7 +181,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  
        for_each_layer (i, layer_mask, layers) {
           if (per_layer_render_area) {
-@@ -6704,6 +6747,9 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -6671,6 +6714,9 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
     trace_end_gmem_store(&cmd->rp_trace, cs);
  }
  TU_GENX(tu_store_gmem_attachment);

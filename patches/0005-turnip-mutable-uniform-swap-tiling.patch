@@ -15,7 +15,7 @@ tu_image_init()).
 Relations: standalone; 0010 extends tu6_format_list_swaps_are_uniform(),
 and 0014 puts the compatibility class in front of these predicates.
 
-Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_formats.cc
 +++ b/src/freedreno/vulkan/tu_formats.cc

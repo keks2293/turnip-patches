@@ -56,6 +56,10 @@ gcc -O2 -Wall -o /out/a740-image-clear-ranges-probe a740-image-clear-ranges-prob
 gcc -O2 -Wall -o /out/a740-depth-clear-mips-probe a740-depth-clear-mips-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-sparse-layout-gate-probe a740-sparse-layout-gate-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-lrz-tile-probe a740-lrz-tile-probe.c -lvulkan
+# The UBWC compat-list clear-value gate (restored 0011/0012, 2026-12-19): a clear through
+# both transfer and render-pass paths must land the exact format value on a format-list
+# image that keeps UBWC metadata.
+gcc -O2 -Wall -o /out/a740-ubwc-list-clearval-probe a740-ubwc-list-clearval-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-rp-bench a740-rp-bench.c -lvulkan
 # A secondary command buffer begun with pInheritanceInfo = NULL: the spec allows
 # it, and tu_BeginCommandBuffer reads the struct for every secondary behind an
@@ -113,5 +117,6 @@ ls -l /out/rp6-vkd3d-sparse-test /out/a740-copy-mutable-probe \
       /out/a740-image-clear-ranges-probe \
       /out/a740-depth-clear-mips-probe /out/a740-sparse-layout-gate-probe \
       /out/a740-lrz-tile-probe /out/a740-rp-bench /out/a740-tile-resolve-probe \
+      /out/a740-ubwc-list-clearval-probe \
       /out/a740-many-cb-bench /out/a740-preempt-probe /out/a740-nv12-bench \
       /out/a740-region-record-bench

@@ -1893,8 +1893,15 @@ static void probe_ubwc_class(VkDevice dev, VkQueue q, VkCommandPool pool, const 
         vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                              0, 0, NULL, 0, NULL, 1, &warm);
         vkCmdCopyBufferToImage(cb, fb, im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bic);
+        /* The barrier into the readback must declare the read it makes
+         * available: vkCmdCopyImageToBuffer reads with VK_ACCESS_TRANSFER_READ,
+         * and a barrier whose dstAccessMask is 0 creates only an execution
+         * dependency - the fill's visibility to the readback would be
+         * undefined (the Specification's memory-dependency rule, and
+         * AGENTS.md "Probes and defences stay inside the Specification"). */
         VkImageMemoryBarrier to_src = { .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
                                         .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                                        .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
                                         .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                         .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                         .image = im, .subresourceRange = full };

@@ -68,6 +68,18 @@
  *    per-pass gate (use the blit clear in any pass that loads an attachment)
  *    keeps all eleven cases green while the clear-family prices stay where
  *    they were.  These three cases are the regression gate for that gate.
+ *
+ * STATUS (2026-12-19): the three failing cases above chain render passes with
+ * no barrier between them, and the Specification defines no ordering between
+ * separate render passes (renderpass-multipassorderingnote): their results
+ * were undefined, so upstream "failing" them was not a conformance violation
+ * (docs/mesa-fork-branches.md, "The unordered shape is outside the
+ * Specification"; AGENTS.md, "Probes and defences stay inside the
+ * Specification").  The probe now records a full execution+memory ordering
+ * barrier between consecutive passes, so every case's result is defined and
+ * every case can gate.  The unordered-versus-barriered comparison that is the
+ * evidence for the per-pass gate hardening lives in tests/a740-gc-mirror-probe.c
+ * and results/gc-{trigger,barrier}-*.log, not in this file's verdict.
  */
 
 #include <stdbool.h>
@@ -910,6 +922,58 @@ record_renderpass (struct fixture *fx, VkCommandBuffer cb,
    vkDestroyFramebuffer(fx->dev, fb, NULL);
 }
 
+/* Between two passes of one case: full execution and memory ordering, so a
+ * chained case has a result the Specification defines.  Without it there is no
+ * implicit ordering between separate render passes
+ * (renderpass-multipassorderingnote) and the case's outcome is undefined -
+ * an implementation may not produce it and has not violated anything.
+ */
+static void
+pass_order_barrier (struct fixture *fx, VkCommandBuffer cb)
+{
+   const VkImageMemoryBarrier b[2] = {
+      [0] =
+         {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_MEMORY_READ_BIT |
+                             VK_ACCESS_MEMORY_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT |
+                             VK_ACCESS_MEMORY_WRITE_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = fx->color,
+            .subresourceRange = {
+               .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+               .levelCount = 1,
+               .layerCount = 1,
+            },
+         },
+      [1] =
+         {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_MEMORY_READ_BIT |
+                             VK_ACCESS_MEMORY_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT |
+                             VK_ACCESS_MEMORY_WRITE_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = fx->depth,
+            .subresourceRange = {
+               .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
+               .levelCount = 1,
+               .layerCount = 1,
+            },
+         },
+   };
+   vkCmdPipelineBarrier (cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0,
+                         NULL, 2, b);
+}
+
 static bool
 run_case (struct fixture *fx, const struct case_desc *c)
 {
@@ -971,8 +1035,11 @@ run_case (struct fixture *fx, const struct case_desc *c)
                            NULL, 2, to_undefined);
    }
 
-   for (unsigned i = 0; i < c->nrps; i++)
+   for (unsigned i = 0; i < c->nrps; i++) {
+      if (i)
+         pass_order_barrier(fx, cb);
       record_renderpass(fx, cb, c, &c->rps[i]);
+   }
    CHECK(vkEndCommandBuffer(cb));
 
    VkSubmitInfo render_submit = {

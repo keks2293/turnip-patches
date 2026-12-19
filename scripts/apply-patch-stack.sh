@@ -13,8 +13,8 @@
 # `---` or `diff --git` line, so the `Relations:` line and the measured numbers in a patch
 # header stay in the history instead of only in the file.
 #
-# The order on the command line is the order applied, which matters: 0010 requires 0005,
-# 0014 needs 0013 for its content check (its header, and patches/INDEX.md).
+# The order on the command line is the order applied, which matters: 0010 requires 0005
+# (its header, and patches/INDEX.md).
 # Fails on the first patch that does not apply cleanly, leaving the tree at the last good
 # commit, because a fuzzily applied patch is a tree nobody else can reproduce: re-run that
 # one patch by hand with -3way only after reading why it conflicts.

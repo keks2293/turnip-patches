@@ -20,9 +20,9 @@ does not affect explicit lists.
 The earlier export also used this class to make the format query refuse
 the sparse+mutable combination that 0004 refused.  Both refusals were
 rejected in the mesa!47454 review and are absent under the mesa!47479
-model (0051), so 0014 only changes tu_image_init().
+model, so 0014 only changes tu_image_init().
 
-Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_formats.cc
 +++ b/src/freedreno/vulkan/tu_formats.cc

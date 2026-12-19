@@ -29,11 +29,11 @@ files 0036, 0041, 0037 and 0068 applied after `patches/RELEASE-STACK.txt` onto
 Mesa 27.0.0-devel adb5358d556 reproduce the tree that built 27.0.0-devel-p67, in
 both the stack order and the sorted order.
 
-Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_clear_blit.cc
 +++ b/src/freedreno/vulkan/tu_clear_blit.cc
-@@ -4005,36 +4005,43 @@ tu_TransitionImageLayoutEXT(VkDevice device,
+@@ -3975,36 +3975,43 @@ tu_TransitionImageLayoutEXT(VkDevice device,
  }
  
  template <chip CHIP>
@@ -98,7 +98,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  
     while (blocks) {
        uint32_t src_x = (src_va & 63) / block_size;
-@@ -4050,8 +4057,30 @@ copy_buffer(struct tu_cmd_buffer *cmd,
+@@ -4020,8 +4027,30 @@ copy_buffer(struct tu_cmd_buffer *cmd,
        dst_va += width * block_size;
        blocks -= width;
     }
@@ -130,7 +130,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  }
  
  template <chip CHIP>
-@@ -4090,10 +4119,21 @@ tu_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
+@@ -4060,10 +4089,21 @@ tu_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
     for (unsigned i = 0; i < pCopyBufferInfo->regionCount; ++i) {
        const VkBufferCopy2 *region = &pCopyBufferInfo->pRegions[i];
        total_size += region->size;

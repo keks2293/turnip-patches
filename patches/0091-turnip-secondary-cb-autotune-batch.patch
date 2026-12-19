@@ -34,7 +34,7 @@ Generated-by: LLM
 Evidence: results/secondary-cb-autotune-0091.log
 Source base: fc650e50e8 (release-27.0.0-p78).  Built as git-9954a71159.
 
-Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc

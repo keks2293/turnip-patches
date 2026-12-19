@@ -109,6 +109,34 @@ split because the Android and release stacks apply them to a different base,
 but a fork branch carries them as one commit: the pair is a
 remove-and-replace of the same check, not two changes.
 
+Update 2026-12-19: the local sparse copy left the release set entirely. `0051`
+(the local port of mesa!47479) moved to `patches/waiting-for-mr/` - Danil's MR
+carries the same answer upstream, and a duplicate would have to be re-resolved
+at every rebase - and the `sparseResidencyImage2D` gate lift that was the first
+half of the old `0004` left with it. `0004` keeps its number in the release as
+the pure predicate move (`tu: move the mutable format-list predicates to
+tu_formats`), which `0005`/`0010`/`0014`/`0064` build on; its `Relations:` and
+the `Relations:` lines of `0009`/`0014`/`0050` were updated to match. The
+release line is 42 commits above `8be58d950fd` (head `571db2b26dd`); all 42
+exported files apply in sorted order to the tree the branch carries. Update
+later the same day: the provisional-drop review restored `0011` and `0012`
+(measured UBWC compat rows; see `docs/release.md` "The 44-patch line"), so the
+ship line is now `tmp-audit-restore` at `f4a2fb70a8d`, 44 commits above the
+same base, and `patches/RELEASE-STACK.txt` lists the 44 files. The stack
+ships without the sparse change until mesa!47479 merges; then the upstream
+version replaces the waiting file and the number is retired for good
+(`patches/waiting-for-mr/README.md`). The three documented generic-clear failures
+(`stale-lrz-tiles`, `clear-load-load`, `one-load-nodraw`, 49152 px each,
+`results/audit-conformance-43-lrz-tile.log`) are the undefined unordered
+shapes of the section above, not conformance failures. Per
+`AGENTS.md` ("Probes and defences stay inside the Specification")
+`tests/a740-lrz-tile-probe.c` now records a full ordering barrier between
+consecutive passes, so every case has a defined result: the 42-patch line is
+`PROBE-PASS: 0 expectation mismatch(es)`, 16/16
+(`results/audit-conformance-42-lrz-tile.log`). The unordered-versus-barriered
+comparison remains the hardening evidence in
+`results/gc-{trigger,barrier}-*.log` for `rm/tu-generic-clear-a7xx`.
+
 The four sparse patches are this repository's own (author `keks2293`), so they can
 be submitted under Mesa's MIT license. They were exported against `adb5358d556` and
 apply without fuzz onto `a2307d8`; that is what `git apply --check` reported for

@@ -6,11 +6,15 @@ exact binary that produced the log referenced in its notes.
 
 ## What goes into a release
 
-The current release working set is the 47 files of `patches/RELEASE-STACK.txt` after the
-2026-12-19 patch audit; the 16 files retired from the release and candidate sets are kept as
-records in `patches/dropped/` (see its `README.md`) and are in no recipe or bundle.  The last
-published release remains `27.0.0-devel-p65`; the reduced 47-patch line has been rebuilt and
-probed on the device, not yet released.  The table below is the packaging contract.
+The current release working set is the 44 files of `patches/RELEASE-STACK.txt` after the
+2026-12-19 patch audit, the conformance drop of 0008, 0013, 0075 and 0077, the move of
+`0051` (the local port of mesa!47479, whose gate lift left the release the same day as the
+gate half of `0004`) to `patches/waiting-for-mr/`, and the same-day restoration of 0011 and
+0012 (see "The 44-patch line" below); the 18 files retired from the release and
+candidate sets are kept as records in `patches/dropped/` (see its `README.md`) and are in no
+recipe or bundle.  The last published release remains `27.0.0-devel-p65`; the reduced
+44-patch line is rebuilt and probed on the device, not yet released.  The table below is the
+packaging contract.
 
 | asset | contents |
 |---|---|
@@ -21,9 +25,98 @@ Naming follows the Vulkan driver releases people are used to comparing against
 (`Turnip_v27.0.0-R2.zip` and friends). The tag carries the Mesa version and the
 patch level: `27.0.0-devel-p14`.
 
+### The 42-patch line, probed on the device (2026-12-19)
+
+Built from `tmp-audit-drop` @ `571db2b26dd` (base `8be58d950fd`) into
+`out/audit-conformance-42`, `.so` `fa019ce15989da357037ff42d0f3742763dd33090bee17aa2ebc1ed3471ad55d`,
+identity read back `git-571db2b26d`. Probes, one workload at a time:
+
+- `a740-lrz-tile-probe`: `PROBE-PASS`, 16/16 (`results/audit-conformance-42-lrz-tile.log`).
+  The probe changed the same day: it used to chain render passes with no barrier
+  between them, and the Specification defines no ordering there
+  (`renderpass-multipassorderingnote`), so its three "failing" cases
+  (`stale-lrz-tiles`, `clear-load-load`, `one-load-nodraw`) had undefined
+  results and were not evidence of anything. It now records a full ordering
+  barrier between passes (`AGENTS.md`, "Probes and defences stay inside the
+  Specification"); the unordered-versus-barriered comparison stays in
+  `results/gc-{trigger,barrier}-*.log` as the hardening evidence for
+  `rm/tu-generic-clear-a7xx`.
+- `a740-clear-attach-route-probe`: `RESULT: PASS` (64/64,
+  `results/audit-conformance-42-clear-attach-route.log`).
+- `a740-secondary-dirty-probe`: `RESULT: PASS`
+  (`results/audit-conformance-42-secondary-dirty.log`).
+- `rp6-vkd3d-sparse-test`: 90/90 roundtrip lines EXACT, 0 MISMATCH
+  (`results/audit-conformance-42-vkd3d-matrix-fixedbarrier.log`). An earlier
+  same-day run of the old probe version showed 18 MISMATCH lines and briefly
+  looked like an upstream change; it was a probe error - the barrier into the
+  readback declared `dstAccessMask=0`, so the fill's visibility to the readback
+  was undefined. Upstream `f44daa52b38` fails the same lines with the old probe
+  and passes them with the fixed one; a flipped build excluding `7a43431e65f`
+  was ruled out on the way (`results/gc-flip-off-vkd3d-matrix.log` and the
+  header of each log). The 0013 drop stands: its failing shapes are the
+  missing-barrier ones, per `docs/analysis.md` §21.10-21.11.
+- `dEQP-VK.sparse_resources.*`: 2144 Pass / 0 Fail / 17258 NotSupported
+  (`results/raw/cts-audit-42-sparse-*`). This is the no-sparse baseline: the
+  line no longer carries the gate lift or the sparse answer, so the sparse
+  cases are NotSupported. The previously measured 6332 Pass with the sparse
+  change in the line is the history of that work; the ~4188-case delta returns
+  when mesa!47479 is in the base. Zero failures in both states.
+
+Not run on this line: the CTS curated 953-case list, the game A/B, the
+clear-family benchmarks. Those are release gates and belong to the release
+procedure below, not to this status note.
+
 Do not ship a stripped `.so` as the primary asset: the point of publishing a
 devel build is that a bug report can be turned into a stack trace. Stripping
 saves 1.5 MB of 11 MB and costs the symbols.
+
+### The 44-patch line, probed on the device (2026-12-19)
+
+The 42-patch line above plus 0011 (`c276623bae7`) and 0012 (`f4a2fb70a8d`),
+restored by the same day's provisional-drop review on branch
+`tmp-audit-restore` (head `f4a2fb70a8d`, base `8be58d950fd`). Built into
+`out/audit-conformance-44`, `.so` sha256
+`63ce0ae7adb96176d809...`, identity read back `git-f4a2fb70a8`. The bundle is
+reproducible from the patch files: `scripts/apply-patch-stack.sh` over
+`patches/RELEASE-STACK.txt` lays the 44 files onto the base and lands the
+identical tree (`92c5d9fc18c`).
+
+The restoration criterion was a measured GPU/CPU win without conformance or
+correctness compromise. Both halves hold:
+
+- Correctness: the vkd3d roundtrip matrix verdict set is identical to the
+  42-line's - same EXACT lines, 0 MISMATCH
+  (`results/audit-conformance-44-vkd3d-matrix.log`, diffed against
+  `results/audit-conformance-42-vkd3d-matrix-fixedbarrier.log`). The new
+  clear-value gate `tests/a740-ubwc-list-clearval-probe.c` closes the stated
+  fast-clear-metadata risk of keeping UBWC on a list: both clear paths
+  (`vkCmdClearColorImage` and zero-draw render pass) land the exact format
+  value on every case class, on this line (PASS 5/5) and on the no-patch line
+  (PASS 5/5, control). `a740-format-list-base-probe` EXACT, `a740-copy-mutable-probe`
+  0 FAIL / 0 SKIP; the full probe battery on the pre-restore build of the same
+  two patches (`results/var-ubwc-battery.log`) had no regression - the two
+  red entries there (`a740-sparse-layout-gate-probe` vkCreateDevice,
+  `a740-sparse-unbind-probe` segfault) fail identically on the 42-line and
+  predate these patches.
+- Measured win: `tests/a740-ubwc-clear-bw-bench.c`, ABBA via
+  `scripts/run-ab-bench.sh` at the top pstate, base vs the same two patches:
+  -64.4% per 1024x1024 R32G32B32A32 list clear (0012's TYPELESS classes) and
+  -33.6% per 4096x4096 R16 list clear (0011), 6.95x and 4.17x the run-to-run
+  floor, all runs comparable
+  (`results/raw/bench/ubwc-bw-case0b-*`, `results/raw/bench/ubwc-bw-case1-4096-*`).
+  The memreq rows attribute each win to its own class list
+  (`list=0x102000/0x82000` with the patches against linear without).
+
+Not measured: any game or vkd3d-app A/B. The bench is a synthetic
+clear-traffic proxy for the vkd3d gain, labelled as such everywhere it is
+quoted; the -64.4%/-33.6% figures price clear traffic only, not a frame.
+
+The same review re-measured the two other provisional drops and both drops
+stand: 0023 (-0.9% gpu_ns, inside a 313 ns floor, verdict "same" -
+`results/raw/bench/sec-dirty-0023-*`) and 0052 (RD census packet-identical
+between base and patch-only build on this line; the flip branch the patch
+optimises is not executed by the vehicle - see the patch header in
+`patches/dropped/`).
 
 ## What qualifies a change
 
@@ -35,10 +128,12 @@ One condition: **no compromise**. A change that buys one of the four by spending
 not a ship - faster on the CPU and slower in wall time, or smaller in packets and slower on the GPU,
 stays in `patches/candidate/` with both numbers in its header.
 
-The rule changed three verdicts on 2026-12-09:
+The rule changed three verdicts on 2026-12-09; the first two were later reversed by the
+2026-12-19 conformance drop (the calls are invalid usage, not spec gaps, so 0075 and 0077
+are retired in `patches/dropped/`):
 
-* 0075 (sparse unbind NULL deref) qualifies as a bug fix: no measured cost at all.
-* 0077 (`vkBindImageMemory2` to `VK_NULL_HANDLE` dereferences a NULL swapchain) qualifies the same way:
+* 0075 (sparse unbind NULL deref) was rated a bug fix: no measured cost at all.
+* 0077 (`vkBindImageMemory2` to `VK_NULL_HANDLE` dereferences a NULL swapchain) was rated the same way:
   a client that unbinds a sparse image stops dying, and an unbind records no packets.
 * A cost smaller than its own noise floor is not a change. The image-create CPU family from the same
   sweep - the recomputed component swizzle, the throwaway `tu_image` behind

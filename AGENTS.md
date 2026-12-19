@@ -18,6 +18,24 @@ mesa!47454 (see `docs/mesa-fork-branches.md`, "The sparse residency review").
   reject a combination the create path handles differently.
 - Fix the implementation so the legal case works; do not shrink the API.
 
+## Probes and defences stay inside the Specification
+
+- A probe's PASS/FAIL verdict may only rest on shapes whose result the
+  Specification defines. A shape with an undefined result - two render passes
+  with no barrier between them (`renderpass-multipassorderingnote`), a NULL
+  binding, an invalid `vkCreateImage` input - may be measured for information,
+  clearly labelled, but must never gate the probe: a driver "failing" such a
+  shape has violated nothing, so its failure is not evidence of a bug.
+- To call something a bug, first cite the legal shape and the spec text that
+  defines its outcome. No legal shape, no bug.
+- A patch must not defend against what the Specification forbids or leaves
+  undefined: no guards on missing barriers, no refusal of invalid bindings, no
+  device quirk whose necessity rests on an unspecified shape. If such
+  hardening is kept anyway (as `rm/tu-generic-clear-a7xx` is, explicitly), it
+  must be described as hardening in the unspecified region - restoring a
+  de-facto guarantee - never as a conformance fix, and it must not be priced
+  or gated on undefined-shape probes.
+
 ## Evidence and claims
 
 - A number is evidence only for the change you isolated. In !47454 the 962

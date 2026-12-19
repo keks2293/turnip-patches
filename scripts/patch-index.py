@@ -16,9 +16,8 @@ is the failure mode that had already happened twice (a `patches/dropped/` direct
 
 The apply test answers one question per patch: does it apply cleanly onto a clean tree at
 --base, and if not, which is the earliest prefix of the release order it does apply onto.
-That is a structural fact about the diff (context lines), not the semantic relation: 0014's
-content check needs 0013 at run time and applies without it, so the `Relations:` column
-stays in the table and the computed column is labelled for what it is.
+That is a structural fact about the diff (context lines), not the semantic relation, so the
+`Relations:` column stays in the table and the computed column is labelled for what it is.
 
 The order used for the prefix test is patches/RELEASE-STACK.txt, which is the order the
 bundle applies them in (docs/release.md).
@@ -272,8 +271,16 @@ SHIPPED = ("README.md", "patches/", "docs/release.md", "docs/measurements.md",
 # the pattern accepts a variant directory so those two are recognised as withdrawn too.
 DELETED_PATCHES = {"0035", "0043", "0049", "0901", "0903"}
 # Retired to patches/dropped/ by the 2026-12-19 audit: kept as records, in no recipe.
-DROPPED_PATCHES = {"0011", "0012", "0015", "0016", "0017", "0023", "0034", "0038",
-                   "0040", "0042", "0045", "0046", "0052", "0061", "0065", "0070"}
+# 0011 and 0012 were retired with the audit and restored the same day by the
+# provisional-drop review (measured clear-traffic win, no conformance delta);
+# they are back in patches/ and out of this set.
+DROPPED_PATCHES = {"0008", "0013", "0015", "0016", "0017", "0023",
+                   "0034", "0038", "0040", "0042", "0045", "0046", "0052", "0061",
+                   "0065", "0070", "0075", "0077"}
+# Moved to patches/waiting-for-mr/ on 2026-12-19 while an upstream MR carries the same
+# change: 0051 is the local port of mesa!47479 (Danil) and left the release set the
+# same day; the number stays reserved until that MR merges.
+WAITING_PATCHES = {"0051"}
 DELETED_RE = re.compile(r"patches/(?:[a-z]+/)?(\d{4})-")
 # Paths quoted out of other projects' repositories (patches/PATCHES.md cites ROCKNIX and
 # batocera trees, the armada trio quotes ROCKNIX's package layout).
@@ -317,8 +324,10 @@ def dead_links():
             if os.path.exists(os.path.join(REPO, path)):
                 continue
             m = DELETED_RE.match(path)
-            if m and (m.group(1) in DELETED_PATCHES or m.group(1) in DROPPED_PATCHES):
-                bad.append((rel, path, "names a deleted or dropped patch file, a documented gap"))
+            if m and (m.group(1) in DELETED_PATCHES or m.group(1) in DROPPED_PATCHES
+                      or m.group(1) in WAITING_PATCHES):
+                bad.append((rel, path, "names a deleted, dropped or MR-waiting patch file, "
+                                       "a documented gap"))
             elif os.path.basename(os.path.dirname(path)) in EXTERNAL_TREE_DIRS:
                 bad.append((rel, path, "a path in another project's tree"))
             elif not subprocess.run(["git", "ls-files", "--error-unmatch", path],
@@ -378,6 +387,8 @@ def build(facts, lint, tested):
                      if f.endswith(".patch"))
     dropped = sorted(f for f in os.listdir(os.path.join(REPO, "patches", "dropped"))
                      if f.endswith(".patch"))
+    waiting = sorted(f for f in os.listdir(os.path.join(REPO, "patches", "waiting-for-mr"))
+                     if f.endswith(".patch"))
     # Imports are counted here so that a reader can see the difference between the two kinds of
     # file name under patches/: ours, and somebody else's kept for re-diffing.
     external = sorted(os.path.relpath(os.path.join(root, f), os.path.join(REPO, "patches"))
@@ -404,6 +415,9 @@ def build(facts, lint, tested):
                  f"\n- `patches/dropped/` ({len(dropped)}) - retired from the release and candidate"
                  "\n  sets by the 2026-12-19 audit; kept as records, applied by no recipe:"
                  "\n  `patches/dropped/README.md`."
+                 f"\n- `patches/waiting-for-mr/` ({len(waiting)}) - waiting on an upstream MR that"
+                 "\n  carries the same change; kept as records, applied by no recipe:"
+                 "\n  `patches/waiting-for-mr/README.md`."
                  f"\n- `patches/diag/` ({len(diag)}) - instrumented builds that prove a hypothesis or"
                  "\n  price a mechanism. Index and verdicts: `patches/diag/README.md`."
                  f"\n- `patches/armada/` ({len(image)}) - device-image patches, substituted into the"
@@ -430,11 +444,9 @@ def build(facts, lint, tested):
         lines.append("`applies onto the base` is computed by `git apply --check` in a clean tree:"
                      "\n`yes` means nothing else is needed, `after `00NN` names the last patch of the"
                      "\nrelease prefix whose context the hunks fit into. That is a fact about hunks."
-                     "\nIt is not the relation a patch needs at run time, which no apply test can see:"
-                     "\n0014's byte-exactness check reads the CCU clean state 0013 establishes, and"
-                     "\n0051 ships as one file because its three halves were measured apart and 962"
-                     "\nsparse cases fail without the layout half. Both are stated in the headers, and"
-                     "\nthe `numbers its own header names` column points at them.")
+                     "\nIt is not the relation a patch needs at run time, which no apply test can see;"
+                     "\nthat relation is stated in each header's `Relations:` line, and the"
+                     "\n`numbers its own header names` column points at it.")
         lines.append("")
     strict = [b for b in lint if b[3] == "strict"]
     if strict:
@@ -503,6 +515,14 @@ def build(facts, lint, tested):
                  " of them need nothing beyond a prefix of the release set, and the one marked"
                  " `not on this base` needs its hunks redone.")
     lines.append("")
+    lines += table(rows_for(waiting, "waiting-for-mr",
+                            lambda named, written, rel: rel or "—"),
+                   "Waiting for an upstream MR (in no release)",
+                   ["patch", "what it does", "relations and the MR it waits for", "evidence"])
+    lines.append("A waiting file is a change an upstream MR carries too; the stack waits for that"
+                 " MR instead of shipping a local copy. When the MR merges, the upstream version"
+                 " replaces the file and the number is retired for good.")
+    lines.append("")
     lines += table(rows_for(android, "android",
                             lambda named, written, rel: written + (
                                 f"; {rel}" if rel else "")),
@@ -514,7 +534,7 @@ def build(facts, lint, tested):
     lines.append("Diagnostic and image patches are indexed where they are explained:"
                  " `patches/diag/README.md` (what each probe isolates and what it answered)"
                  " and `patches/PATCHES.md` (where the four image patches come from).")
-    used = sorted(int(n[:4]) for n in names + cand + dropped if n[:4].isdigit())
+    used = sorted(int(n[:4]) for n in names + cand + dropped + waiting if n[:4].isdigit())
     nxt = used[-1] + 1 if used else 1
     lines += ["", "## Numbering", "",
               "The `00NN` numbers are this repository's queue, not upstream's: a commit in the mesa",
@@ -546,8 +566,23 @@ def build(facts, lint, tested):
               "  `patches/android/0902`, which is upstream cross-build fixes only, stays.",
               "- The 2026-12-19 audit retired 16 files to `patches/dropped/`: 0011, 0012, 0015, 0016,",
               "  0017, 0023 and 0061 from the release set, and 0034, 0038, 0040, 0042, 0045, 0046,",
-              "  0052, 0065 and 0070 from the candidates. They are records, in no recipe; the reason",
-              "  for each is in `patches/dropped/README.md`.",
+              "  0052, 0065 and 0070 from the candidates. A second pass the same day dropped 0008,",
+              "  0013, 0075 and 0077 from the release set: 0008's device quirk was unproven on gen2",
+              "  and its gate only hardened a shape outside the Specification, 0013 hardened a missing",
+              "  barrier, and 0075/0077 guarded invalid NULL-memory binds. All are records, in no",
+              "  recipe; the reason for each is in `patches/dropped/README.md`.",
+               "- The 2026-12-19 provisional-drop review restored `0011` and `0012` to the release",
+               "  set (the line is 44 commits, `tmp-audit-restore`): measured -64.4% and -33.6% per",
+               "  clear on the kept UBWC lists, a 90/90 EXACT matrix, and the new",
+               "  `tests/a740-ubwc-list-clearval-probe.c` closes the fast-clear-metadata risk. The",
+               "  same review re-measured 0023 (-0.9%, inside a 313 ns floor) and 0052 (packet-",
+               "  identical streams on the current line); both drops stand.",
+              "- `0051` moved to `patches/waiting-for-mr/` on 2026-12-19: mesa!47479 (Danil)",
+              "  carries the same sparse answer upstream, and the stack waits for that MR instead",
+              "  of shipping a local port; the number stays reserved until it merges. The",
+              "  sparseResidencyImage2D gate half of `0004` left the release set the same day and",
+              "  has no file of its own; `0004` stays in the release as the pure predicate move,",
+              "  and `patches/waiting-for-mr/README.md` records both.",
               f"- The next free number is `{nxt:04d}` (the highest in use, `{used[-1]:04d}`).",
               "",
               "`patches/diag/` numbers are a separate series and may repeat a release number -",

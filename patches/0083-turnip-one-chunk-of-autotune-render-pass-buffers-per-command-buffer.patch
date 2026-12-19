@@ -24,7 +24,7 @@ identical but for the autotune metric addresses.  The neighbours move by -18 ns
 (renderpass) and -33 ns (renderpass_dynamic); the other kinds are flat.  CTS 953 smoke
 cases unchanged, probe battery 27 of 27.
 
-Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc

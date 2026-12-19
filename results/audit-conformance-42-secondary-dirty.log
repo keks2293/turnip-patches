@@ -1,0 +1,8 @@
+# a740-secondary-dirty-probe, 2026-12-19, 42-patch audit line git-571db2b26d (out/audit-conformance-42).
+device: Turnip Adreno (TM) 740 (vendor 0x5143, chip_id 0x43050a01)
+graphics/left: got=0xff0000ff expected=0xff0000ff => PASS
+graphics/right: got=0xffff0000 expected=0xffff0000 => PASS
+graphics/corner: got=0xff000000 expected=0xff000000 => PASS
+compute/set-a: bad=0 => PASS
+compute/set-b: bad=0 => PASS
+RESULT: PASS

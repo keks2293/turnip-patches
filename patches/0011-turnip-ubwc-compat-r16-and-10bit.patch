@@ -1,5 +1,20 @@
 0011: rows for single-channel 16-bit and packed 10-bit in fd6_ubwc_compat_mode().
 
+Status: in the release set (`patches/RELEASE-STACK.txt`), restored on
+2026-12-19 by the provisional-drop review. The Mesa commits are
+`tmp-audit-restore` c276623bae7 (0011) and f4a2fb70a8d (0012), line built
+as `out/audit-conformance-44` (identity git-f4a2fb70a8). The restoration
+gate, all on that line: the CEIL probe lists keep UBWC (R16_TYPELESS
+0x82000, R16_UINT 0x82000, R10G10B10A2_TYPELESS 0x102000), the 90-line
+vkd3d roundtrip matrix is 90/90 EXACT, the new clear-value probe
+`tests/a740-ubwc-list-clearval-probe.c` passes both clear paths on the
+R16_UNORM and packed-10-bit cases, and the clear-bandwidth A/B
+`tests/a740-ubwc-clear-bw-bench.c` (4096x4096 R16 list, ABBA at the top
+pstate) prices the kept compression at -33.6% per clear, 4.2x the floor.
+The -64.4% figure on the same vehicle belongs to 0012's TYPELESS classes.
+What was NOT measured: a game or vkd3d-app A/B; the -33.6% is a synthetic
+clear-traffic proxy for the vkd3d gain.
+
 Why. The stock fd6_ubwc_compat_mode() (src/freedreno/common/freedreno_ubwc.h)
 has 28 formats with a non-empty case, and among them there is neither a
 single-channel 16-bit one nor a packed 10-bit one. Any format list into
@@ -69,7 +84,7 @@ without conflicts. The A/B is isolated: git apply -R changes exactly 3
 log lines (repeat 04.10.2026: results/test-stack.log vs
 results/test-0011.log).
 
-Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/common/freedreno_ubwc.h
 +++ b/src/freedreno/common/freedreno_ubwc.h

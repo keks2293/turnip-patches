@@ -61,6 +61,25 @@ scripts/tile-resolve-gate.sh now covers the same hazard (78 192 640 000 pixel ch
 Evidence: results/rp-lrz-flip-packet-census.log, results/rp-bench-vehicle.log section [5],
 docs/a740-code-audit-2026-12-01.md 8 (L-1), 12.4 and 12.15
 
+Re-measured on the 2026-12-19 audit line, and the drop stands. On
+`tmp-audit-drop` 571db2b26dd vs a build carrying this patch alone
+(`out/var-0052`, .so 9b559f55b81ca48c): tests/a740-lrz-tile-probe is
+16/16 PROBE-PASS (the probe's former failures were undefined unordered
+shapes, since fixed in the probe), and the RD census
+(scripts/run-lrz-tile-census.sh, cffdump, both arms) shows a delta of
+exactly zero - the two command streams are packet-identical (2329 opcodes,
+CP_COND_REG_EXEC 178/178, CP_REG_TEST 73/73, CP_EVENT_WRITE7 694/694,
+28 LRZ flips per arm), because on the current line the per-tile flip
+branch this patch optimises is not executed by the census vehicle at all:
+tu7_set_pred_bit is a CP_REG_TEST and the base emits none from
+tu_lrz_before_tiles/before_tile in this workload. Together with the null
+GPU A/B above, neither leg of the criterion (measured acceleration or
+expense reduction) holds on the current line. Two script bugs surfaced on
+the way and are fixed in scripts/run-lrz-tile-census.sh: it removed the
+dump directory without recreating it (every FD_RD_DUMP gzopen failed with
+ENOENT and the census read zeros), and its default RNN_PATH pointed at a
+dead /tmp worktree.
+
 Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
 Independent of 0050 and 0051: it touches tu_lrz.cc, tu_lrz.h and tu_common.h,
 which neither of them edits.

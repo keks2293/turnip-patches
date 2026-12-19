@@ -44,6 +44,9 @@ run_one() {
    local label="$1" icd="$2"
    local dumpdir="$DUMPROOT-$label"
    rm -rf "$dumpdir"
+   # The driver gzopens into FD_RD_DUMP_PATH without creating it; a missing
+   # directory makes every dump fail with ENOENT and the census reads zeros.
+   mkdir -p "$dumpdir"
 
    echo "== $label: $icd"
    env -u VK_ICD_FILENAMES \

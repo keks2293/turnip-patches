@@ -1,44 +1,32 @@
-tu: drop the UBWC gate on sparseResidencyImage2D
+tu: move the mutable format-list predicates to tu_formats
 
-The gate checked whether UBWC metadata depends on the format, which says
-nothing about sparse support: ubwc_possible() rejects SPARSE_RESIDENCY,
-so a sparse image is never compressed.  The property is false on a7xx
-gen2 only, where the feature was missing.  Make the feature follow
-has_sparse_prr.
-
-Also move the mutable format-list predicates to tu_formats for later
-patches to reuse.
+The R8G8 reinterpretation demotion, the format-list swap check and the
+R8G8 block-size helpers answer questions about mutable format lists,
+and the format-list patches that follow need them next to
+tu6_mutable_format_list_ubwc_compatible().  Move them from tu_image.cc
+to tu_formats.cc, export the two that callers outside the file need as
+tu6_*, and keep their behaviour identical.
 
 Assisted-by: LLM
 
 ---
 
-0004: lift the sparseResidencyImage2D gate; move the mutable format-list
-predicates into tu_formats so 0005/0010/0014 can use them.
+0004: move the mutable format-list predicates into tu_formats so
+0005/0010/0014 can use them.  A pure move: no behaviour change.
 
 Relations: standalone.  0005 and 0010 build on the moved predicates,
-0014 adds the no-list compatibility class next to them, and 0051 carries
-linear sparse residency on top of the lifted gate.
+0014 adds the no-list compatibility class next to them.
 
-Replaces the earlier export that also refused sparse linear creates and
-queries.  Review of mesa!47454 rejected those refusals: a linear sparse
-image is valid and is described by mesa!47479 (see 0051), so the gate is
-the only feature change here.
+The earlier export of this number also lifted the sparseResidencyImage2D
+gate.  That half left the release set on 2026-12-19: mesa!47479 (Danil)
+carries the gate lift and the answer for linear sparse images, and the
+local stack waits for that MR instead of shipping its own copy; see
+patches/waiting-for-mr/README.md.  The create and query refusals of
+mesa!47454 stay rejected (docs/mesa-fork-branches.md, "The sparse
+residency review").
 
-Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
---- a/src/freedreno/vulkan/tu_device.cc
-+++ b/src/freedreno/vulkan/tu_device.cc
-@@ -499,8 +499,7 @@ tu_get_features(struct tu_physical_device *pdevice,
-    features->shaderInt16 = true;
-    features->sparseBinding = pdevice->has_sparse;
-    features->sparseResidencyBuffer = pdevice->has_sparse_prr;
--   features->sparseResidencyImage2D = pdevice->has_sparse_prr &&
--      pdevice->info->props.ubwc_all_formats_compatible;
-+   features->sparseResidencyImage2D = pdevice->has_sparse_prr;
-    features->sparseResidency2Samples = features->sparseResidencyImage2D;
-    features->sparseResidency4Samples = features->sparseResidencyImage2D;
-    features->sparseResidency8Samples = features->sparseResidencyImage2D;
 --- a/src/freedreno/vulkan/tu_formats.cc
 +++ b/src/freedreno/vulkan/tu_formats.cc
 @@ -97,6 +97,70 @@ tu6_mutable_format_list_ubwc_compatible(const struct fd_dev_info *info,
