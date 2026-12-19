@@ -37,19 +37,13 @@ STACK = [
     ("0008", ["0008: enable QCTDD12766770 on gen2 and gate generic clear per pass"]),
     ("0009", ["tu: keep tiling for mutable NV12, disable only UBWC"]),
     ("0010", ["tu: do not demote a format list for a single-channel swap difference"]),
-    ("0011", ["0011: rows for single-channel 16-bit and packed 10-bit in fd6_ubwc_compat_mode()."]),
-    ("0012", ["0012: _SFLOAT members in the integer UBWC compat classes of fd6_ubwc_compat_mode()."]),
     ("0013", ["0013: mark a CCU color clean after buffer->image on A7XX."]),
     ("0014", ["tu: use the mutable compatibility class when no format list is given"]),
-    ("0015", ["0015: clear A7XX CCU invalidates already performed by tu_init_hw() from pending."]),
-    ("0016", ["0016: use destination image mutability in copy-image swapped-format check."]),
-    ("0017", ["0017: use destination image mutability in copy-image UBWC reinterpretation."]),
     ("0018", ["0018: reinterpret UBWC-UBWC copies when the device says the storage agrees."]),
     ("0019", ["0019: emit GMEM clear state once per attachment, not once per clear rectangle."]),
     ("0020", ["0020: hoist GMEM store sync out of the layer loop."]),
     ("0021", ["0021: hoist GMEM clear resolve-group IDs out of the rect/layer loops."]),
     ("0022", ["0022: batch unaligned image-to-buffer copies when the pitch is 64-byte aligned."]),
-    ("0023", ["0023: narrow the dirty-state reset after vkCmdExecuteCommands()."]),
     ("0024", ["0024: hoist the GMEM store sync across attachments."]),
     ("0025", ["0025: hoist generic clear resolve IDs, format and write mask."]),
     ("0026", ["0026: hoist generic clear layer setup."]),
@@ -61,7 +55,6 @@ STACK = [
     ("0058", ["mode: turn the RMW credit on by default"]),
     ("0059", ["mode: let the bandwidth estimator decide a render pass of fewer than five draws"]),
     ("0060", ["mode: decide render passes of fewer than five draws by default"]),
-    ("0061", ["tile: drop the tile-end wait by default"]),
     ("0048", ["Hoist layer-invariant setup out of the MSAA slow GMEM store loop."]),
     ("0062", ["Defer the slow GMEM store CCU clean for simple multi-layer stores."]),
     ("0064", ["tu: include the image format in mutable format-list queries"]),
@@ -175,7 +168,8 @@ def main(argv):
     # The bundle follows this list, not a glob. patches/*.patch is the release set today, but
     # the list is the authority: it is the order the ship commits sit in, it is what a bundle
     # is checked against, and a glob would silently include a candidate dropped into the
-    # directory. Candidates live in patches/candidate/, diagnostics in patches/diag/.
+    # directory. Candidates live in patches/candidate/, diagnostics in patches/diag/, and the
+    # 2026-12-19 audit's retired files in patches/dropped/.
     order = "%s/RELEASE-STACK.txt" % pdir
     with open(order, "w", encoding="utf-8") as f:
         f.write("# The release set, in the order the commits sit in the ship line, onto Mesa\n"
@@ -185,9 +179,10 @@ def main(argv):
         f.write("# carries exactly these files. Applying them in sorted file order - the loop in\n"
                 "# HOW-TO-APPLY.txt - gives the same tree, and that is the order that is checked.\n")
         f.write("# Everything else is in a subdirectory: patches/candidate/ (measured, in no\n"
-                "# release), patches/diag/ (instrumented builds) and patches/armada/ (the image\n"
-                "# patches). The map of all of it, with the apply constraint measured on the base,\n"
-                "# is patches/INDEX.md.\n")
+                "# release), patches/dropped/ (retired by the 2026-12-19 audit, in no recipe),\n"
+                "# patches/diag/ (instrumented builds) and patches/armada/ (the image patches).\n"
+                "# The map of all of it, with the apply constraint measured on the base, is\n"
+                "# patches/INDEX.md.\n")
         for name in stack_list:
             f.write(name + "\n")
     print("%s/RELEASE-STACK.txt  %d entries" % (pdir, len(stack_list)))

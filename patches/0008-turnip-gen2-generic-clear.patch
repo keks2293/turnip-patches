@@ -19,10 +19,18 @@ cases one-load-nodraw, clear-load-load and stale-lrz-tiles pin it.  A pass
 may therefore use the generic clear only when no attachment is loaded - the
 all-clears shape two-clear-nodraw proves correct on this device - and passes
 that load keep the cp_blit clears.  pass->generic_clear replaces the device
-flag at four sites: the gmem clear emission, the sysmem clear emission, the
-tu7_emit_subpass_clear call and the in-pass vkCmdClearAttachments route, plus
-tu_render_pass_cond_config, which loses the conditional load/store analysis
-in the same case upstream loses it device-wide.  Clears outside a render pass
+flag at every generic clear decision the render pass owns: the gmem clear
+emission, the sysmem clear emission, the tu7_emit_subpass_clear call, the
+in-pass vkCmdClearAttachments route and the BLIT_EVENT_STORE_AND_CLEAR store
+path in tu_emit_blit, plus tu_render_pass_cond_config, which loses the
+conditional load/store analysis in the same case upstream loses it
+device-wide.  A dynamic-rendering-inheritance secondary cannot know its
+primary's load ops at record time (VkCommandBufferInheritanceRenderingInfo
+carries formats, not load ops, and the secondary may be executed in any
+compatible render pass), so tu_setup_dynamic_inheritance sets generic_clear
+to false explicitly and keeps the legacy path.  Both paths implement the
+same Vulkan clear semantics; the gate only chooses the hardware path.
+Clears outside a render pass (vkCmdClear*Image, render pass scope outside)
 keep the device-wide flag, where most of the measured win lives.
 
 Measured: the gate over the ungated line costs nothing (ABBA 7 rounds at
@@ -51,6 +59,9 @@ only QCTDD12766770 because has_generic_clear is in the base.
 
 Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
+Gate completed on 2026-12-19: the store path follows pass->generic_clear and
+dynamic-inheritance secondaries set it to false explicitly.
+
 --- a/src/freedreno/common/freedreno_devices.py
 +++ b/src/freedreno/common/freedreno_devices.py
 @@ -859,6 +859,7 @@ a7xx_gen2 = GPUProps(
@@ -72,6 +83,20 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
         /* Both having predication and not knowing layout could be solved
          * by cs patching, which is exactly what prop driver is doing.
          * We don't implement it because we don't expect a reasonable impact.
+@@ -5659,9 +5659,12 @@ tu_emit_blit(struct tu_cmd_buffer *cmd,
+    /* BLIT_EVENT_STORE_AND_CLEAR would presumably swallow the
+     * BLIT_EVENT_CLEAR at the start of a renderpass, and be more efficient.
+     */
++   /* This is inside a render pass: obey the per-pass generic clear gate
++    * instead of the device-wide image-clear flag used outside render passes.
++    */
+    if (blit_event_type == BLIT_EVENT_STORE && clear_value &&
+        attachment->clear_mask &&
+-       use_generic_clear_for_image_clear(cmd, iview->image)) {
++       cmd->state.pass->generic_clear) {
+       blit_event_type = BLIT_EVENT_STORE_AND_CLEAR;
+ 
+       enum pipe_format format = vk_format_to_pipe_format(attachment->format);
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
 @@ -7062,7 +7062,7 @@ tu_emit_subpass_begin_gmem(struct tu_cmd_buffer *cmd, struct tu_resolve_group *r
@@ -104,16 +129,21 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  
 --- a/src/freedreno/vulkan/tu_pass.cc
 +++ b/src/freedreno/vulkan/tu_pass.cc
-@@ -622,10 +622,25 @@ static void
+@@ -622,10 +622,30 @@ static void
  tu_render_pass_cond_config(struct tu_device *device,
                             struct tu_render_pass *pass)
  {
-+   /* DIAGNOSTIC ONLY (exp-19): decide the generic clear per pass.  On this
-+    * device (a7xx_gen2) the generic colour clear loses the bottom band of the
-+    * image exactly when the same pass also resolves a depth LOAD
-+    * (results/lrz-stale-clear-probe.log), on stock code with the device-table
-+    * flag set, so a pass that loads anything must clear the old way.  Passes
-+    * that only clear keep the generic clear.
++   /* Decide the generic clear per pass.  On a7xx_gen2 the generic colour
++    * clear loses the bottom 48 rows of the image when the pass that clears
++    * also loads an attachment, so a pass that loads anything clears the old
++    * way.  Passes that only clear keep the generic clear.  Every generic
++    * clear the render pass owns consults pass->generic_clear: the gmem and
++    * sysmem load-op clears, subpass clear, the in-pass vkCmdClearAttachments
++    * route and the BLIT_EVENT_STORE_AND_CLEAR store path.  Clears outside a
++    * render pass (vkCmdClear*Image) are not part of a pass and keep the
++    * device-wide flag.  A dynamic-rendering-inheritance secondary does not
++    * know its primary's load ops at record time, so it keeps the old path
++    * explicitly (see tu_setup_dynamic_inheritance).
 +    */
 +   bool generic_clear = device->physical_device->info->props.has_generic_clear;
 +   for (uint32_t i = 0; i < pass->attachment_count; i++) {
@@ -131,6 +161,22 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
        return;
  
     for (uint32_t i = 0; i < pass->attachment_count; i++) {
+@@ -1958,6 +1978,15 @@ tu_setup_dynamic_inheritance(struct tu_cmd_buffer *cmd_buffer,
+       vk_find_struct_const(info->pNext, CUSTOM_RESOLVE_CREATE_INFO_EXT);
+    bool custom_resolve = crc_info && crc_info->customResolve;
+ 
++   /* A secondary with dynamic rendering inheritance is recorded without the
++    * primary's load/store ops (VkCommandBufferInheritanceRenderingInfo carries
++    * formats, not load ops) and the same secondary may be executed in any
++    * compatible render pass, so it cannot use the per-pass generic clear gate
++    * decided in tu_render_pass_cond_config().  Keep the legacy clear path
++    * explicitly rather than relying on a zeroed field.
++    */
++   pass->generic_clear = false;
++
+    pass->subpass_count = 1;
+    pass->attachments = cmd_buffer->dynamic_rp_attachments;
+    pass->fragment_density_map.attachment = VK_ATTACHMENT_UNUSED;
 --- a/src/freedreno/vulkan/tu_pass.h
 +++ b/src/freedreno/vulkan/tu_pass.h
 @@ -164,6 +164,10 @@ struct tu_render_pass

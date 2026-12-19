@@ -2,8 +2,12 @@
 
 Relations: standalone - one hunk at the tail of tu_copy_buffer_to_image()
 (src/freedreno/vulkan/tu_clear_blit.cc), no other file touched. It does not
-depend on 0004-0012 and does not change what they decide: it only fixes the
-visibility of the writes they already produce.
+depend on 0004-0012 and does not change what they decide: it adds a pending
+CCU color clean that makes the writes visible to a later blit reader even
+when the application omitted a dependency, and coalesces the clean into the
+next natural flush point.  The shapes with the barrier Vulkan requires
+already pass on stock; what this buys is robustness against a missing
+barrier plus the packet count below.
 
 Why. On A7XX the writes of CP_BLIT land in the CCU, and nothing in the public
 copy commands makes them visible to a later reader:
@@ -32,8 +36,8 @@ memory. Shader readers are already covered by the barrier rules
 blit reader is the one case that is not.
 
 Why this form and not the others (all measured, tests/rp6-vkd3d-sparse-test.c,
-94 checks, driver built from the 0001-0012 stack; the matrix is in
-results/test-b2isync-{0..15}.log, analysis in docs/analysis.md
+94 checks, driver built from the historical pre-audit 0001-0012 stack; the
+matrix is in results/test-b2isync-{0..15}.log, analysis in docs/analysis.md
 section 21.11):
 
   form                                   result          cost
@@ -106,7 +110,13 @@ Not covered, deliberately:
     if constexpr (CHIP >= A7XX), so nothing is emitted for older chips.
 
 No regressions: the same binary passes all 94 checks, and the patch adds no
-command to any submit that does not already end in a flush point.
+command to any submit that does not already end in a flush point.  On the
+legal shapes with the required barrier, stock passes as well
+(results/b2i-ccu-clean-0013.log): the probe mismatches above are sequences
+without a dependency between the copy and the blit reader.  The change is
+therefore a robustness fix for applications missing that barrier, not a fix
+for a sequence Vulkan orders correctly; its other product is the packet
+count (one clean at a natural flush point instead of per-copy WFI/events).
 
 Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 

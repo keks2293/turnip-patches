@@ -136,7 +136,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
              extent.width, extent.height, pass->sysmem_bandwidth_per_pixel, pass->gmem_bandwidth_per_pixel,
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -9128,6 +9128,55 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+@@ -9077,6 +9077,55 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
     /* Fill draw stats for autotuner */
     rp->drawcall_count++;
  
@@ -218,7 +218,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
      * to:
 --- a/src/freedreno/vulkan/tu_util.cc
 +++ b/src/freedreno/vulkan/tu_util.cc
-@@ -64,6 +64,7 @@ static const struct debug_control tu_debug_options[] = {
+@@ -63,6 +63,7 @@ static const struct debug_control tu_debug_options[] = {
     { "no_samples_skip", TU_DEBUG_NO_SAMPLES_SKIP },
     { "no_unsampled_fast", TU_DEBUG_NO_UNSAMPLED_FAST },
     { "no_pipeline_draw_state", TU_DEBUG_NO_PIPELINE_DRAW_STATE },
@@ -228,7 +228,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  
 --- a/src/freedreno/vulkan/tu_util.h
 +++ b/src/freedreno/vulkan/tu_util.h
-@@ -99,6 +99,12 @@ enum tu_debug_flags : uint64_t
+@@ -98,6 +98,12 @@ enum tu_debug_flags : uint64_t
      * 0087 packed it into the pipeline.  The way back from the packed block in tu_cmd_buffer.cc.
      */
     TU_DEBUG_NO_PIPELINE_DRAW_STATE     = BITFIELD64_BIT(45),

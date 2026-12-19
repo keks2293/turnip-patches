@@ -1,6 +1,6 @@
 Price the pieces the per-submit AMBLE hoist leaves in the prologue.
 
-patches/candidate/0065-turnip-bin-ambles-per-submit.patch moves the two
+patches/dropped/0065-turnip-bin-ambles-per-submit.patch moves the two
 BIN_PREAMBLE_AMBLE_TYPE registrations out of tu_init_hw() into one entry at the head of
 every submit. On a 64-command-buffer submit that removes 126 CP_SET_AMBLE and 61
 CP_THREAD_CONTROL and changes gpu_ns by +1.98% or -1.16%, depending on whether the buffers
@@ -29,7 +29,7 @@ banks can be programmed without a CP_SET_THREAD_BOTH, since the only arm that re
                       extracted into tu_emit_switch_ambles() so it can run once per thread
 
 Diagnostic only: never part of a release tree. Applies on top of
-patches/candidate/0065-turnip-bin-ambles-per-submit.patch; used by
+patches/dropped/0065-turnip-bin-ambles-per-submit.patch; used by
 results/rp-many-cb-amble-hoist.log.
 ---
 diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc

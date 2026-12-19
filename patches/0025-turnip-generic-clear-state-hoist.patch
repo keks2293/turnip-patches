@@ -1,10 +1,10 @@
 0025: hoist generic clear resolve IDs, format and write mask.
 
-Status: candidate patch. Source change is in the a740-opt worktree
+Status: in the release set (`patches/RELEASE-STACK.txt`). The source change
+was originally in the a740-opt worktree
 (/tmp/opencode/mesa27-a740-opt, branch a740-opt, base commit c855f09aab3,
-commit 64c0737ea71). A clean candidate driver was built in podman
-(build/ccache under /tmp, -j2) and persisted in out/generic-clear-0025/.
-Not part of the released 27.0.0-devel-p14 stack (0001-0014).
+commit 64c0737ea71). A clean driver was built in podman (build/ccache under
+/tmp, -j2) and persisted in out/generic-clear-0025/.
 
 Relations: mirrors 0021, which hoists the same state in the non-generic
 GMEM clear path. 0025 targets tu_clear_attachments_generic() and the

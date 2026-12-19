@@ -165,7 +165,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
     if (config.test(mod_flag::PREEMPT_OPTIMIZE) && history.preempt_optimize.is_latency_sensitive()) {
 --- a/src/freedreno/vulkan/tu_util.cc
 +++ b/src/freedreno/vulkan/tu_util.cc
-@@ -61,6 +61,7 @@ static const struct debug_control tu_debug_options[] = {
+@@ -60,6 +60,7 @@ static const struct debug_control tu_debug_options[] = {
     { "no_lrz_memo", TU_DEBUG_NO_LRZ_MEMO },
     { "no_eocb_clean", TU_DEBUG_NO_EOCB_CLEAN },
     { "no_zero_draw_fast", TU_DEBUG_NO_ZERO_DRAW_FAST },
@@ -175,7 +175,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  
 --- a/src/freedreno/vulkan/tu_util.h
 +++ b/src/freedreno/vulkan/tu_util.h
-@@ -85,6 +85,11 @@ enum tu_debug_flags : uint64_t
+@@ -84,6 +84,11 @@ enum tu_debug_flags : uint64_t
      * from the answer the render pass gives for itself in tu_autotune.cc.
      */
     TU_DEBUG_NO_ZERO_DRAW_FAST         = BITFIELD64_BIT(42),

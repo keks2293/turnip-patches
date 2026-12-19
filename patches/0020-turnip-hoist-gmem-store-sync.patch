@@ -1,10 +1,10 @@
 0020: hoist GMEM store sync out of the layer loop.
 
-Status: candidate patch. Source change is in the a740-opt worktree
+Status: in the release set (`patches/RELEASE-STACK.txt`). The source change
+was originally in the a740-opt worktree
 (/tmp/opencode/mesa27-a740-opt, branch a740-opt, base commit 81d8f1baf8d). A
-clean candidate driver was built in podman (build/ccache under /tmp, -j2) and
-persisted in out/storesync-0020/. Not part of the released 27.0.0-devel-p14
-stack (0001-0014).
+clean driver was built in podman (build/ccache under /tmp, -j2) and
+persisted in out/storesync-0020/.
 
 Relations: standalone - tu_store_gmem_attachment() and store_cp_blit()
 (src/freedreno/vulkan/tu_clear_blit.cc). Stacks on 0019 without a textual
@@ -45,7 +45,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
 
 --- a/src/freedreno/vulkan/tu_clear_blit.cc
 +++ b/src/freedreno/vulkan/tu_clear_blit.cc
-@@ -6049,6 +6049,22 @@ tu_load_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -6052,6 +6052,22 @@ tu_load_gmem_attachment(struct tu_cmd_buffer *cmd,
  }
  TU_GENX(tu_load_gmem_attachment);
  
@@ -68,7 +68,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  template <chip CHIP>
  static void
  store_cp_blit(struct tu_cmd_buffer *cmd,
-@@ -6061,7 +6077,8 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
+@@ -6064,7 +6080,8 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
                enum pipe_format dst_format,
                uint32_t layer,
                uint32_t gmem_offset,
@@ -78,7 +78,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  {
     const struct fdl6_view *dst_fdl_view = tu_image_view_fdl_view(dst_iview, separate_stencil);
  
-@@ -6122,16 +6139,8 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
+@@ -6125,16 +6142,8 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
                     TPL1_A2D_SRC_TEXTURE_BASE(CHIP, .qword = va),
                     TPL1_A2D_SRC_TEXTURE_PITCH(CHIP, .pitch = cmd->state.tiling->tile0.width * cpp));
  
@@ -97,7 +97,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  
     r2d_run(cmd, cs);
  
-@@ -6586,6 +6595,12 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -6589,6 +6598,12 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
           }
        }
  
@@ -110,7 +110,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
        for_each_layer (i, layer_mask, layers) {
           if (per_layer_render_area) {
              const VkRect2D *render_area = &cmd->state.render_areas[i];
-@@ -6622,11 +6637,13 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -6625,11 +6640,13 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
           }
           if (store_common) {
              store_cp_blit<CHIP>(cmd, cs, src_iview, dst_iview, src->samples, false, src_format,

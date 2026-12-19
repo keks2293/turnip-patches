@@ -52,11 +52,11 @@ frame hashes are unchanged at render areas 1, 225 and 899.
 Evidence: results/region-hoists-p67.log
 
 Source base: release-27.0.0-p66 with 0036, 0041 and 0037 applied.  This file
-replaces candidate/0034 and candidate/0040: each was written against a different
-snapshot of tu_clear_blit.cc and the two do not fit the same tree, which is why
-both paths are re-exported here as one change.  Those two files stay in
-patches/candidate/ as the record of the original exports and must not be applied
-with this one.
+replaces the dropped candidates 0034 and 0040 (records in
+`patches/dropped/`): each was written against a different snapshot of
+tu_clear_blit.cc and the two do not fit the same tree, which is why both
+paths are re-exported here as one change.  Those two files must not be
+applied with this one.
 
 Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 

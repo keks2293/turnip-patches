@@ -271,7 +271,10 @@ SHIPPED = ("README.md", "patches/", "docs/release.md", "docs/measurements.md",
 # 0901 and 0903 are the withdrawn Android gralloc import (docs/a740-safety-review-2026-12-07.md);
 # the pattern accepts a variant directory so those two are recognised as withdrawn too.
 DELETED_PATCHES = {"0035", "0043", "0049", "0901", "0903"}
-DELETED_RE = re.compile(r"patches/(?:[a-z]+/)?\d{4}-")
+# Retired to patches/dropped/ by the 2026-12-19 audit: kept as records, in no recipe.
+DROPPED_PATCHES = {"0011", "0012", "0015", "0016", "0017", "0023", "0034", "0038",
+                   "0040", "0042", "0045", "0046", "0052", "0061", "0065", "0070"}
+DELETED_RE = re.compile(r"patches/(?:[a-z]+/)?(\d{4})-")
 # Paths quoted out of other projects' repositories (patches/PATCHES.md cites ROCKNIX and
 # batocera trees, the armada trio quotes ROCKNIX's package layout).
 EXTERNAL_TREE_DIRS = {"SM8550", "SM8750", "mesa3d"}
@@ -295,8 +298,12 @@ def dead_links():
     for root, dirs, files in os.walk(os.path.join(REPO, "patches")):
         dirs[:] = [d for d in dirs if not d.startswith(".")]
         for f in files:
+            rel = os.path.relpath(os.path.join(root, f), REPO)
+            # Retired patch headers are archived verbatim with their old paths.
+            if rel.startswith("patches/dropped/") and f.endswith(".patch"):
+                continue
             if f.endswith(".md") or f.endswith(".patch"):
-                targets.append(os.path.relpath(os.path.join(root, f), REPO))
+                targets.append(rel)
     for root, dirs, files in os.walk(os.path.join(REPO, "docs")):
         dirs[:] = [d for d in dirs if not d.startswith(".")]
         for f in files:
@@ -309,8 +316,9 @@ def dead_links():
                 continue      # a family of files, or a gitignored full run log
             if os.path.exists(os.path.join(REPO, path)):
                 continue
-            if DELETED_RE.match(path) and re.search(r"\d{4}", path).group() in DELETED_PATCHES:
-                bad.append((rel, path, "names a deleted patch file, a documented gap"))
+            m = DELETED_RE.match(path)
+            if m and (m.group(1) in DELETED_PATCHES or m.group(1) in DROPPED_PATCHES):
+                bad.append((rel, path, "names a deleted or dropped patch file, a documented gap"))
             elif os.path.basename(os.path.dirname(path)) in EXTERNAL_TREE_DIRS:
                 bad.append((rel, path, "a path in another project's tree"))
             elif not subprocess.run(["git", "ls-files", "--error-unmatch", path],
@@ -368,6 +376,8 @@ def build(facts, lint, tested):
                    if f.endswith(".patch"))
     android = sorted(f for f in os.listdir(os.path.join(REPO, "patches", "android"))
                      if f.endswith(".patch"))
+    dropped = sorted(f for f in os.listdir(os.path.join(REPO, "patches", "dropped"))
+                     if f.endswith(".patch"))
     # Imports are counted here so that a reader can see the difference between the two kinds of
     # file name under patches/: ours, and somebody else's kept for re-diffing.
     external = sorted(os.path.relpath(os.path.join(root, f), os.path.join(REPO, "patches"))
@@ -391,6 +401,9 @@ def build(facts, lint, tested):
     lines.append(f"- `patches/*.patch` ({len(names)}) - the release set, applied in the order of"
                  "\n  `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries."
                  f"\n- `patches/candidate/` ({len(cand)}) - measured, not shipped, in no release."
+                 f"\n- `patches/dropped/` ({len(dropped)}) - retired from the release and candidate"
+                 "\n  sets by the 2026-12-19 audit; kept as records, applied by no recipe:"
+                 "\n  `patches/dropped/README.md`."
                  f"\n- `patches/diag/` ({len(diag)}) - instrumented builds that prove a hypothesis or"
                  "\n  price a mechanism. Index and verdicts: `patches/diag/README.md`."
                  f"\n- `patches/armada/` ({len(image)}) - device-image patches, substituted into the"
@@ -501,7 +514,7 @@ def build(facts, lint, tested):
     lines.append("Diagnostic and image patches are indexed where they are explained:"
                  " `patches/diag/README.md` (what each probe isolates and what it answered)"
                  " and `patches/PATCHES.md` (where the four image patches come from).")
-    used = sorted(int(n[:4]) for n in names + cand if n[:4].isdigit())
+    used = sorted(int(n[:4]) for n in names + cand + dropped if n[:4].isdigit())
     nxt = used[-1] + 1 if used else 1
     lines += ["", "## Numbering", "",
               "The `00NN` numbers are this repository's queue, not upstream's: a commit in the mesa",
@@ -531,6 +544,10 @@ def build(facts, lint, tested):
               "  checks. They were built into `27.0.0-devel-android-p67` and withdrawn from the",
               "  recipes on 2026-12-07: no measured difference (docs/a740-safety-review-2026-12-07.md).",
               "  `patches/android/0902`, which is upstream cross-build fixes only, stays.",
+              "- The 2026-12-19 audit retired 16 files to `patches/dropped/`: 0011, 0012, 0015, 0016,",
+              "  0017, 0023 and 0061 from the release set, and 0034, 0038, 0040, 0042, 0045, 0046,",
+              "  0052, 0065 and 0070 from the candidates. They are records, in no recipe; the reason",
+              "  for each is in `patches/dropped/README.md`.",
               f"- The next free number is `{nxt:04d}` (the highest in use, `{used[-1]:04d}`).",
               "",
               "`patches/diag/` numbers are a separate series and may repeat a release number -",

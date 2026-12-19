@@ -1,10 +1,10 @@
 0021: hoist GMEM clear resolve-group IDs out of the rect/layer loops.
 
-Status: candidate patch. Source change is in the a740-opt worktree
+Status: in the release set (`patches/RELEASE-STACK.txt`). The source change
+was originally in the a740-opt worktree
 (/tmp/opencode/mesa27-a740-opt, branch a740-opt, base commit 42b1553b995). A
-clean candidate driver was built in podman (build/ccache under /tmp, -j2) and
-persisted in out/clearids-0021/. Not part of the released 27.0.0-devel-p14
-stack (0001-0014).
+clean driver was built in podman (build/ccache under /tmp, -j2) and
+persisted in out/clearids-0021/.
 
 Relations: standalone follow-up to 0019 in tu_clear_gmem_attachments()
 (src/freedreno/vulkan/tu_clear_blit.cc). No textual dependency on 0020.

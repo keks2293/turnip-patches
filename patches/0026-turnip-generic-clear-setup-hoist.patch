@@ -1,10 +1,10 @@
 0026: hoist generic clear layer setup.
 
-Status: candidate patch. Source change is in the a740-opt worktree
+Status: in the release set (`patches/RELEASE-STACK.txt`). The source change
+was originally in the a740-opt worktree
 (/tmp/opencode/mesa27-a740-opt, branch a740-opt, base commit 64c0737ea71,
-commit 8da038bc5e4). A clean candidate driver was built in podman
-(build/ccache under /tmp, -j2) and persisted in out/generic-packets-0026/.
-Not part of the released 27.0.0-devel-p14 stack (0001-0014).
+commit 8da038bc5e4). A clean driver was built in podman (build/ccache under
+/tmp, -j2) and persisted in out/generic-packets-0026/.
 
 Relations: builds on 0025, which hoists CPU-side format/mask/ID state for
 the same generic clear path.

@@ -208,7 +208,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
     uint32_t get_switch_away_amble_size() const;
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -7128,6 +7128,19 @@ tu_CmdExecuteCommands(VkCommandBuffer commandBuffer,
+@@ -7088,6 +7088,19 @@ tu_CmdExecuteCommands(VkCommandBuffer commandBuffer,
  
           cmd->state.total_renderpasses += secondary->state.total_renderpasses;
           cmd->state.total_dispatches += secondary->state.total_dispatches;

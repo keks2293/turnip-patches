@@ -48,7 +48,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
     }
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -5780,9 +5780,18 @@ tu_EndCommandBuffer(VkCommandBuffer commandBuffer)
+@@ -5740,9 +5740,18 @@ tu_EndCommandBuffer(VkCommandBuffer commandBuffer)
         cmd_buffer->state.suspend_resume == SR_IN_CHAIN ||
         cmd_buffer->state.suspend_resume == SR_IN_CHAIN_AFTER_PRE_CHAIN) {
        tu_clean_all_pending(&cmd_buffer->state.cache);
@@ -70,7 +70,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
        tu_emit_cache_flush<CHIP>(cmd_buffer);
     }
  
-@@ -5930,6 +5939,11 @@ tu_CmdBindPipeline(VkCommandBuffer commandBuffer,
+@@ -5890,6 +5899,11 @@ tu_CmdBindPipeline(VkCommandBuffer commandBuffer,
     VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
     VK_FROM_HANDLE(tu_pipeline, pipeline, _pipeline);
  
@@ -82,7 +82,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
     if (pipelineBindPoint == VK_PIPELINE_BIND_POINT_COMPUTE) {
        cmd->state.shaders[MESA_SHADER_COMPUTE] =
           pipeline->shaders[MESA_SHADER_COMPUTE];
-@@ -6796,6 +6810,13 @@ tu_CmdExecuteCommands(VkCommandBuffer commandBuffer,
+@@ -6756,6 +6770,13 @@ tu_CmdExecuteCommands(VkCommandBuffer commandBuffer,
     for (uint32_t i = 0; i < commandBufferCount; i++) {
        VK_FROM_HANDLE(tu_cmd_buffer, secondary, pCmdBuffers[i]);
  
@@ -96,7 +96,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  #ifdef HAVE_PERFETTO
        /* Propagate viewport/scissor state so that we can emit the correct
         * state for Perfetto's binInfo. Avoid setting dirty flags to prevent
-@@ -7507,6 +7528,11 @@ tu_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
+@@ -7456,6 +7477,11 @@ tu_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
  {
     VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
  
@@ -108,7 +108,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
     if (TU_DEBUG(DYNAMIC)) {
        vk_common_CmdBeginRenderPass2(commandBuffer, pRenderPassBegin,
                                      pSubpassBeginInfo);
-@@ -7650,6 +7676,9 @@ tu_CmdBeginRendering(VkCommandBuffer commandBuffer,
+@@ -7599,6 +7625,9 @@ tu_CmdBeginRendering(VkCommandBuffer commandBuffer,
  {
     VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
  
@@ -137,9 +137,9 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
     bool pipeline_reads_shading_rate;
 --- a/src/freedreno/vulkan/tu_util.cc
 +++ b/src/freedreno/vulkan/tu_util.cc
-@@ -59,6 +59,7 @@ static const struct debug_control tu_debug_options[] = {
+@@ -58,6 +58,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
     { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
-    { "wait_tile_end", TU_DEBUG_WAIT_TILE_END },
     { "no_lrz_memo", TU_DEBUG_NO_LRZ_MEMO },
 +   { "no_eocb_clean", TU_DEBUG_NO_EOCB_CLEAN },
     { NULL, 0 }
@@ -147,7 +147,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  
 --- a/src/freedreno/vulkan/tu_util.h
 +++ b/src/freedreno/vulkan/tu_util.h
-@@ -80,6 +80,7 @@ enum tu_debug_flags : uint64_t
+@@ -79,6 +79,7 @@ enum tu_debug_flags : uint64_t
      * way back from the per-image memo of backlog item 7.
      */
     TU_DEBUG_NO_LRZ_MEMO               = BITFIELD64_BIT(40),

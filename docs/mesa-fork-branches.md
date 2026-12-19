@@ -637,3 +637,72 @@ For an MR: title prefixed with the module, target `main` for a topic branch, tar
 the dependency branch for a stacked series and say so in the description, and tick
 *Allow commits from members who can merge to the target branch*. Draft it until the
 device run exists.
+
+## 2026-12-19 patch audit and MR !47617 rework
+
+### Release line and candidate set
+
+Every patch in the release and candidate sets was re-checked against the audit rule
+(re-check all; if a question remains, remove it from the stack and move the file to
+`patches/dropped/`).  Result:
+
+- Release set: 54 -> 47 files in `patches/RELEASE-STACK.txt`; dropped 0011, 0012, 0015,
+  0016, 0017, 0023 and 0061.
+- Candidate set: 18 -> 9 files, kept 0030, 0033, 0039, 0047, 0069, 0076, 0078, 0079 and
+  0088; dropped 0034, 0038, 0040, 0042, 0045, 0046, 0052, 0065 and 0070.
+- The 16 retired files were moved with `git mv` to `patches/dropped/` and kept verbatim
+  as records; each reason is in `patches/dropped/README.md`.  They are in no recipe or
+  bundle.  `scripts/patch-index.py` now knows `patches/dropped/` (it does not lint the
+  archived patch headers and reports links to retired numbers as documented gaps);
+  `scripts/dump-patch-stack.py`'s commit map was reduced to the 47 kept commits.
+
+The reduced series is `tmp-audit-drop` at `01bf71c99ae` (47 commits on `8be58d950fd`,
+tree `cdeff05b50e`); the older `stack-rebase-final` (`36108457912`, 54 commits) stays
+as history.  All 47 kept patch files were re-exported from `tmp-audit-drop` with their
+prose headers preserved.  Applying `patches/RELEASE-STACK.txt` in order with plain
+`git apply` onto a clean `8be58d950fd` gives `applied=47 fail=0` and the resulting tree
+matches `tmp-audit-drop` (`TREE MATCH`).  The reduced line was built as
+`out/tmp-audit-drop/libvulkan_freedreno.so` (sha256
+`981846c3bf54e9537b49cd42ecfcc491bfadbce2da86b28aa53dab784a034694`, identity
+`Mesa 27.0.0-devel (git-01bf71c99a)`, build rc=0).
+
+Stale headers in kept patches were cleaned in the same pass: 0018 now says it is in
+the release set and that its rewritten ladder subsumes the retired 0016/0017; 0019-0026
+no longer describe themselves as unreleased p14 candidates; 0013 was reworded per the
+2026-12-07 safety review - its guaranteed-barrier shapes pass on stock too, so it is
+robustness against a missing barrier plus the packet-count win, not a guaranteed-case
+fix; 0006/0024/0068/0069 no longer present retired files as live dependencies.
+
+### MR !47617 (`rm/tu-generic-clear-a7xx`)
+
+The MR branch `rm/tu-generic-clear-a7xx` is now `b744c8dfced` on
+`5595ee94083` (upstream main), carrying only the two result-invariant hoist commits
+(the generic-clear gate commit was removed from the MR; its tip is archived at tag
+`archive/gc-pass-gate` = `c690a98f380`).  The MR is perf-only with its marginal measured
+win and the disclosed `buffer_id` reallocation in hoist 1; the MR title and description
+still describe only the first commit and are the owner's to update.
+`out/mr-hoists-only` built rc=0.
+
+### `0008` generic-clear gate completed spec-conformantly
+
+The gate folded into release `0008` was completed on 2026-12-19 so every generic-clear
+decision the render pass owns reads `pass->generic_clear`:
+
+- `tu_emit_blit()` store path (`BLIT_EVENT_STORE_AND_CLEAR`) now checks
+  `cmd->state.pass->generic_clear` instead of the device-wide
+  `use_generic_clear_for_image_clear()`.
+- `tu_setup_dynamic_inheritance()` sets `pass->generic_clear = false` explicitly:
+  a dynamic-rendering-inheritance secondary has no load ops in its
+  `VkCommandBufferInheritanceRenderingInfo` and may be executed in any compatible
+  primary pass, so it keeps the legacy clear path.  Both paths implement the same
+  Vulkan clear semantics; the gate only chooses the hardware path.
+- `tu_render_pass_cond_config()`'s comment now describes the complete gate coverage;
+  clears outside a render pass (`vkCmdClearColorImage` / `vkCmdClearDepthStencilImage`)
+  keep the device-wide flag, as Vulkan's render-pass scope puts them outside a pass.
+
+Verification of that build on the device (one workload at a time):
+`a740-clear-attach-route-probe` 64/64 case-runs, `RESULT: PASS (0 failing case-runs)`;
+`a740-lrz-tile-probe` 16/16 cases PASS.  No new timing or FPS claim is made for the
+gate completion itself; the gate's cost was measured earlier on the folded p67 line
+and is recorded in `0008`'s header.  Logs: `/tmp/opencode/route-probe-audit-drop.log`,
+`/tmp/opencode/lrz-probe-audit-drop.log`.

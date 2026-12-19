@@ -229,7 +229,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  }
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -6601,6 +6601,8 @@ tu_render_pass_state_merge(struct tu_cmd_buffer *cmd, const struct tu_render_pas
+@@ -6590,6 +6590,8 @@ tu_render_pass_state_merge(struct tu_cmd_buffer *cmd, const struct tu_render_pas
  
     dst->drawcall_bandwidth_per_sample_sum +=
        src->drawcall_bandwidth_per_sample_sum;
@@ -238,7 +238,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
     if (!dst->lrz_disable_reason && src->lrz_disable_reason) {
        dst->lrz_disable_reason = src->lrz_disable_reason;
        dst->lrz_disabled_at_draw =
-@@ -8957,6 +8959,8 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+@@ -8935,6 +8937,8 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
  
     rp->drawcall_bandwidth_per_sample_sum +=
        cmd->state.bandwidth.color_bandwidth_per_sample;

@@ -1,10 +1,10 @@
 0024: hoist the GMEM store sync across attachments.
 
-Status: candidate patch. Source change is in the a740-opt worktree
+Status: in the release set (`patches/RELEASE-STACK.txt`). The source change
+was originally in the a740-opt worktree
 (/tmp/opencode/mesa27-a740-opt, branch a740-opt, base commit 9b2b1975879,
-commits ab250402d5f and c855f09aab3). A clean candidate driver was built in podman
+commits ab250402d5f and c855f09aab3). A clean driver was built in podman
 (build/ccache under /tmp, -j2) and persisted in out/storebatch-0024/.
-Not part of the released 27.0.0-devel-p14 stack (0001-0014).
 
 Relations: builds on 0020, which hoisted the same sync out of the per-layer
 loop but still emitted it once per attachment.
@@ -28,8 +28,8 @@ Validation so far:
 
   - Clean podman build, -j2, build/ccache under /tmp.
   - Clear-attachments probe with TU_DEBUG=gmem,unaligned_store passes with 0
-    mismatches on the candidate and the 0023 baseline, plain and with
-    TU_DEBUG=gmem,fdm.
+    mismatches on the candidate and the former 0023 baseline (0023 is now in
+    `patches/dropped/`), plain and with TU_DEBUG=gmem,fdm.
   - RD dump confirms one fewer sync triplet in the two-attachment case:
     CACHE_INVALIDATE7 8 -> 7, CCU_RESOLVE_CLEAN 9 -> 8 and CP_WAIT_FOR_IDLE
     26 -> 25 over the whole probe. The multiview case has one store and the
@@ -58,7 +58,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
 
 --- a/src/freedreno/vulkan/tu_clear_blit.cc
 +++ b/src/freedreno/vulkan/tu_clear_blit.cc
-@@ -6093,7 +6093,7 @@ tu_load_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -6096,7 +6096,7 @@ tu_load_gmem_attachment(struct tu_cmd_buffer *cmd,
  TU_GENX(tu_load_gmem_attachment);
  
  template <chip CHIP>
@@ -67,7 +67,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  tu_emit_gmem_store_sync(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
  {
     /* sync GMEM writes with CACHE. */
-@@ -6316,6 +6316,58 @@ tu_attachment_store_mismatched_mutability(struct tu_cmd_buffer *cmd, uint32_t a,
+@@ -6319,6 +6319,58 @@ tu_attachment_store_mismatched_mutability(struct tu_cmd_buffer *cmd, uint32_t a,
     return dst_iview->view.is_mutable != src_iview->view.is_mutable;
  }
  
@@ -126,7 +126,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  /* Choose the GMEM layout (use the CCU space or not) based on whether the
   * current attachments will need.  This has to happen at vkBeginRenderPass()
   * time because tu_attachment_store_unaligned() looks at the image views, which
-@@ -6488,7 +6540,8 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -6491,7 +6543,8 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
                           uint32_t layers,
                           uint32_t layer_mask,
                           bool per_layer_render_area,
@@ -136,7 +136,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  {
     struct tu_render_pass_attachment *dst = &cmd->state.pass->attachments[a];
     const struct tu_image_view *dst_iview = cmd->state.attachments[a];
-@@ -6503,8 +6556,6 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -6506,8 +6559,6 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
        return;
  
     bool unaligned = tu_attachment_store_unaligned(cmd, a);
@@ -145,7 +145,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  
     /* D32_SFLOAT_S8_UINT is quite special format: it has two planes,
      * one for depth and other for stencil. When resolving a MSAA
-@@ -6514,20 +6565,10 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -6517,20 +6568,10 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
        src->format == VK_FORMAT_D32_SFLOAT_S8_UINT &&
        dst->format == VK_FORMAT_S8_UINT;
  
@@ -167,7 +167,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  
     bool fast_path_conditional = use_fast_path && cmd->state.pass->has_fdm;
  
-@@ -6640,9 +6681,11 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -6643,9 +6684,11 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
  
        /* The GMEM writes and GMEM load/clear blits are the same for every
         * layer, so wait for them once before the layer loop instead of once
@@ -181,7 +181,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  
        for_each_layer (i, layer_mask, layers) {
           if (per_layer_render_area) {
-@@ -6701,6 +6744,9 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -6704,6 +6747,9 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
     trace_end_gmem_store(&cmd->rp_trace, cs);
  }
  TU_GENX(tu_store_gmem_attachment);

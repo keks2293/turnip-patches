@@ -206,7 +206,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
     if (config.test(mod_flag::PREEMPT_OPTIMIZE)) {
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -9037,6 +9037,19 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+@@ -8986,6 +8986,19 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
        cmd->state.bandwidth.color_bandwidth_per_sample;
     rp->drawcall_rmw_bandwidth_per_sample_sum +=
        cmd->state.bandwidth.color_rmw_bandwidth_per_sample;
@@ -247,7 +247,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
     uint32_t max_tile_h_constraint_fdm;
 --- a/src/freedreno/vulkan/tu_util.cc
 +++ b/src/freedreno/vulkan/tu_util.cc
-@@ -62,6 +62,7 @@ static const struct debug_control tu_debug_options[] = {
+@@ -61,6 +61,7 @@ static const struct debug_control tu_debug_options[] = {
     { "no_eocb_clean", TU_DEBUG_NO_EOCB_CLEAN },
     { "no_zero_draw_fast", TU_DEBUG_NO_ZERO_DRAW_FAST },
     { "no_samples_skip", TU_DEBUG_NO_SAMPLES_SKIP },
@@ -257,7 +257,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-18): the prose above 
  
 --- a/src/freedreno/vulkan/tu_util.h
 +++ b/src/freedreno/vulkan/tu_util.h
-@@ -90,6 +90,11 @@ enum tu_debug_flags : uint64_t
+@@ -89,6 +89,11 @@ enum tu_debug_flags : uint64_t
      * the gate in tu_autotune.cc.
      */
     TU_DEBUG_NO_SAMPLES_SKIP           = BITFIELD64_BIT(43),

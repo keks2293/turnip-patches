@@ -6,10 +6,16 @@ exact binary that produced the log referenced in its notes.
 
 ## What goes into a release
 
+The current release working set is the 47 files of `patches/RELEASE-STACK.txt` after the
+2026-12-19 patch audit; the 16 files retired from the release and candidate sets are kept as
+records in `patches/dropped/` (see its `README.md`) and are in no recipe or bundle.  The last
+published release remains `27.0.0-devel-p65`; the reduced 47-patch line has been rebuilt and
+probed on the device, not yet released.  The table below is the packaging contract.
+
 | asset | contents |
 |---|---|
 | `Turnip_<ver>.zip` | `libvulkan_freedreno.so` (unstripped, the tested bytes) and `meta.json` (driver-manager metadata, `schemaVersion 1`, `libraryName` naming the `.so`). Nothing else: releases through p65 also carried `freedreno_icd.json`, `README.txt` and `SHA256SUMS`, and on 2026-12-04 the zip was cut to the two files an installer reads. A manual install without a manager writes the six-line ICD json itself (the shape is in `build.md`) and checks the `.so` against the hash the release notes carry |
-| `turnip-<ver>-source-bundle.tar.gz` | the patch files of `patches/RELEASE-STACK.txt` (the set that is in the shipped line, written by `scripts/dump-patch-stack.py`) and that list itself, `patches/PATCHES.md`, `HOW-TO-APPLY.txt` (Mesa base commit, sha256 of the applied diff, build command, resulting `.so` hash), `SHA256SUMS-patches`. The list, not a glob over `patches/`: that directory also carries candidates that are not in the line (0030, 0033, 0034, 0036-0042, 0044-0047, 0052), and 0045/0046 are alternatives to each other, so a glob is not a set one can apply. Inside the bundle the set is contiguous enough that the sorted glob in `HOW-TO-APPLY.txt` reproduces it, and `scripts/make-release.sh` installs the bundle that way before publishing. The ArmadOS image trio lives in `patches/armada/` since 2026-12-03, so no release carries a device-image workaround (0001 stops the graphics/sparse cross-sync, 0002 adds an A830 id, 0003 changes ir3 const lowering - none of them belongs in a driver a stranger installs). |
+| `turnip-<ver>-source-bundle.tar.gz` | the patch files of `patches/RELEASE-STACK.txt` (the set that is in the shipped line, written by `scripts/dump-patch-stack.py`) and that list itself, `patches/PATCHES.md`, `HOW-TO-APPLY.txt` (Mesa base commit, sha256 of the applied diff, build command, resulting `.so` hash), `SHA256SUMS-patches`. The list, not a glob over `patches/`: that directory also carries candidates that are not in the line (see `patches/INDEX.md`), and retired patches in `patches/dropped/`, so a glob is not a set one can apply. (The top-level `patches/*.patch` set is exactly the release list; the candidates and dropped files sit in subdirectories.) Inside the bundle the set is contiguous enough that the sorted glob in `HOW-TO-APPLY.txt` reproduces it, and `scripts/make-release.sh` installs the bundle that way before publishing. The ArmadOS image trio lives in `patches/armada/` since 2026-12-03, so no release carries a device-image workaround (0001 stops the graphics/sparse cross-sync, 0002 adds an A830 id, 0003 changes ir3 const lowering - none of them belongs in a driver a stranger installs). |
 
 Naming follows the Vulkan driver releases people are used to comparing against
 (`Turnip_v27.0.0-R2.zip` and friends). The tag carries the Mesa version and the
@@ -41,9 +47,10 @@ The rule changed three verdicts on 2026-12-09:
   to 83 ns. Each fix is single-digit to tens of ns inside that, so no patch was written.
   `tests/a740-image-alloc-cpu-probe.c`, `results/image-alloc-cpu-0077.log`.
 * A command-stream reduction with flat time now qualifies, where before it did not. That is 0069 (-194
-  dwords on a 16-layer store, -38 at 4 layers), 0052 (-59 dwords per pass), 0047 (`RB_CLEAR_TARGET`
-  9->2), 0040 (five setup registers 16->1), 0042 (4->1), 0039 (3->2), 0033 (20->17 packets), 0038
-  (32->16 reset packets). Each was measured null on time, none costs anything measurable.
+  dwords on a 16-layer store, -38 at 4 layers), 0047 (`RB_CLEAR_TARGET` 9->2), 0039 (3->2), 0033
+  (20->17 packets), and the retired 0052 (-59 dwords per pass), 0040 (five setup registers 16->1),
+  0042 (4->1), 0038 (32->16 reset packets); the last four are kept in `patches/dropped/` and are
+  not in a recipe. Each was measured null on time, none costs anything measurable.
 * 0076's first form does **not** qualify: sleeping from the first read bought 87.9 ms of CPU on a long
   wait but cost 175 -> 179 us of wall and 0 -> 18 us of CPU on a nearly-finished one. Its second form
   spun only 200 us and still lost 52 us of wall on a wait of about a millisecond. The candidate form
@@ -544,9 +551,8 @@ What is on the line: the p66 stack plus `0036` (copy_buffer), `0041` (blit), `00
 (buffer to image and back) and `0068` (image copy, both paths), 40 files, and the
 rewritten `0008`.  `0068` is a hand merge of `0034` and `0040`, which were exported
 against different snapshots of `tu_clear_blit.cc` and no apply order takes both; `0034`,
-`0040` and `0042` stay in the repository as records of those exports and must not be
-applied with `0068`.  `patches/candidate/0070-*.patch` is the pre-fold export of the
-gate, record only.
+`0040` and `0042` are records in `patches/dropped/` and must not be
+applied with `0068`.
 
 Correctness, and why this release matters beyond speed: `0008` set
 `has_generic_clear` for `a7xx_gen2`, and the generic clear - the `CCU_RESOLVE`
@@ -700,11 +706,11 @@ after a depth clear over a partial render area) and the four multi-region hoists
 (`vkCmdCopyImage2`, both paths) - with `0008` re-exported to carry its per-pass gate on
 `has_generic_clear`, folded in at review from what was exported as candidate `0070`.  `0068` is
 a hand merge of candidates `0034` and `0040`, which were exported against different snapshots
-of `tu_clear_blit.cc` and no apply order takes both; `0034`, `0040` and `0042` stay in
-`candidate/` as records of those exports and must not be applied together with `0068`.  `0061`
+of `tu_clear_blit.cc` and no apply order takes both; those two and `0042` are records in
+`patches/dropped/` and must not be applied together with `0068`.  `0061`
 on this line is the tile-end `CP_WAIT_FOR_IDLE` removed by default - the msm preemption
 granularity argument, its trace and the risk it accepts are in the patch header and in
-`docs/wait-tile-end-hazard.md`.
+`docs/wait-tile-end-hazard.md` (both `0061` and `0070` are now in `patches/dropped/`).
 
 These bytes are `patches/RELEASE-STACK.txt` verbatim: `scripts/build-line.sh ours` adds nothing
 (`patches/stacks/extras/ours.txt` is empty), so neither the ArmadOS trio (`extras/armada.txt`)

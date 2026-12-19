@@ -6,9 +6,12 @@ itself says about its dependencies. The reasoning and the measured numbers are
 in each patch header, and the record of a measurement is the log in the last
 column: this table is a map, not a summary.
 
-- `patches/*.patch` (54) - the release set, applied in the order of
+- `patches/*.patch` (47) - the release set, applied in the order of
   `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries.
-- `patches/candidate/` (18) - measured, not shipped, in no release.
+- `patches/candidate/` (9) - measured, not shipped, in no release.
+- `patches/dropped/` (16) - retired from the release and candidate
+  sets by the 2026-12-19 audit; kept as records, applied by no recipe:
+  `patches/dropped/README.md`.
 - `patches/diag/` (35) - instrumented builds that prove a hypothesis or
   price a mechanism. Index and verdicts: `patches/diag/README.md`.
 - `patches/armada/` (4) - device-image patches, substituted into the
@@ -40,7 +43,7 @@ It is not the relation a patch needs at run time, which no apply test can see:
 sparse cases fail without the layout half. Both are stated in the headers, and
 the `numbers its own header names` column points at them.
 
-34 further names do not resolve and are reported as advisory: they are in an archived report or a dated audit section, they name a patch file that was deleted on purpose (see Numbering above), or they are paths in another project's tree.
+49 further names do not resolve and are reported as advisory: they are in an archived report or a dated audit section, they name a patch file that was deleted on purpose (see Numbering above), or they are paths in another project's tree.
 
 ### Release set - Image layout, formats and UBWC compatibility
 
@@ -51,25 +54,21 @@ the `numbers its own header names` column points at them.
 | **0006-turnip-b8g8r8a8-int-compat-type** | 0006: the FD6_UBWC_B8G8R8A8_INT type in the compat table of freedreno_ubwc.h. | yes | `0011`, `0012` | — |
 | **0009-turnip-nv12-mutable-keep-tiling** | tu: keep tiling for mutable NV12, disable only UBWC | yes | `0005`, `0050`, `0051` | `docs/analysis.md` |
 | **0010-turnip-single-channel-swap-tiling** | tu: do not demote a format list for a single-channel swap difference | after `0005` | `0005` | — |
-| **0011-turnip-ubwc-compat-r16-and-10bit** | 0011: rows for single-channel 16-bit and packed 10-bit in fd6_ubwc_compat_mode(). | yes | `0006`, `0012` | `results/test-0011.log` `results/test-CEIL-base.log` `results/test-CEIL-exp0011.log` `results/test-stack.log` |
-| **0012-turnip-ubwc-compat-sfloat-int** | 0012: _SFLOAT members in the integer UBWC compat classes of fd6_ubwc_compat_mode(). | yes | `0005`, `0006`, `0010`, `0011` | `results/test-0012.log` `results/test-backup-oct2.log` `results/test-stack.log` `tests/rp6-vkd3d-sparse-test.c` |
 | **0014-turnip-mutable-no-list-tiling** | tu: use the mutable compatibility class when no format list is given | after `0009` | `0004`, `0005`, `0010` | — |
 | **0041-turnip-blit-region-setup** | Hoist invariant blit setup out of the multi-region loop. | yes | — | `results/rd-0041-counts.log` `results/region-hoists-p67.log` `tests/a740-region-record-bench.c` |
 | **0050-turnip-format-decision-naming** | tu: name the tiled-layout format-independence question | after `0014` | `0009`, `0014`, `0051` | — |
 | **0051-turnip-sparse-consistency-combined** | tu: keep sparse residency self-consistent | yes | `0004`, `0009`, `0014`, `0050` | — |
 | **0064-turnip-mutable-list-base-format** | tu: include the image format in mutable format-list queries | after `0050` | `0004`, `0005`, `0010`, `0014`, `0050` | — |
-| **0071-turnip-lrz-memory-initialised-memo** | turnip: remember that an image's LRZ memory has been written | after `0061` | — | `results/lrz-memo-0071.log` `results/lrz-stale-clear-probe.log` `results/rp-lrz-area.log` `scripts/tile-resolve-gate.sh` |
+| **0071-turnip-lrz-memory-initialised-memo** | turnip: remember that an image's LRZ memory has been written | yes | — | `results/lrz-memo-0071.log` `results/lrz-stale-clear-probe.log` `results/rp-lrz-area.log` `scripts/tile-resolve-gate.sh` |
 | **0077-turnip-sparse-image-unbind-guard** | tu: handle a NULL image binding without swapchain info | yes | — | `results/sparse-image-unbind-crash-0077.log` `tests/a740-sparse-unbind-probe.c` |
 
 ### Release set - Copy, clear and resolve
 
 | patch | what it does | applies onto the base | numbers its own header names | evidence |
 |---|---|---|---|---|
-| **0013-turnip-b2i-ccu-clean** | 0013: mark a CCU color clean after buffer->image on A7XX. | yes | `0004`, `0012` | `results/test-0013-final.log` `results/test-0014-ship.log` `results/test-b2isync-{0..15}.log` `tests/rp6-vkd3d-sparse-test.c` |
-| **0016-turnip-copy-image-dst-mutable-swap** | 0016: use destination image mutability in copy-image swapped-format check. | yes | `0004`, `0015` | `tests/a740-copy-mutable-probe.c` `patches/0016-turnip-copy-image-dst-mutable-swap.patch` |
-| **0017-turnip-copy-image-dst-mutable-ubwc** | 0017: use destination image mutability in copy-image UBWC reinterpretation. | yes | `0016` | `tests/a740-copy-mutable-probe.c` `patches/0017-turnip-copy-image-dst-mutable-ubwc.patch` |
-| **0018-turnip-copy-image-ubwc-compat-staging** | 0018: reinterpret UBWC-UBWC copies when the device says the storage agrees. | after `0017` | `0016`, `0017` | `results/bench-0018-gen2.log` `tests/a740-0018-copy-bench.c` `tests/a740-copy-mutable-probe.c` `patches/0018-turnip-copy-image-ubwc-compat-staging.patch` |
-| **0019-turnip-clear-gmem-loop-swap** | 0019: emit GMEM clear state once per attachment, not once per clear rectangle. | yes | `0015`, `0018` | `tests/a740-clear-attachments-probe.c` `patches/0019-turnip-clear-gmem-loop-swap.patch` |
+| **0013-turnip-b2i-ccu-clean** | 0013: mark a CCU color clean after buffer->image on A7XX. | yes | `0004`, `0012` | `results/b2i-ccu-clean-0013.log` `results/test-0013-final.log` `results/test-0014-ship.log` `results/test-b2isync-{0..15}.log` |
+| **0018-turnip-copy-image-ubwc-compat-staging** | 0018: reinterpret UBWC-UBWC copies when the device says the storage agrees. | yes | `0016`, `0017` | `results/bench-0018-gen2.log` `tests/a740-0018-copy-bench.c` `tests/a740-copy-mutable-probe.c` `patches/0018-turnip-copy-image-ubwc-compat-staging.patch` |
+| **0019-turnip-clear-gmem-loop-swap** | 0019: emit GMEM clear state once per attachment, not once per clear rectangle. | yes | `0015`, `0017`, `0018` | `tests/a740-clear-attachments-probe.c` `patches/0019-turnip-clear-gmem-loop-swap.patch` |
 | **0020-turnip-hoist-gmem-store-sync** | 0020: hoist GMEM store sync out of the layer loop. | yes | `0019` | `tests/a740-clear-attachments-probe.c` `docs/a740-packet-count-evidence.md` `patches/0020-turnip-hoist-gmem-store-sync.patch` |
 | **0021-turnip-hoist-gmem-clear-ids** | 0021: hoist GMEM clear resolve-group IDs out of the rect/layer loops. | after `0019` | `0019`, `0020` | `tests/a740-clear-attachments-probe.c` `patches/0021-turnip-hoist-gmem-clear-ids.patch` |
 | **0022-turnip-unaligned-i2b-row-batch** | 0022: batch unaligned image-to-buffer copies when the pitch is 64-byte aligned. | yes | `0019`, `0020`, `0021` | `tests/a740-unaligned-i2b-probe.c` `docs/a740-packet-count-evidence.md` `patches/0022-turnip-unaligned-i2b-row-batch.patch` |
@@ -93,7 +92,6 @@ the `numbers its own header names` column points at them.
 | **0058-turnip-gmem-rmw-coalesce-default** | mode: turn the RMW credit on by default | after `0056` | — | `results/rp-mode-rmw-rule.log` `scripts/rp-mode-rmw-rule.py` |
 | **0059-turnip-small-rp-bandwidth-decide** | mode: let the bandwidth estimator decide a render pass of fewer than five draws | after `0058` | — | `results/rp-mode-small-rp.log` `scripts/rp-mode-flag-ab-report.py` `scripts/rp-mode-rmw-rule.py` |
 | **0060-turnip-small-rp-decide-default** | mode: decide render passes of fewer than five draws by default | after `0058` | — | `results/rp-mode-rmw-rule.log` `results/rp-mode-small-rp.log` `scripts/rp-cs-smallrp-census.sh` `scripts/rp-mode-rmw-rule.py` |
-| **0061-turnip-tile-end-wfi-default-off** | tile: drop the tile-end wait by default | yes | — | `results/rp-tile-end-0061-trace.log` `results/rp-tile-end-0061.log` `results/rp-tile-end-wfi.log` `scripts/tile-resolve-gate.sh` |
 | **0073-turnip-answer-a-draw-free-render-pass-without-the-autotuner** | turnip: answer a draw-free render pass without the autotuner | after `0072` | — | — |
 | **0074-turnip-drop-the-samples-metric-when-no-draw-reads-destination** | turnip: drop the samples metric from a pass that cannot earn the credit | after `0073` | — | — |
 | **0083-turnip-one-chunk-of-autotune-render-pass-buffers-per-command-buffer** | turnip: take the autotune render-pass buffers from one chunk per command buffer | yes | — | `tests/a740-cmd-cost-bench.c` |
@@ -106,8 +104,6 @@ the `numbers its own header names` column points at them.
 | patch | what it does | applies onto the base | numbers its own header names | evidence |
 |---|---|---|---|---|
 | **0007-turnip-force-props-env** | 0007: TU_FORCE_PROPS - force driver properties from an environment | yes | — | — |
-| **0015-turnip-init-hw-clear-ccu-invalidates** | 0015: clear A7XX CCU invalidates already performed by tu_init_hw() from pending. | yes | `0004`, `0014` | `patches/0015-turnip-init-hw-clear-ccu-invalidates.patch` |
-| **0023-turnip-narrow-secondary-dirty** | 0023: narrow the dirty-state reset after vkCmdExecuteCommands(). | yes | `0019`, `0022` | `tests/a740-secondary-dirty-probe.c` `patches/0023-turnip-narrow-secondary-dirty.patch` |
 | **0072-turnip-ccu-clean-only-when-dirtied** | turnip: only clean the CCU at end of a command buffer that could have dirtied it | after `0071` | — | `results/eocb-clean-0072.log` |
 | **0080-turnip-keep-dynamic-framebuffer-tile-search** | turnip: keep the dynamic framebuffer's tile search | yes | — | `tests/a740-cmd-cost-bench.c` `tests/a740-dyn-tiling-memo-probe.c` `tests/a740-rp-bench.c` |
 | **0087-turnip-pipeline-draw-state-block** | A graphics pipeline packs the draw-state block its bind emits | after `0086` | `0078`, `0079`, `0081`, `0086` | `results/pipeline-draw-state-block-0087.log` |
@@ -127,18 +123,9 @@ the `numbers its own header names` column points at them.
 |---|---|---|---|---|
 | **0030-turnip-profiled-small-rp** | Let profiled autotune algorithms tune small renderpasses without requiring | yes | `dc235840b19`; — | `results/bench-0030-small-rp.log` |
 | **0033-turnip-d32s8-clear-common-hoist** | Hoist the layer/rect-invariant generic clear setup for D32S8. | after `0026` | `dc235840b19`; — | `results/bench-d32s8-clear.log` |
-| **0034-turnip-staged-copy-batch** | Batch same-format staged vkCmdCopyImage2 regions in one setup/flush/teardown. | after `0018` | `dc235840b19`; — | `results/bench-staged-copy-batch-rerun.log` |
-| **0038-turnip-query-reset-write-coalesce** | Coalesce contiguous query reset writes. | not on this base | `dc235840b19`; — | `results/rd-0038-counts.log` |
 | **0039-turnip-lrz-clear-setup-hoist** | Hoist invariant LRZ slow-clear setup out of the buffer loop. | yes | `dc235840b19`; — | `results/rd-0039-counts.log` |
-| **0040-turnip-image-copy-region-setup** | Hoist direct image-copy setup out of the multi-region loop. | after `0018` | `dc235840b19`; — | `results/rd-0040-counts.log` |
-| **0042-turnip-gmem-store-layer-setup** | Hoist invariant slow GMEM store setup out of the layer loop. | after `0024` | `dc235840b19`; — | `results/rd-0042-counts.log` |
-| **0045-turnip-image-clear-range-setup** | Hoist invariant generic image clear setup out of the range loop. | yes | `dc235840b19`; alternative to 0046 - both refactor clear_image_event_blit(), so apply one of them; 0047 is the combined form of the two. Priced in the combined form 0047,… | `results/clear-range-0047-price.log` `results/rd-0045-counts.log` |
-| **0046-turnip-depth-clear-range-setup** | Hoist invariant generic depth/stencil image clear setup out of the range loop. | yes | `dc235840b19`; alternative to 0045 - both refactor clear_image_event_blit(), so apply one of them; 0047 is the combined form of the two. Priced in the combined form 0047,… | `results/clear-range-0047-price.log` `results/rd-0046-counts.log` |
 | **0047-turnip-clear-range-setup-combined** | Hoist invariant generic image and depth/stencil clear range setup. | yes | `dc235840b19`; — | `results/clear-range-0047-price.log` `results/rd-0047-counts.log` |
-| **0052-turnip-lrz-flip-once-per-tile-loop** | Emit the LRZ buffer flip once per tile loop instead of once per tile. | yes | `dc235840b19`; — | `results/rp-bench-vehicle.log` `results/rp-lrz-flip-packet-census.log` `scripts/run-lrz-tile-census.sh` `scripts/tile-resolve-gate.sh` |
-| **0065-turnip-bin-ambles-per-submit** | cmd: register the bin-preamble ambles once per submit instead of per command buffer | after `0061` | `adb5358d556`; — | `results/rp-many-cb-amble-hoist.log` `results/rp-many-cb-prologue.log` `docs/a740-driver-optimization-backlog.md` `patches/diag/0035-amble-hoist-probe-arms.patch` |
 | **0069-turnip-gmem-store-layer-setup** | Hoist the invariant CP_BLIT store setup out of the GMEM store layer loop. | after `0062` | the current line; — | `results/region-hoists-p67.log` |
-| **0070-turnip-generic-clear-pass-gate** | SUPERSEDED 2026-12-06: folded into 0008 at review, shipped inside | yes | the current line; gates 0008 (its device flag governs only out-of-pass clears from here); 0025 and 0026 remain valid inside the gated shape; evidence and the full investigation… | `results/lrz-stale-clear-probe.log` `scripts/tile-resolve-gate.sh` `tests/a740-lrz-tile-probe.c` |
 | **0076-turnip-query-wait-sleep** | wait_for_available() polled the availability bit with no delay and no sleep until a five second | yes | `08f2049767a`; — | `results/query-wait-spin-0076.log` `tests/a740-query-wait-spin-probe.c` |
 | **0078-turnip-draw-state-noop-groups** | Draw state entries that cannot change the group table | yes | `9c5eee34b0b`; — | `results/draw-state-noop-0078.log` `results/draw-state-shader-groups-0079.log` |
 | **0079-turnip-draw-state-shader-groups** | Draw state entries for shader stages a pipeline has no shader for | not on this base | `64682bfea6`; — | `results/draw-state-shader-groups-0079.log` |
@@ -186,6 +173,10 @@ gap is a decision:
   checks. They were built into `27.0.0-devel-android-p67` and withdrawn from the
   recipes on 2026-12-07: no measured difference (docs/a740-safety-review-2026-12-07.md).
   `patches/android/0902`, which is upstream cross-build fixes only, stays.
+- The 2026-12-19 audit retired 16 files to `patches/dropped/`: 0011, 0012, 0015, 0016,
+  0017, 0023 and 0061 from the release set, and 0034, 0038, 0040, 0042, 0045, 0046,
+  0052, 0065 and 0070 from the candidates. They are records, in no recipe; the reason
+  for each is in `patches/dropped/README.md`.
 - The next free number is `0093` (the highest in use, `0092`).
 
 `patches/diag/` numbers are a separate series and may repeat a release number -

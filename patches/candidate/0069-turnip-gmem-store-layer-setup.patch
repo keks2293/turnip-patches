@@ -33,10 +33,10 @@ clean on both arms in gmem-small, gmem-passes8 and sysmem.
 
 Evidence: results/region-hoists-p67.log, results/raw/bench/cpstoreG-p66-vs-p67d
 
-Source base: release-27.0.0-p66 with candidate/0036, candidate/0041, candidate/0037
-and candidate/0068 applied.  This is candidate/0042 re-exported onto that base: the
-layer loop 0068 and 0062 touch, so 0042's hunks no longer fit.  0042 stays as the
-record of the original export.
+Source base: release-27.0.0-p66 with the release files 0036, 0041, 0037 and
+0068 applied.  This is the dropped 0042 re-exported onto that base: the
+layer loop 0068 and 0062 touch, so 0042's hunks no longer fit.  The file in
+`patches/dropped/` is the record of the original export.
 
 diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
 index ae6282fbba1..cc1badcc9d3 100644
