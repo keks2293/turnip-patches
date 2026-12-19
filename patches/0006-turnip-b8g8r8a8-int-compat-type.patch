@@ -4,7 +4,7 @@ Relations: standalone. The same file was also edited by the retired 0011
 and 0012 (other rows of the enum and the switch); those are records in
 `patches/dropped/` and are not required by this patch or any recipe.
 
-Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-19): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/common/freedreno_ubwc.h
 +++ b/src/freedreno/common/freedreno_ubwc.h

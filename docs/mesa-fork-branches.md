@@ -125,7 +125,9 @@ ship line is now `tmp-audit-restore` at `363c68b596c`, 44 commits above the
 same base, and `patches/RELEASE-STACK.txt` lists the 44 files. The stack
 ships without the sparse change until mesa!47479 merges; then the upstream
 version replaces the waiting file and the number is retired for good
-(`patches/waiting-for-mr/README.md`). The three documented generic-clear failures
+(`patches/waiting-for-mr/README.md`). Update later the same day: the entire
+fork moved onto `upstream/main` `7b0e7e5b942` (see the section at the end of
+this file); the ship line is `tmp-audit-restore` at `2a296d1008f`. The three documented generic-clear failures
 (`stale-lrz-tiles`, `clear-load-load`, `one-load-nodraw`, 49152 px each,
 `results/audit-conformance-43-lrz-tile.log`) are the undefined unordered
 shapes of the section above, not conformance failures. Per
@@ -788,3 +790,54 @@ pushes reports clean.  The re-cut topic branches keep their old base
 main the way `rm/tu-generic-clear-hoists` was.  No per-branch rebuild was run:
 the re-cut content is commit-identical to what the 44-line build already
 carries (the `0018` comment aside), and the line's gates passed on it.
+
+## Everything onto upstream/main 7b0e7e5b942 (2026-12-19, later)
+
+`upstream/main` moved a second time the same day (`46414519dbf` ->
+`7b0e7e5b942`; `8be58d950fd` stays an ancestor, +111 commits, only 14 of them
+touching `src/freedreno/`, none touching `tu_clear_blit.cc` or
+`freedreno_ubwc.h`; a `comm -12` of upstream-changed against line-changed files
+is empty). On the owner's instruction everything moved onto the new tip in one
+pass:
+
+- **Audit lines rebased, zero real conflicts.** `tmp-audit-restore` (44) and
+  `tmp-audit-drop` (42, rebased on its own merge-base `a32484a3b87` with the
+  line's `8be58d950fd` as upstream side after one aborted attempt) replayed
+  clean. Verified the honest way: the sorted set of `+`/`-` lines of each
+  line's full diff against its base is identical before and after the rebase,
+  so no code change rode along with the move. New tips: restore `2a296d1008f`,
+  drop `b2e2c53ce1f`.
+- **All ten live branches re-cut onto `7b0e7e5b942` by cherry-pick from the
+  rebased line**, then force-pushed with `--force-with-lease` pinned to the
+  recorded remote tip. Two branches conflicted in the `tu_debug_flags` enum /
+  debug-options table (`rm/tu-ccu-clean`, `rm/tu-pipeline-draw-state`): the
+  cherry-pick's context wanted to drag in the whole stack's debug flags
+  (`NO_LRZ_MEMO`/`NO_EOCB_CLEAN` comments and flags that belong to *other*
+  commits on the line); each was resolved to the commit's own lines only, and
+  the resulting diffs were checked line-for-line against the line's per-commit
+  diffs. A per-commit sweep over all 23 cherry-picked commits reports every
+  one content-identical to the line (or old-branch) version. New tips:
+  `rm/nir-offset-wrap` `18228c871e3`, `rm/tu-ccu-clean` `e6aa7a68dfa`,
+  `rm/tu-clear-hoists` `c940553b4bd`, `rm/tu-copy-hoists` `02b2c1a74ea`,
+  `rm/tu-copy-image-ubwc` `6d1ca282b1e`, `rm/tu-format-list-tiling`
+  `cf829b3413c`, `rm/tu-lrz` `67b507cc5b3`, `rm/tu-pipeline-draw-state`
+  `68048076859`, `rm/tu-ubwc-compat` `3cc3bfeb70d`,
+  `rm/tu-generic-clear-hoists` `a0f6c87d775` (the !47617 replacement MR
+  branch; its rewritten commit messages survive the cherry-pick).
+- **Release branch renamed with the base.** `rm/release-stack-7b0e7e5b942`
+  (`tmp-audit-restore`, 44 commits) pushed; the old
+  `rm/release-stack-8be58d950fd` deleted on the remote and locally. The two
+  keep-as-record branches are untouched: `rm/tu-generic-clear-a7xx` (awaits the
+  owner closing !47617) and `rm/tu-sparse-residency` (superseded by !47479).
+- **Patch bundle re-exported and re-verified.**
+  `scripts/dump-patch-stack.py` onto `7b0e7e5b942` rewrites the 44 files
+  (hunk offsets only); `scripts/apply-patch-stack.sh` over
+  `patches/RELEASE-STACK.txt` on a clean `7b0e7e5b942` tree lands
+  `fe471c5738c64a9c12f1ba1c2bf3a23d642b51f2`, the same tree
+  `tmp-audit-restore` carries. `patches/INDEX.md` regenerated with the apply
+  test on the new base (44 released, 0 dead paths) and `patches/stacks/`
+  rewritten.
+- **New build.** `out/audit-conformance-44-newbase` from the rebased line,
+  `.so` sha256 `21f9afeed0d4323bb5...`, identity `git-2a296d1008`.
+
+Gates and the `rm/nir-offset-wrap` first build are recorded below as they run.

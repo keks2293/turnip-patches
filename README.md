@@ -6,7 +6,7 @@ measurement programme: every change on the line is priced in GPU time on a deter
 workload, and every number names the log it came from.
 
 It works on a Retroid Pocket 6 (aarch64, Fedora 44, 7.3 GiB RAM shared with the GPU), against
-Mesa `27.0.0-devel` @ `8be58d950fd`. Not an Android build: Linux/glibc with the MSM KMD.
+Mesa `27.0.0-devel` @ `7b0e7e5b942`. Not an Android build: Linux/glibc with the MSM KMD.
 
 ## The result, briefly
 
@@ -113,7 +113,7 @@ is the same-arm spread, so a delta inside that spread is not a result (audit 12.
 12.32). To check that the pointers still resolve:
 
 ```sh
-python3 scripts/patch-index.py --check --mesa <mesa-tree> --base 8be58d950fd
+python3 scripts/patch-index.py --check --mesa <mesa-tree> --base 7b0e7e5b942
 ```
 
 It fails when `patches/INDEX.md` is stale or a path in the shipped line does not exist.
@@ -123,7 +123,7 @@ It fails when `patches/INDEX.md` is stale or a path in the shipped line does not
 Sorted file name order is the release order:
 
 ```sh
-cd <mesa-tree> && git checkout 8be58d950fd
+cd <mesa-tree> && git checkout 7b0e7e5b942
 for p in patches/0*.patch; do git apply "$p"; done
 ```
 

@@ -127,6 +127,25 @@ between base and patch-only build on this line; the flip branch the patch
 optimises is not executed by the vehicle - see the patch header in
 `patches/dropped/`).
 
+### The line moved onto upstream `7b0e7e5b942` (2026-12-19, later)
+
+`upstream/main` had moved again (`46414519dbf` -> `7b0e7e5b942`, +111 commits
+past `8be58d950fd`, of which only 14 touch `src/freedreno/` and none touch
+`tu_clear_blit.cc` or `freedreno_ubwc.h`), and the whole fork moved with it:
+both audit lines rebased (`tmp-audit-restore` head `2a296d1008f`,
+`tmp-audit-drop` head `b2e2c53ce1f`) with zero conflicts, the sorted changed-line
+set of each diff identical to the pre-rebase one, and the 44 re-exported patch
+files landing the same tree (`fe471c5738c64a9c12f1ba1c2bf3a23d642b51f2`) under
+`scripts/apply-patch-stack.sh`. All ten live `rm/*` branches re-cut onto
+`7b0e7e5b942` and force-pushed with `--force-with-lease`; the release branch was
+renamed with the base (`rm/release-stack-7b0e7e5b942` pushed,
+`rm/release-stack-8be58d950fd` deleted). The new 44-line build is
+`out/audit-conformance-44-newbase`, `.so` sha256
+`21f9afeed0d4323bb5...`, identity read back `git-2a296d1008`. The measurements
+quoted above were taken on the old base; the rebase changed no line of the
+fork's diff, and the gate re-run on this build is recorded in
+`docs/mesa-fork-branches.md` "Everything onto 7b0e7e5b942".
+
 ## What qualifies a change
 
 Accepted, in the order they are believed: a **GPU** win, a **CPU** win, **less memory**, a **smaller

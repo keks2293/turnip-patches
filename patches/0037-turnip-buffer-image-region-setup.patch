@@ -34,7 +34,7 @@ files 0036, 0041, 0037 and 0068 applied after `patches/RELEASE-STACK.txt` onto
 Mesa 27.0.0-devel adb5358d556 reproduce the tree that built 27.0.0-devel-p67, in
 both the stack order and the sorted order.
 
-Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-19): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_clear_blit.cc
 +++ b/src/freedreno/vulkan/tu_clear_blit.cc
