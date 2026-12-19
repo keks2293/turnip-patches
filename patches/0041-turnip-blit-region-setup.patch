@@ -33,7 +33,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
 
 --- a/src/freedreno/vulkan/tu_clear_blit.cc
 +++ b/src/freedreno/vulkan/tu_clear_blit.cc
-@@ -2781,18 +2781,33 @@ tu_image_view_blit(struct fdl6_view *iview,
+@@ -2779,18 +2779,33 @@ tu_image_view_blit(struct fdl6_view *iview,
     tu_image_view_copy_blit<CHIP>(iview, image, format, subres, layer, false);
  }
  
@@ -77,7 +77,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
  
     /* 2D blit can't do rotation mirroring from just coordinates */
     static const enum a6xx_rotation rotate[2][2] = {
-@@ -2800,20 +2815,73 @@ tu6_blit_image(struct tu_cmd_buffer *cmd,
+@@ -2798,20 +2813,73 @@ tu6_blit_image(struct tu_cmd_buffer *cmd,
        {ROTATE_VFLIP, ROTATE_180},
     };
  
@@ -161,7 +161,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
     if (info->dstOffsets[1].z < info->dstOffsets[0].z) {
        layers = info->dstOffsets[0].z - info->dstOffsets[1].z;
        src0_z = info->srcOffsets[1].z;
-@@ -2826,52 +2894,9 @@ tu6_blit_image(struct tu_cmd_buffer *cmd,
+@@ -2824,52 +2892,9 @@ tu6_blit_image(struct tu_cmd_buffer *cmd,
                                                  &info->dstSubresource);
     }
  
@@ -214,7 +214,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
     if (ops == &r3d_ops<CHIP>) {
        /* for rotated blits the corners get rotated source coords, and the
         * shader swaps them back for 90 and 270
-@@ -2879,17 +2904,17 @@ tu6_blit_image(struct tu_cmd_buffer *cmd,
+@@ -2877,17 +2902,17 @@ tu6_blit_image(struct tu_cmd_buffer *cmd,
        const VkOffset3D *src_offsets = info->srcOffsets;
        float u0 = src_offsets[0].x, v0 = src_offsets[0].y;
        float u1 = src_offsets[1].x, v1 = src_offsets[1].y;
@@ -235,7 +235,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
           u0 = src_offsets[0].y;
           v0 = src_offsets[1].x;
           u1 = src_offsets[1].y;
-@@ -2918,30 +2943,45 @@ tu6_blit_image(struct tu_cmd_buffer *cmd,
+@@ -2916,30 +2941,45 @@ tu6_blit_image(struct tu_cmd_buffer *cmd,
        &dst, dst_image, &info->dstSubresource,
        MIN2(info->dstOffsets[0].z, info->dstOffsets[1].z));
  
@@ -290,7 +290,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
  template <chip CHIP>
  VKAPI_ATTR void VKAPI_CALL
  tu_CmdBlitImage2(VkCommandBuffer commandBuffer,
-@@ -2952,22 +2992,62 @@ tu_CmdBlitImage2(VkCommandBuffer commandBuffer,
+@@ -2950,22 +2990,62 @@ tu_CmdBlitImage2(VkCommandBuffer commandBuffer,
     VK_FROM_HANDLE(tu_image, src_image, pBlitImageInfo->srcImage);
     VK_FROM_HANDLE(tu_image, dst_image, pBlitImageInfo->dstImage);
  

@@ -72,14 +72,23 @@ saves 1.5 MB of 11 MB and costs the symbols.
 
 ### The 44-patch line, probed on the device (2026-12-19)
 
-The 42-patch line above plus 0011 (`c276623bae7`) and 0012 (`f4a2fb70a8d`),
+The 42-patch line above plus 0011 (`82fc1c3da0c`) and 0012 (`363c68b596c`),
 restored by the same day's provisional-drop review on branch
-`tmp-audit-restore` (head `f4a2fb70a8d`, base `8be58d950fd`). Built into
+`tmp-audit-restore` (head `363c68b596c`, base `8be58d950fd`). Built into
 `out/audit-conformance-44`, `.so` sha256
-`63ce0ae7adb96176d809...`, identity read back `git-f4a2fb70a8`. The bundle is
+`eaadf78d7c3d620cd523...`, identity read back `git-363c68b596`. The bundle is
 reproducible from the patch files: `scripts/apply-patch-stack.sh` over
 `patches/RELEASE-STACK.txt` lays the 44 files onto the base and lands the
-identical tree (`92c5d9fc18c`).
+identical tree (`c65dcec5a70`).
+
+The line was rebuilt the same day after a comment-only sync with the
+!47617 MR text (the two generic-clear hoist commits carry the same code on
+both sides; the fork's comments were tightened to the MR's). The disassembly
+of the rebuilt `.so` against the pre-sync build differs only in nine
+`__LINE__` immediates fed to `vk_errorf` (each -2, from the shortened
+comment above them); the probes re-run on the rebuild pass
+(clearval 5/5, lrz-tile 16/16), so the measurements below were taken on
+byte-equivalent code.
 
 The restoration criterion was a measured GPU/CPU win without conformance or
 correctness compromise. Both halves hold:

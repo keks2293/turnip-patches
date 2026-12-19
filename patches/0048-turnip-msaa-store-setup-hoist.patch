@@ -14,7 +14,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
 
 --- a/src/freedreno/vulkan/tu_clear_blit.cc
 +++ b/src/freedreno/vulkan/tu_clear_blit.cc
-@@ -6254,20 +6254,14 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
+@@ -6249,20 +6249,14 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
  
  template <chip CHIP>
  static void
@@ -42,7 +42,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
     const struct fdl6_view *dst_fdl_view = tu_image_view_fdl_view(dst_iview, separate_stencil);
  
     /* sync GMEM writes with CACHE. */
-@@ -6290,6 +6284,24 @@ store_3d_blit(struct tu_cmd_buffer *cmd,
+@@ -6285,6 +6279,24 @@ store_3d_blit(struct tu_cmd_buffer *cmd,
  
     r3d_setup<CHIP>(cmd, cs, src_format, dst_format, VK_IMAGE_ASPECT_COLOR_BIT,
                     0, false, dst_fdl_view->ubwc_enabled, dst_samples, dst_samples);
@@ -67,7 +67,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
  
     r3d_coords(cmd, cs, render_area->offset, render_area->offset, render_area->extent);
  
-@@ -6298,7 +6310,12 @@ store_3d_blit(struct tu_cmd_buffer *cmd,
+@@ -6293,7 +6305,12 @@ store_3d_blit(struct tu_cmd_buffer *cmd,
     r3d_src_gmem<CHIP>(cmd, cs, src_fdl_view, src_format, dst_format, gmem_offset, cpp);
  
     r3d_run(cmd, cs);
@@ -80,7 +80,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
     r3d_teardown<CHIP>(cmd, cs);
  
     /* Draws write to the CCU, unlike CP_EVENT_WRITE::BLIT which writes to
-@@ -6317,6 +6334,29 @@ store_3d_blit(struct tu_cmd_buffer *cmd,
+@@ -6312,6 +6329,29 @@ store_3d_blit(struct tu_cmd_buffer *cmd,
     }
  }
  
@@ -110,7 +110,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
  static bool
  tu_attachment_store_unaligned(struct tu_cmd_buffer *cmd, uint32_t a)
  {
-@@ -6701,13 +6741,35 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -6696,13 +6736,35 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
        if (store_common || store_separate_stencil)
           tu_disable_draw_states(cmd, cs);
  
@@ -148,7 +148,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
           }
           if (store_separate_stencil) {
              store_3d_blit<CHIP>(cmd, cs, src_iview, dst_iview, dst->samples, true, PIPE_FORMAT_S8_UINT,
-@@ -6715,6 +6777,9 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -6710,6 +6772,9 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
                            tu_attachment_gmem_offset_stencil(cmd, src, i), src->samples);
           }
        }

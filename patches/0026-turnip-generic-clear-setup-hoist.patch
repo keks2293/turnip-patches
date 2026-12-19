@@ -104,14 +104,11 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
     event_blit_run<A7XX>(cmd, cs, att, fdl_view, layer, separate_stencil);
  }
  
-@@ -5327,6 +5347,16 @@ tu7_clear_attachment_generic_single_rect(
+@@ -5325,6 +5345,13 @@ tu7_clear_attachment_generic_single_rect(
  
     auto value = &clear_att->clearValue;
  
-+   /* Clear color and event setup are the same for every layer of a
-+    * single-plane attachment.  D32S8 keeps them per layer because depth and
-+    * stencil use different setup in the same layer loop.
-+    */
++   /* Single-plane clears share the clear color and event setup across layers. */
 +   if (!clear_state->separate_depth_stencil) {
 +      tu7_generic_layer_clear_setup(cmd, cs, clear_state->buffer_id,
 +                                    clear_state->format,
@@ -121,7 +118,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
     for_each_layer(i, subpass->multiview_mask, rect->layerCount) {
        uint32_t layer = i + rect->baseArrayLayer;
  
-@@ -5346,18 +5376,18 @@ tu7_clear_attachment_generic_single_rect(
+@@ -5344,18 +5371,18 @@ tu7_clear_attachment_generic_single_rect(
              tu7_generic_layer_clear(cmd, cs, clear_state->buffer_id,
                                      PIPE_FORMAT_Z32_FLOAT,
                                      clear_state->clear_mask, false, layer,
@@ -143,7 +140,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
        }
     }
  
-@@ -5615,6 +5645,14 @@ tu7_generic_clear_attachment(struct tu_cmd_buffer *cmd,
+@@ -5613,6 +5640,14 @@ tu7_generic_clear_attachment(struct tu_cmd_buffer *cmd,
  
     struct tu7_generic_clear_state clear_state =
        tu7_generic_clear_state_init(resolve_group, att, att->clear_mask);
@@ -158,7 +155,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
     for_each_layer(i, att->used_views, cmd->state.framebuffer->layers) {
        uint32_t layer = i;
        if (cmd->state.fdm_enabled) {
-@@ -5634,18 +5672,18 @@ tu7_generic_clear_attachment(struct tu_cmd_buffer *cmd,
+@@ -5632,18 +5667,18 @@ tu7_generic_clear_attachment(struct tu_cmd_buffer *cmd,
              tu7_generic_layer_clear(cmd, cs, clear_state.buffer_id,
                                      PIPE_FORMAT_Z32_FLOAT,
                                      clear_state.clear_mask, false, layer,

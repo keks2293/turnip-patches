@@ -121,7 +121,7 @@ release line is 42 commits above `8be58d950fd` (head `571db2b26dd`); all 42
 exported files apply in sorted order to the tree the branch carries. Update
 later the same day: the provisional-drop review restored `0011` and `0012`
 (measured UBWC compat rows; see `docs/release.md` "The 44-patch line"), so the
-ship line is now `tmp-audit-restore` at `f4a2fb70a8d`, 44 commits above the
+ship line is now `tmp-audit-restore` at `363c68b596c`, 44 commits above the
 same base, and `patches/RELEASE-STACK.txt` lists the 44 files. The stack
 ships without the sparse change until mesa!47479 merges; then the upstream
 version replaces the waiting file and the number is retired for good
@@ -709,7 +709,11 @@ The MR branch `rm/tu-generic-clear-a7xx` is now `b744c8dfced` on
 `archive/gc-pass-gate` = `c690a98f380`).  The MR is perf-only with its marginal measured
 win and the disclosed `buffer_id` reallocation in hoist 1; the MR title and description
 still describe only the first commit and are the owner's to update.
-`out/mr-hoists-only` built rc=0.
+`out/mr-hoists-only` built rc=0.  Update the same day: the ship line's copies of the two
+hoists (release 0025/0026) were comment-synced to the MR text (fixup + autosquash, code
+tokens identical, only the `__LINE__` immediates of `vk_errorf` call sites below shift by
+-2), so fork and MR now carry the same words; the line was rebuilt as
+`out/audit-conformance-44` (identity `git-363c68b596`).
 
 ### `0008` generic-clear gate completed spec-conformantly
 

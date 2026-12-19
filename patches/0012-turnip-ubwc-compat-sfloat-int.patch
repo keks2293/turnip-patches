@@ -2,8 +2,8 @@
 
 Status: in the release set (`patches/RELEASE-STACK.txt`), restored on
 2026-12-19 by the provisional-drop review. The Mesa commit is
-`tmp-audit-restore` f4a2fb70a8d, line built as `out/audit-conformance-44`
-(identity git-f4a2fb70a8). The restoration gate, all on that line: all
+`tmp-audit-restore` 363c68b596c, line built as `out/audit-conformance-44`
+(identity git-363c68b596). The restoration gate, all on that line: all
 five vkd3d TYPELESS classes keep UBWC on their lists (memreq list=0x102000
 / 0x202000 / 0x404000 against the linear 0x100000 / 0x200000 / 0x400000),
 the 90-line vkd3d roundtrip matrix is 90/90 EXACT, and the new clear-value

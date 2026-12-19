@@ -38,7 +38,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
 
 --- a/src/freedreno/vulkan/tu_clear_blit.cc
 +++ b/src/freedreno/vulkan/tu_clear_blit.cc
-@@ -3082,38 +3082,79 @@ copy_compressed(VkFormat format,
+@@ -3080,38 +3080,79 @@ copy_compressed(VkFormat format,
        *height = DIV_ROUND_UP(*height, block_height);
  }
  
@@ -141,7 +141,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
     VkOffset3D offset = info->imageOffset;
     VkExtent3D extent = info->imageExtent;
     uint32_t src_width = info->bufferRowLength ?: extent.width;
-@@ -3121,7 +3162,7 @@ tu_copy_buffer_to_image(struct tu_cmd_buffer *cmd,
+@@ -3119,7 +3160,7 @@ tu_copy_buffer_to_image(struct tu_cmd_buffer *cmd,
  
     copy_compressed(dst_image->vk.format, &offset, &extent, &src_width, &src_height);
  
@@ -150,7 +150,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
     uint32_t pitch = src_width * block_size;
     uint32_t layer_size = src_height * pitch;
  
-@@ -3129,28 +3170,19 @@ tu_copy_buffer_to_image(struct tu_cmd_buffer *cmd,
+@@ -3127,28 +3168,19 @@ tu_copy_buffer_to_image(struct tu_cmd_buffer *cmd,
     const enum a6xx_rotation copy_rot = tu_copy_transform_rotation(info->pNext);
     const VkOffset2D rot_origin = tu_rotated_region_origin(copy_rot, offset, extent);
     VkExtent2D img_extent = { extent.width, extent.height };
@@ -184,7 +184,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
           for (uint32_t y = 0; y < extent.height; y++) {
              uint32_t x = (src_va & 63) / block_size;
              uint32_t excess_width = 0;
-@@ -3163,8 +3195,8 @@ tu_copy_buffer_to_image(struct tu_cmd_buffer *cmd,
+@@ -3161,8 +3193,8 @@ tu_copy_buffer_to_image(struct tu_cmd_buffer *cmd,
              }
              uint32_t clamped_width = extent.width - excess_width;
  
@@ -195,7 +195,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
              buffer_row_coords<CHIP>(ops, cmd, cs, true, copy_rot, offset, extent, y, x, 0, clamped_width);
              ops->run(cmd, cs);
  
-@@ -3172,8 +3204,8 @@ tu_copy_buffer_to_image(struct tu_cmd_buffer *cmd,
+@@ -3170,8 +3202,8 @@ tu_copy_buffer_to_image(struct tu_cmd_buffer *cmd,
                 uint64_t src_va_overflow =
                    (src_va + clamped_width * block_size);
                 assert((src_va_overflow & 63) == 0);
@@ -206,7 +206,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
                 buffer_row_coords<CHIP>(ops, cmd, cs, true, copy_rot, offset, extent, y, 0, clamped_width,
                                         excess_width);
                 ops->run(cmd, cs);
-@@ -3183,17 +3215,17 @@ tu_copy_buffer_to_image(struct tu_cmd_buffer *cmd,
+@@ -3181,17 +3213,17 @@ tu_copy_buffer_to_image(struct tu_cmd_buffer *cmd,
        } else {
           if constexpr (CHIP >= A7XX) {
              /* Necessary to not trigger static assertion from A6XX variant. */
@@ -231,7 +231,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
           }
           if (copy_rot != ROTATE_0) {
              r2d_coords_ex<CHIP>(cs, rot_origin, img_extent, (VkOffset2D) { 0, 0 },
-@@ -3204,8 +3236,29 @@ tu_copy_buffer_to_image(struct tu_cmd_buffer *cmd,
+@@ -3202,8 +3234,29 @@ tu_copy_buffer_to_image(struct tu_cmd_buffer *cmd,
           ops->run(cmd, cs);
        }
     }
@@ -262,7 +262,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
  }
  
  template <chip CHIP>
-@@ -3219,9 +3272,35 @@ tu_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
+@@ -3217,9 +3270,35 @@ tu_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
  
     trace_start_copy_buffer_to_image(&cmd->trace, &cmd->cs, cmd, dst_image->vk.format);
  
@@ -301,7 +301,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
  
     if (dst_image->lrz_layout.lrz_total_size) {
        tu_disable_lrz<CHIP>(cmd, &cmd->cs, dst_image);
-@@ -3319,36 +3398,98 @@ tu_CopyMemoryToImageEXT(VkDevice _device,
+@@ -3317,36 +3396,98 @@ tu_CopyMemoryToImageEXT(VkDevice _device,
     return VK_SUCCESS;
  }
  
@@ -422,7 +422,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
     VkOffset3D offset = info->imageOffset;
     VkExtent3D extent = info->imageExtent;
     uint32_t dst_width = info->bufferRowLength ?: extent.width;
-@@ -3356,34 +3497,22 @@ tu_copy_image_to_buffer(struct tu_cmd_buffer *cmd,
+@@ -3354,34 +3495,22 @@ tu_copy_image_to_buffer(struct tu_cmd_buffer *cmd,
  
     copy_compressed(src_image->vk.format, &offset, &extent, &dst_width, &dst_height);
  
@@ -462,7 +462,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
  
        uint64_t dst_va = vk_buffer_address(&dst_buffer->vk, info->bufferOffset) + layer_size * i;
        if (copy_rot == ROTATE_0 && !(pitch & 63) && (dst_va & 63)) {
-@@ -3402,7 +3531,7 @@ tu_copy_image_to_buffer(struct tu_cmd_buffer *cmd,
+@@ -3400,7 +3529,7 @@ tu_copy_image_to_buffer(struct tu_cmd_buffer *cmd,
           }
           uint32_t clamped_width = extent.width - excess_width;
  
@@ -471,7 +471,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
           coords(ops, cmd, cs, (VkOffset3D) { x, 0, 0 }, offset,
                  (VkExtent3D) { clamped_width, extent.height, 1 });
           ops->run(cmd, cs);
-@@ -3410,7 +3539,7 @@ tu_copy_image_to_buffer(struct tu_cmd_buffer *cmd,
+@@ -3408,7 +3537,7 @@ tu_copy_image_to_buffer(struct tu_cmd_buffer *cmd,
           if (excess_width) {
              uint64_t dst_va_overflow = dst_va + clamped_width * block_size;
              assert((dst_va_overflow & 63) == 0);
@@ -480,7 +480,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
              coords(ops, cmd, cs, (VkOffset3D) { 0, 0, 0 },
                     (VkOffset3D) { offset.x + clamped_width, offset.y, offset.z },
                     (VkExtent3D) { excess_width, extent.height, 1 });
-@@ -3420,8 +3549,8 @@ tu_copy_image_to_buffer(struct tu_cmd_buffer *cmd,
+@@ -3418,8 +3547,8 @@ tu_copy_image_to_buffer(struct tu_cmd_buffer *cmd,
           for (uint32_t y = 0; y < extent.height; y++) {
              uint32_t x = (dst_va & 63) / block_size;
              uint32_t excess_width = 0;
@@ -491,7 +491,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
               */
              if (x + extent.width > MAX_VIEWPORT_SIZE) {
                 excess_width = x + extent.width - MAX_VIEWPORT_SIZE;
-@@ -3429,14 +3558,14 @@ tu_copy_image_to_buffer(struct tu_cmd_buffer *cmd,
+@@ -3427,14 +3556,14 @@ tu_copy_image_to_buffer(struct tu_cmd_buffer *cmd,
              }
              uint32_t clamped_width = extent.width - excess_width;
  
@@ -508,7 +508,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
                 buffer_row_coords<CHIP>(ops, cmd, cs, false, copy_rot, offset, extent, y, 0, clamped_width,
                                         excess_width);
                 ops->run(cmd, cs);
-@@ -3445,7 +3574,7 @@ tu_copy_image_to_buffer(struct tu_cmd_buffer *cmd,
+@@ -3443,7 +3572,7 @@ tu_copy_image_to_buffer(struct tu_cmd_buffer *cmd,
              dst_va += pitch;
           }
        } else {
@@ -517,7 +517,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
           if (copy_rot != ROTATE_0) {
              r2d_coords_ex<CHIP>(cs, (VkOffset2D) { 0, 0 }, (VkExtent2D) { extent.width, extent.height }, rot_origin,
                                  img_extent);
-@@ -3455,8 +3584,32 @@ tu_copy_image_to_buffer(struct tu_cmd_buffer *cmd,
+@@ -3453,8 +3582,32 @@ tu_copy_image_to_buffer(struct tu_cmd_buffer *cmd,
           ops->run(cmd, cs);
        }
     }
@@ -551,7 +551,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
  }
  
  template <chip CHIP>
-@@ -3471,10 +3624,42 @@ tu_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
+@@ -3469,10 +3622,42 @@ tu_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
     trace_start_copy_image_to_buffer(&cmd->trace, &cmd->cs, cmd, src_image->vk.format);
  
     bool unaligned_store = false;

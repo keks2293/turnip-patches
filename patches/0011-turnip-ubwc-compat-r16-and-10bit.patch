@@ -2,8 +2,8 @@
 
 Status: in the release set (`patches/RELEASE-STACK.txt`), restored on
 2026-12-19 by the provisional-drop review. The Mesa commits are
-`tmp-audit-restore` c276623bae7 (0011) and f4a2fb70a8d (0012), line built
-as `out/audit-conformance-44` (identity git-f4a2fb70a8). The restoration
+`tmp-audit-restore` 82fc1c3da0c (0011) and 363c68b596c (0012), line built
+as `out/audit-conformance-44` (identity git-363c68b596). The restoration
 gate, all on that line: the CEIL probe lists keep UBWC (R16_TYPELESS
 0x82000, R16_UINT 0x82000, R10G10B10A2_TYPELESS 0x102000), the 90-line
 vkd3d roundtrip matrix is 90/90 EXACT, the new clear-value probe

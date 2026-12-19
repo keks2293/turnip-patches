@@ -33,7 +33,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
 
 --- a/src/freedreno/vulkan/tu_clear_blit.cc
 +++ b/src/freedreno/vulkan/tu_clear_blit.cc
-@@ -3975,36 +3975,43 @@ tu_TransitionImageLayoutEXT(VkDevice device,
+@@ -3973,36 +3973,43 @@ tu_TransitionImageLayoutEXT(VkDevice device,
  }
  
  template <chip CHIP>
@@ -98,7 +98,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
  
     while (blocks) {
        uint32_t src_x = (src_va & 63) / block_size;
-@@ -4020,8 +4027,30 @@ copy_buffer(struct tu_cmd_buffer *cmd,
+@@ -4018,8 +4025,30 @@ copy_buffer(struct tu_cmd_buffer *cmd,
        dst_va += width * block_size;
        blocks -= width;
     }
@@ -130,7 +130,7 @@ Re-exported against Mesa 27.0.0-devel 8be58d950fd (2026-12-19): the prose above 
  }
  
  template <chip CHIP>
-@@ -4060,10 +4089,21 @@ tu_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
+@@ -4058,10 +4087,21 @@ tu_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
     for (unsigned i = 0; i < pCopyBufferInfo->regionCount; ++i) {
        const VkBufferCopy2 *region = &pCopyBufferInfo->pRegions[i];
        total_size += region->size;
