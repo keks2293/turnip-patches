@@ -744,3 +744,47 @@ Verification of that build on the device (one workload at a time):
 gate completion itself; the gate's cost was measured earlier on the folded p67 line
 and is recorded in `0008`'s header.  Logs: `/tmp/opencode/route-probe-audit-drop.log`,
 `/tmp/opencode/lrz-probe-audit-drop.log`.
+
+## Drop audit of the pushed branches, and the re-cuts (2026-12-19)
+
+After the audit drops were recorded, every `rm/*` branch on the fork was checked
+for dropped content.  Eight were clean as they stood: `rm/tu-format-list-tiling`
+(all seven commits are release 0004/0005/0009/0010/0014/0050/0064), `rm/tu-lrz`
+(0071 + 0066), `rm/tu-pipeline-draw-state` (three, all in the line),
+`rm/tu-ubwc-compat` (0006 + the restored 0011/0012), `rm/nir-offset-wrap` (not
+dropped; still no MR until built and measured), `rm/tu-generic-clear-a7xx` (the
+old MR branch, two hoists only, gate absent), `rm/tu-generic-clear-hoists` (the
+new MR branch), and `rm/tu-sparse-residency` - its pushed commit is the corrected
+model (the diff removes the stale gates; no create or query refusal, no
+`VK_ERROR` anywhere), superseded by !47479 and kept as the record.
+
+Five carried dropped commits and were re-cut, each force-push pinned with
+`--force-with-lease` to the recorded remote tip:
+
+- `rm/release-stack-8be58d950fd` was the pre-audit 54-commit stack and still
+  carried `0008`, `0013`, `0015`, `0016`, `0017`, `0023`, `0061`, `0075`,
+  `0077` and the two sparse commits that left the release line (`0051` now waits
+  on !47479).  Re-pushed from the ship line itself: `tmp-audit-restore`
+  `363c68b596c`, 44 commits onto `8be58d950fd`.
+- `rm/tu-ccu-clean` carried `0013` and `0015`.  Re-cut to the one kept commit,
+  `0bdcc42a8a6`; its diff is content-identical to the original (only hunk line
+  numbers move, the dirty-tracking commits below it are gone).
+- `rm/tu-clear-hoists` carried `0023`.  Re-cut to the six kept commits
+  (0019/0020/0021/0024/0048/0062 equivalents), tip `deed88195f1`, cherry-picks
+  clean.
+- `rm/tu-copy-hoists` carried `0016` and `0017`.  Re-cut to the six kept commits
+  (0018/0022/0036/0041/0037/0068 equivalents), tip `bd25e8e041f`.  The one
+  conflict - `0018`'s rewritten ladder was authored over `0016`/`0017` - was
+  resolved to the line's own `0018` text: every code line of the resolved commit
+  appears in `patches/0018-*.patch`, the only difference being one comment's
+  wording (the line's is longer), so nothing of the dropped pair survives
+  beyond what release `0018` itself subsumes.
+- `rm/tu-copy-image-ubwc` carried `0016` and `0017`.  Re-cut to the single
+  kept `0018`, `d3b21446956`, tree-identical to the resolved commit above.
+
+A subject-pattern sweep over all thirteen remote `rm/*` branches after the
+pushes reports clean.  The re-cut topic branches keep their old base
+(`f44daa52b38`); if any of them ever becomes an MR it gets re-cut onto current
+main the way `rm/tu-generic-clear-hoists` was.  No per-branch rebuild was run:
+the re-cut content is commit-identical to what the 44-line build already
+carries (the `0018` comment aside), and the line's gates passed on it.
