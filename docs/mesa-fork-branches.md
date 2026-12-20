@@ -628,7 +628,7 @@ candidates; only the sparse fixes above and the NIR wrap are ours.
 | `rm/freedreno-a8xx-gen8` | the 11-commit gen8 stack, then A825/A850 entries, shared-mem and double-threadsize follow-ups | GPL-3.0 distribution / authorship; also carries `HACK:` commits that are not upstream material |
 | `rm/freedreno-winnative` | mesh-shader emulation, wave32 subgroups, three A8xx hang fixes, DD shuffle broadcast | GPL-3.0 |
 | `rm/freedreno-a710-720` | A710/A720/A722 device entries and the UBWC gralloc detection | GPL-3.0; coordinate with Vauzi-17 |
-| `rm/android-ndk-build-fixes` | `0902`, Bionic stub and NDK r29 cross-build fix (and `0904` = `rm/nir-offset-wrap` in the Android AIO stack) | Android-only, out of Mesa's scope; keep local. `rm/android-ndk-build-fixes` is cut from `7b0e7e5b942` for the 0902 build fix; 0904 is carried as the Linux-side `rm/nir-offset-wrap` branch (same hunk). |
+| `rm/android-ndk-build-fixes` | `0902`, Bionic stub and NDK r29 cross-build fix (two commits: `buffer_handle_t` type, meson warning flag; and `0904` = `rm/nir-offset-wrap` in the Android AIO stack) | Android-only, out of Mesa's scope; keep local. `rm/android-ndk-build-fixes` is cut from `7b0e7e5b942` for the 0902 build fix; 0904 is carried as the Linux-side `rm/nir-offset-wrap` branch (same hunk). |
 
 Dependency order inside the A8xx work: `0001 -> 0002`, then `0003`, `0004`, `0005`,
 and the shuffle fix after `0002` (`make_shuffle_mixed` builds on the half-subgroup
@@ -898,7 +898,9 @@ store was allowed, so it is not a conformance fix.
   different approach that rejects mutable sparse format lists — not compatible
   with our AGENTS.md rule.
 - Android: no Android fork branch existed. `rm/android-ndk-build-fixes` is cut from
-  `7b0e7e5b942` carrying `patches/android/0902` (NDK r29 cross-build fix);
+  `7b0e7e5b942` in two commits carrying `patches/android/0902` (NDK r29
+  cross-build fix: `buffer_handle_t` in the stub and its uses, then the meson
+  warning flag);
   `0904` is the same offset-wrap fix as `rm/nir-offset-wrap`. Banners-Turnip
   AIO contributes nothing else for A740 at this base (surveyed in
   `docs/android-banners-line.md` / `docs/android-kgsl-patch-survey.md`).
@@ -914,13 +916,14 @@ was rewritten, and the remote branches were force-pushed with
 `--force-with-lease` pinned to the previous remote tip (the local test
 branches were rewritten in place; `rm/tu-format-list-tiling` and
 `rm/tu-sparse-unbind` were unchanged). The Android branch `rm/android-ndk-r29`
-was renamed to `rm/android-ndk-build-fixes` the same day, same commit
-`6f04111b958` (it contains only the Bionic/NDK cross-build fixes, no KGSL
-changes).
+was renamed to `rm/android-ndk-build-fixes` and split into two commits the
+same day: `8a3dd8ac7d4` (`buffer_handle_t` stub and its uses) and `be5cf69f356`
+(the meson warning probe). It contains only the Bionic/NDK cross-build fixes,
+no KGSL changes.
 
 | branch | before | after |
 |---|---|---|
-| `rm/android-ndk-build-fixes` | `bae016014b4` | `6f04111b958` |
+| `rm/android-ndk-build-fixes` | `bae016014b4` | `be5cf69f356` |
 | `rm/gc-ccu-test` | `c95a6aa03a7` | `dfc738f4444` |
 | `rm/gc-wfi-test` | `7a3db2abd45` | `82ffa50277c` |
 | `rm/nir-offset-wrap` | `5f26205c410` | `10fe026c998` |
