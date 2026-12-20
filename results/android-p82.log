@@ -1,0 +1,66 @@
+# Android/Bionic artefact of the 47-patch line: 27.0.0-devel-android-p82 (2026-12-20)
+#
+# Why: the first Android build carrying the three setup hoists that joined the release set the
+# same day - 0039 (the LRZ slow-clear setup out of the buffer loop), 0047 (the generic clear
+# range setup, the combined 0045+0046) and 0069 (the GMEM store layer setup, in the fixed
+# PITCH-split form; the fused export wrote PITCH into BASE_lo and failed four legal CTS cases,
+# results/regate-hoists4-fixed.log). The same day the 47-patch Linux line was cut as a branch
+# (rm/release-stack-7b0e7e5b942-hoists, tip 8c2da312728) and pushed to the fork.
+#
+# Not executed on a device: no Bionic runtime and no Android attached. The notes say so.
+#
+# Stack: `patches/stacks/android-p82.txt`, 48 entries = the 47 of `patches/RELEASE-STACK.txt` +
+# `patches/stacks/extras/android.txt` (android/0902). Composed by
+# `BASE=7b0e7e5b942 scripts/build-line.sh android 82`; the composed list hashes to
+# ffb9d8da2f2b114eae70c63a9049dc9ca63d894875bf56097fa71a8d468baf36, the committed snapshot
+# (comments included) to 8c4b0da3f9ec98f3ed6269a9b44b365c12e7789824eb4c4e4df9a0e7491c0d8d, and
+# their entry lists are entry-for-entry equal.
+#
+# Tree: worktree trees/android-release-27.0.0-p82-android at
+# 1e32c59e1236cba31d6360bd0db1f8d3e8364d85 (branch android-p82), base 7b0e7e5b942; tree-diff
+# sha256 d4573cc1079afdf31b19c0deed18069be8a223b07f217f9137074b85cd0d47bb over 25 files.
+#
+# Build: `scripts/build-turnip-android.sh`, container mesa-build-fedora44-android-cross; container
+# clang 22.1.8, not the NDK's; Bionic, -Dfreedreno-kmds=kgsl, -Dplatforms=android,
+# -Dandroid-stub=true, not stripped, compile target API 35 = -Dplatform-sdk-version 35 (the
+# script's default, the same choice p81 published with). The meson probe never asks for
+# -Werror=gnu-empty-initializer in this build (/tmp/opencode/build-line-android-82.log, zero
+# occurrences): 0902's conditional edit holds on android.
+#
+# Library: out/android-p82/libvulkan_freedreno.so, 10 152 672 bytes, sha256
+# 3d494141cc989bf7aefff65a82541a974c5a61d80e49e4227ce50340664b12cd, identity baked as
+# Mesa 27.0.0-devel (git-1e32c59e12). Built twice, byte-identical: a second cold build of the
+# same tree in the same image (/tmp/opencode/android-build-82-repro) reproduced the same sha256.
+#
+# Class checks: the in-container set (the build reported "built: android api 35, kgsl, HMI
+# exported, git-1e32c59e12") and host-side with scripts/elf-undefined-symbols.py: HMI DEF OBJECT;
+# __system_property_get and __android_log_write UND FUNC; drmGetVersion and
+# vk_icdGetInstanceProcAddr absent; 0 GLIBC_*; 2 179 dynamic symbols, 2 178 undefined; kgsl-3d0
+# and the git sha baked in.
+#
+# Bundle: staged by `scripts/make-release.sh ... android-p82 --stack patches/stacks/android-p82.txt
+# --line android-p82 --android` into /var/home/armada/opencode/release-staging/android-p82: the
+# 48 files re-applied with plain `git apply` onto a detached branch at 7b0e7e5b942, applied-diff
+# sha256 d4573cc1079afdf31b19c0deed18069be8a223b07f217f9137074b85cd0d47bb - the same number as
+# the tree diff above - and --line android-p82 reported the same tree, so "these patches rebuild
+# this library" is checked, not asserted. Assets:
+#   Turnip_27.0.0-devel_android-p82.zip      sha256 037d43c1130504f29f94da29e68c3907847ff9079dd4289a5bdd248afdf0a299
+#                                            (2 972 162 bytes; libvulkan_freedreno.so + meta.json,
+#                                            meta says A7xx Android, Bionic/KGSL, Vulkan 1.4,
+#                                            not executed on a device)
+#   turnip-android-p82-source-bundle.tar.gz  sha256 142aa933af8a7759c44c379b9b14bd81ad95c86b3263ba3dd60610ed1e686cd9
+#                                            (129 171 bytes)
+#
+# Against the published android-p81: same base 7b0e7e5b942, and the stack is that of p81 plus the
+# three setup hoists promoted 2026-12-20 (0039, 0047, 0069; commit 0d25a44 here, the mesa commits
+# 483091a7752, fa1e28ae316, 8c2da312728 on rm/release-stack-7b0e7e5b942-hoists). The three were
+# re-gated on the A740 Linux line the same day (results/regate-hoists4-fixed.log): CTS 1 133 cases
+# 681 pass / 0 fail / 452 not-supported with verdicts identical to the base, RD store-IB counts
+# 452 -> 259 at 16 layers and 128 -> 91 at 4 on 0069, battery 27/30 identical, cs-identity 25/25,
+# and 0069's timing inside its floor. Not measured: no fresh timing for 0039 and 0047 on the
+# 47-line (their timing qualification is the original candidate round's), and nothing at all on a
+# device for this artefact.
+#
+# The Linux side of the same source is the 47-patch line gated as cand-hoists4 (tree
+# a59ec884d47, identical to the branch tip's tree); no Linux release was published at this level,
+# as there was none at android-p81 either.
