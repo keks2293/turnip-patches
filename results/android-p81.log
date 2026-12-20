@@ -1,0 +1,60 @@
+# Android/Bionic artefact of the 44-patch line: 27.0.0-devel-android-p81 (2026-12-20)
+#
+# Why: the first Android build of the line after the fork moved onto upstream 7b0e7e5b942, and the
+# first that proves the conditional 0902 meson edit (-Werror=gnu-empty-initializer stays in the
+# probe for every platform except android) survives a real Bionic cross-build. The same day the
+# NDK was fetched back onto the host (it had been removed) and the two container images
+# (mesa-build-fedora44-wsi-glslang-vulkan, mesa-build-fedora44-android-cross) were rebuilt -
+# docs/build.md records both.
+#
+# Not executed on a device: no Bionic runtime and no Android attached. The notes say so.
+#
+# Stack: `patches/stacks/android-p81.txt`, 45 entries = the 44 of `patches/RELEASE-STACK.txt` +
+# `patches/stacks/extras/android.txt` (android/0902). Composed by
+# `BASE=7b0e7e5b942 scripts/build-line.sh android 81`; the composed list hashes to
+# 5a4f848ad034acfc0d0111d9d56c659c5da9860226bfcd251d9a126582223e3b, the committed snapshot
+# (comments included) to a2dbc017b58460fcbdff0887e634895d43a17ca1c3c53f730c53839c3392f443, and
+# their entry lists are entry-for-entry equal.
+#
+# Tree: worktree trees/android-release-27.0.0-p81-android at
+# 93dff1bab88423b1a0af812026b81235e867e550 (branch android-p81), base 7b0e7e5b942; tree-diff
+# sha256 4f5ed93ec27c2b2bc72802174af0044c95f768803d4f3d4f44e06082d34052f5 over 25 files.
+#
+# Build: `scripts/build-turnip-android.sh`, container mesa-build-fedora44-android-cross; container
+# clang 22.1.8, not the NDK's; Bionic, -Dfreedreno-kmds=kgsl, -Dplatforms=android,
+# -Dandroid-stub=true, not stripped, compile target API 35 = -Dplatform-sdk-version 35 (the
+# script's default; the published p79/p80 used 36 - the difference is the ANDROID_API_LEVEL macro
+# value only, no code or meson check reads a threshold between 35 and 36, checked by grep).
+# The meson probe never asks for -Werror=gnu-empty-initializer in this build
+# (/tmp/opencode/build-line-android-81.log, zero occurrences): the conditional edit holds on
+# android, and the non-android platforms keep the flag exactly as upstream carries it.
+#
+# Library: out/android-p81/libvulkan_freedreno.so, 10 149 032 bytes, sha256
+# 6b1332664e9383bb4876696793d6b233750f1810c451d1cb60c408bbdcf139a0, identity baked as
+# Mesa 27.0.0-devel (git-93dff1bab8). Built twice, byte-identical: a second cold build of the same
+# tree with the same environment reproduced the same sha256.
+#
+# Class checks: the four in-container (AArch64, 0 GLIBC_*, no drmGetVersion, kgsl-3d0 and the git
+# sha baked, HMI exported - the build reported "built: android api 35, kgsl, HMI exported,
+# git-93dff1bab8") and host-side with scripts/elf-undefined-symbols.py: HMI DEF OBJECT;
+# __system_property_get and __android_log_write UND FUNC; drmGetVersion and
+# vk_icdGetInstanceProcAddr absent; 0 GLIBC_*; 2 179 dynamic symbols, 2 178 undefined.
+#
+# Bundle: staged by `scripts/make-release.sh ... android-p81 --line android-p81 --android` into
+# /var/home/armada/opencode/release-staging/android-p81: the 45 files re-applied with plain
+# `git apply` onto a detached branch at 7b0e7e5b942, applied-diff sha256
+# 4f5ed93ec27c2b2bc72802174af0044c95f768803d4f3d4f44e06082d34052f5 - the same number as the tree
+# diff above - and --line android-p81 reported the same tree, so "these patches rebuild this
+# library" is checked, not asserted. Assets:
+#   Turnip_27.0.0-devel_android-p81.zip      sha256 23d84588656d9f17cbb952bf37e4d05063ab0839c854ea0af75064acc2e9ffa6
+#                                            (libvulkan_freedreno.so + meta.json, meta says
+#                                            A7xx Android, Bionic/KGSL, not executed on a device)
+#   turnip-android-p81-source-bundle.tar.gz  sha256 740c7cfd587be5a18c62c5c331a0640cc73f47d5bdb8f8d24aea053c8a85964d
+#
+# Against the published android-p80: the base moved (adb5358d556 -> 7b0e7e5b942) and the stack is
+# the audited 44-patch release set - the 2026-12-19 audit retired ten files from the old 54 and
+# 0051 (the local port of mesa!47479) waits for that MR in patches/waiting-for-mr/ - and 0902's
+# meson edit became conditional. The Linux side of the same source is the 44-patch line gated on
+# A740 on 2026-12-19 (out/audit-conformance-44-newbase, results/audit-conformance-44-newbase-
+# battery.log); this artefact adds 0902's four cross-build edits on top of that source. No Linux
+# release was published at this level, as there was none at android-p80 either.
