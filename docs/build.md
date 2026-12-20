@@ -227,8 +227,8 @@ cd ../trees/tp-p68 && scripts/build-line.sh android 68 --fresh
 ```
 
 `android/0902` is not part of that import and stays: four edits to upstream files that the Bionic
-cross build needs (`buffer_handle_t` as `void*` in the stub header, two casts, and dropping
-`-Werror=gnu-empty-initializer` for NDK clang r29). It applies onto the base on its own, which
+cross build needs (`buffer_handle_t` as `void*` in the stub header, two casts, and skipping
+`-Werror=gnu-empty-initializer` on Android for NDK clang r29). It applies onto the base on its own, which
 `scripts/build-line.sh android --apply-only` re-checks.
 
 The API level is the highest one the NDK has a clang wrapper for (r29: 35 for aarch64) and is

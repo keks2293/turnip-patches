@@ -917,13 +917,13 @@ was rewritten, and the remote branches were force-pushed with
 branches were rewritten in place; `rm/tu-format-list-tiling` and
 `rm/tu-sparse-unbind` were unchanged). The Android branch `rm/android-ndk-r29`
 was renamed to `rm/android-ndk-build-fixes` and split into two commits the
-same day: `8a3dd8ac7d4` (`buffer_handle_t` stub and its uses) and `be5cf69f356`
-(the meson warning probe). It contains only the Bionic/NDK cross-build fixes,
+same day: `8a3dd8ac7d4` (`buffer_handle_t` stub and its uses) and `503685fd223`
+(the Android-only meson warning probe). It contains only the Bionic/NDK cross-build fixes,
 no KGSL changes.
 
 | branch | before | after |
 |---|---|---|
-| `rm/android-ndk-build-fixes` | `bae016014b4` | `be5cf69f356` |
+| `rm/android-ndk-build-fixes` | `bae016014b4` | `503685fd223` |
 | `rm/gc-ccu-test` | `c95a6aa03a7` | `dfc738f4444` |
 | `rm/gc-wfi-test` | `7a3db2abd45` | `82ffa50277c` |
 | `rm/nir-offset-wrap` | `5f26205c410` | `10fe026c998` |

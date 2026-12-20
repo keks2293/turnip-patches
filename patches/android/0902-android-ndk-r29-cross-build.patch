@@ -9,8 +9,8 @@ reproduces.
       and the NDK's own handle type disagree, and Mesa builds against both.
   src/util/u_gralloc/u_gralloc_fallback.c  pass the handle where a void* is expected.
   src/vulkan/runtime/vk_android.c  cast to const native_handle_t* at the ->handle-> uses.
-  meson.build  drop -Werror=gnu-empty-initializer: NDK clang r29 diagnoses it in Mesa
-      sources the glibc build does not compile.
+  meson.build  skip -Werror=gnu-empty-initializer on Android only: NDK clang r29 diagnoses
+      it in Mesa sources the glibc build does not compile.
 
 Each of the four is claimed for the NDK's clang 21, and this repository builds with the
 distro's clang (image-build/Containerfile.android-cross says why), so the set is what was
@@ -42,13 +42,18 @@ diff --git a/meson.build b/meson.build
 index a937c552454..684b131dc67 100644
 --- a/meson.build
 +++ b/meson.build
-@@ -1511,7 +1511,6 @@ else
+@@ -1511,7 +1511,11 @@ else
    _trial_msvc = [
      '-Werror=pointer-arith',
      '-Werror=vla',
 -    '-Werror=gnu-empty-initializer',
      '-Wgnu-pointer-arith',
    ]
++  # NDK r29 clang diagnoses gnu-empty-initializer in Mesa sources that
++  # the glibc build does not compile.
++  if not with_platform_android
++    _trial_msvc += ['-Werror=gnu-empty-initializer']
++  endif
    c_msvc_compat_args += cc.get_supported_arguments(_trial_msvc)
 diff --git a/src/util/u_gralloc/u_gralloc_fallback.c b/src/util/u_gralloc/u_gralloc_fallback.c
 index 943915e4957..5c3575b836f 100644
