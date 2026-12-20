@@ -64,3 +64,9 @@
 # The Linux side of the same source is the 47-patch line gated as cand-hoists4 (tree
 # a59ec884d47, identical to the branch tip's tree); no Linux release was published at this level,
 # as there was none at android-p81 either.
+#
+# Published 2026-12-20 as https://github.com/keks2293/turnip-patches/releases/tag/27.0.0-devel-android-p82,
+# both assets uploaded under their staged names and sizes.  Post-publish re-download: the zip
+# comes back byte-identical (037d43c11305...) and the bundle too (142aa933af8a...); the library
+# inside the zip hashes to the 3d494141cc98... above and `sha256sum -c SHA256SUMS-patches` inside
+# the bundle passes on all 48 entries - the downloadable bytes are the built bytes.
