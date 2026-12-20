@@ -194,15 +194,13 @@ run_shape(const char *name, VkAttachmentLoadOp load_op,
                               NULL, &att.view));
    } else {
       create_image(&att, VK_FORMAT_R8G8B8A8_UNORM, samples,
-                   VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
-                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                   VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
    }
 
    if (msaa_resolve)
       create_image(&resolve, VK_FORMAT_R8G8B8A8_UNORM, VK_SAMPLE_COUNT_1_BIT,
                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
 
    const VkAttachmentDescription desc = {
       .format = depth ? VK_FORMAT_D32_SFLOAT_S8_UINT : VK_FORMAT_R8G8B8A8_UNORM,
