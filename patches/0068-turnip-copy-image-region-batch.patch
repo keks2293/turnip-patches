@@ -78,7 +78,7 @@ tu_clear_blit.cc and the two do not fit the same tree, which is why both
 paths are re-exported here as one change.  Those two files must not be
 applied with this one.
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-19): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-20): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_clear_blit.cc
 +++ b/src/freedreno/vulkan/tu_clear_blit.cc

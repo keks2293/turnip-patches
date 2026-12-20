@@ -1,20 +1,25 @@
-Hoist the invariant CP_BLIT store setup out of the GMEM store layer loop.
+tu: hoist the invariant CP_BLIT store setup out of the layer loop
 
-store_cp_blit() emitted the A2D setup and the source texture info for every layer
-of a slow GMEM store, although only the destination view, the layer's GMEM address
-and the CP_BLIT itself move from layer to layer.  Split it the way the multisample
-store is already split: store_cp_blit_setup() once per plane, store_cp_blit_layer()
-per layer.  tu_store_gmem_attachment() takes the split path when the store covers
-more than one layer and every layer would emit the same setup: common store, no
-separate stencil store, no FDM patchpoints, no conditional execution, and no
-fast-path conditional.  Every other case keeps the per-layer emit.
+store_cp_blit() emits the A2D setup and the source texture info for
+every layer of a slow GMEM store, although only the destination view,
+the layer's GMEM address and the CP_BLIT itself move from layer to
+layer.  Split it the way the multisample store is already split:
+store_cp_blit_setup() once per plane, store_cp_blit_layer() per layer,
+and take the split path only when the store covers more than one layer
+and every layer would emit the same setup.
 
-The setup emits the source INFO and SIZE as one packet and PITCH as a packet of
-its own: tu_cs_emit_regs() packs values contiguously from the first register, and
-PITCH (b2c4 on A7XX) does not sit next to SIZE (b2c1) - the per-layer destination
-BASE is a qword at b2c2 between them.  Fusing all three writes the PITCH value
-into the BASE slot and leaves PITCH at whatever it held before; the helper's
-adjacency check is a non-fatal assert, so the corruption is silent in execution.
+The setup emits the source INFO and SIZE as one packet and PITCH as a
+packet of its own: tu_cs_emit_regs() packs values contiguously from the
+first register, and PITCH (b2c4 on A7XX) does not sit next to SIZE
+(b2c1) - the per-layer destination BASE is a qword at b2c2 between
+them.  Fusing all three writes the PITCH value into the BASE slot and
+leaves PITCH at whatever it held before; the helper's adjacency check
+is a non-fatal assert, so the corruption is silent in execution.
+
+Assisted-by: LLM
+Signed-off-by: rusmitkov <rusmitkov@gmail.com>
+
+---
 
 Priced on A740 at the dominant 680 MHz against the base library of the current
 line (the 44-patch stack tip), medians, seven ABBA rounds, clock rule applied.
@@ -59,11 +64,11 @@ the dropped 0042 re-exported: first onto release-27.0.0-p66 with the release fil
 hunks no longer fit), then re-cut on the current stack tip with the PITCH emission
 split.  The file in `patches/dropped/` is the record of the original export.
 
-diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
-index 44c2bfa7b55..8a0bbd4f30f 100644
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-20): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
 --- a/src/freedreno/vulkan/tu_clear_blit.cc
 +++ b/src/freedreno/vulkan/tu_clear_blit.cc
-@@ -6854,29 +6854,54 @@ tu_emit_gmem_store_sync(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+@@ -6880,29 +6880,54 @@ tu_emit_gmem_store_sync(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
     tu_cs_emit_wfi(cs);
  }
  
@@ -135,7 +140,7 @@ index 44c2bfa7b55..8a0bbd4f30f 100644
  
     /* Note: we compute the swap here instead of using the color_swap as
      * programmed when we setup the color attachment because the attachment in
-@@ -6884,14 +6909,13 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
+@@ -6910,14 +6935,13 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
      * color attachment is linear, we need to use the identity swap even if the
      * original attachment has a non-identity swap.
      */
@@ -156,7 +161,7 @@ index 44c2bfa7b55..8a0bbd4f30f 100644
  
     /* With FDM offset, we may blit from an extra row/column of tiles whose
      * source coordinates are outside of the attachment. Add an extra tile
-@@ -6899,24 +6923,25 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
+@@ -6925,24 +6949,25 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
      */
     if (tu_enable_fdm_offset(cmd)) {
        const struct tu_tiling_config *tiling = cmd->state.tiling;
@@ -189,7 +194,7 @@ index 44c2bfa7b55..8a0bbd4f30f 100644
                        .samples = tu_msaa_samples(samples),
                        .samples_average = !util_format_is_pure_integer(dst_format) &&
                                           !util_format_is_depth_or_stencil(dst_format),
-@@ -6924,10 +6949,39 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
+@@ -6950,10 +6975,39 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
                        .unk22 = 1,
                        .mutableen = src_iview->view.is_mutable),
                     TPL1_A2D_SRC_TEXTURE_SIZE(CHIP,
@@ -233,7 +238,7 @@ index 44c2bfa7b55..8a0bbd4f30f 100644
  
     if (emit_sync)
        tu_emit_gmem_store_sync<CHIP>(cmd, cs);
-@@ -6942,6 +6996,30 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
+@@ -6968,6 +7022,30 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
        tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_CLEAN_COLOR);
  }
  
@@ -264,7 +269,7 @@ index 44c2bfa7b55..8a0bbd4f30f 100644
  template <chip CHIP>
  static void
  store_3d_blit_setup(struct tu_cmd_buffer *cmd,
-@@ -7500,6 +7578,26 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -7526,6 +7604,26 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
        if (emit_sync)
           tu_emit_gmem_store_sync<CHIP>(cmd, cs);
  
@@ -291,7 +296,7 @@ index 44c2bfa7b55..8a0bbd4f30f 100644
        /* One CCU clean after the last blit flushes all layer writes, so defer
         * it when the layer loop is simple and every blit targets the common
         * plane.  FDM patchpoints, conditional stores and separate stencil
-@@ -7544,9 +7642,16 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -7570,9 +7668,16 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
                                           fdm_apply_store_coords<CHIP>, state);
           }
           if (store_common) {

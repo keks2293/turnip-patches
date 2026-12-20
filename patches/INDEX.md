@@ -6,9 +6,9 @@ itself says about its dependencies. The reasoning and the measured numbers are
 in each patch header, and the record of a measurement is the log in the last
 column: this table is a map, not a summary.
 
-- `patches/*.patch` (44) - the release set, applied in the order of
+- `patches/*.patch` (47) - the release set, applied in the order of
   `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries.
-- `patches/candidate/` (9) - measured, not shipped, in no release.
+- `patches/candidate/` (6) - measured, not shipped, in no release.
 - `patches/dropped/` (18) - retired from the release and candidate
   sets by the 2026-12-19 audit; kept as records, applied by no recipe:
   `patches/dropped/README.md`.
@@ -44,7 +44,7 @@ It is not the relation a patch needs at run time, which no apply test can see;
 that relation is stated in each header's `Relations:` line, and the
 `numbers its own header names` column points at it.
 
-57 further names do not resolve and are reported as advisory: they are in an archived report or a dated audit section, they name a patch file that was deleted on purpose (see Numbering above), or they are paths in another project's tree.
+59 further names do not resolve and are reported as advisory: they are in an archived report or a dated audit section, they name a patch file that was deleted on purpose (see Numbering above), or they are paths in another project's tree.
 
 ### Release set - Image layout, formats and UBWC compatibility
 
@@ -77,9 +77,12 @@ that relation is stated in each header's `Relations:` line, and the
 | **0026-turnip-generic-clear-setup-hoist** | tu: hoist generic clear layer setup | after `0025` | `0025` | `docs/a740-packet-count-evidence.md` `patches/0026-turnip-generic-clear-setup-hoist.patch` |
 | **0036-turnip-copy-buffer-region-setup** | tu: hoist copy_buffer() setup out of the region loop | yes | — | `results/rd-0036-counts.log` `results/region-hoists-p67.log` `tests/a740-region-record-bench.c` |
 | **0037-turnip-buffer-image-region-setup** | tu: hoist buffer-image copy setup out of the region loops | after `0022` | — | `results/rd-0037-counts.log` `results/region-hoists-p67.log` `tests/a740-region-record-bench.c` |
+| **0039-turnip-lrz-clear-setup-hoist** | tu: hoist invariant LRZ slow-clear setup out of the buffer loop | yes | — | `results/rd-0039-counts.log` `results/regate-hoists4-fixed.log` |
+| **0047-turnip-clear-range-setup-combined** | tu: hoist invariant generic image and depth/stencil clear range setup | yes | — | `results/clear-range-0047-price.log` `results/rd-0047-counts.log` `results/regate-hoists4-fixed.log` |
 | **0048-turnip-msaa-store-setup-hoist** | tu: hoist layer-invariant setup out of the MSAA GMEM store loop | yes | — | — |
 | **0062-turnip-gmem-store-ccu-clean-hoist** | tu: defer the slow GMEM store CCU clean for multi-layer stores | after `0024` | — | `results/bench-0062-cp-store.log` `tests/a740-cp-store-bench.c` `tests/a740-gmem-store-layers-probe.c` `docs/release.md` |
 | **0068-turnip-copy-image-region-batch** | tu: batch multi-region vkCmdCopyImage2 behind one setup | after `0018` | — | `results/region-hoists-p67.log` |
+| **0069-turnip-gmem-store-layer-setup** | tu: hoist the invariant CP_BLIT store setup out of the layer loop | after `0062` | — | `results/regate-hoists3-counts.log` `results/regate-hoists4-fixed.log` |
 
 ### Release set - Render mode, render passes and waits
 
@@ -121,9 +124,6 @@ that relation is stated in each header's `Relations:` line, and the
 |---|---|---|---|---|
 | **0030-turnip-profiled-small-rp** | Let profiled autotune algorithms tune small renderpasses without requiring | yes | `dc235840b19`; — | `results/bench-0030-small-rp.log` |
 | **0033-turnip-d32s8-clear-common-hoist** | Hoist the layer/rect-invariant generic clear setup for D32S8. | not on this base | `dc235840b19`; — | `results/bench-d32s8-clear.log` |
-| **0039-turnip-lrz-clear-setup-hoist** | Hoist invariant LRZ slow-clear setup out of the buffer loop. | yes | `dc235840b19`; — | `results/rd-0039-counts.log` `results/regate-hoists4-fixed.log` |
-| **0047-turnip-clear-range-setup-combined** | Hoist invariant generic image and depth/stencil clear range setup. | yes | `dc235840b19`; — | `results/clear-range-0047-price.log` `results/rd-0047-counts.log` `results/regate-hoists4-fixed.log` |
-| **0069-turnip-gmem-store-layer-setup** | Hoist the invariant CP_BLIT store setup out of the GMEM store layer loop. | after `0062` | the current line; — | `results/region-hoists-p67.log` `results/regate-hoists4-fixed.log` |
 | **0076-turnip-query-wait-sleep** | wait_for_available() polled the availability bit with no delay and no sleep until a five second | yes | `08f2049767a`; — | `results/query-wait-spin-0076.log` `tests/a740-query-wait-spin-probe.c` |
 | **0078-turnip-draw-state-noop-groups** | Draw state entries that cannot change the group table | yes | `9c5eee34b0b`; — | `results/draw-state-noop-0078.log` `results/draw-state-shader-groups-0079.log` |
 | **0079-turnip-draw-state-shader-groups** | Draw state entries for shader stages a pipeline has no shader for | not on this base | `64682bfea6`; — | `results/draw-state-shader-groups-0079.log` |

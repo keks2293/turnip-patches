@@ -1,21 +1,28 @@
-Hoist invariant LRZ slow-clear setup out of the buffer loop.
+tu: hoist invariant LRZ slow-clear setup out of the buffer loop
 
-tu6_clear_lrz() clears the two A7XX LRZ buffers with identical 2D setup and
-clear-value state; only the destination buffer and coordinates change.  Emit
-that state once before the loop and the teardown once after it.
+tu6_clear_lrz() clears the two A7XX LRZ buffers with identical 2D setup
+and clear-value state; only the destination buffer and coordinates
+change.  Emit that state once before the loop and the teardown once
+after it.
+
+Assisted-by: LLM
+Signed-off-by: rusmitkov <rusmitkov@gmail.com>
+
+---
 
 Measured: setup registers 3->2 with the destination writes and CP_BLIT unchanged, the
 depth-clear readback probe green, targeted CTS green. No benchmark claim.
 
-Evidence: results/rd-0039-counts.log
+Evidence: results/rd-0039-counts.log, with results/regate-hoists4-fixed.log (the
+re-gate on the current line, 2026-12-20)
 
 Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
 
-diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
-index 7de5d087671..9e345fe4b67 100644
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-20): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
 --- a/src/freedreno/vulkan/tu_clear_blit.cc
 +++ b/src/freedreno/vulkan/tu_clear_blit.cc
-@@ -2563,11 +2563,14 @@ tu6_clear_lrz(struct tu_cmd_buffer *cmd,
+@@ -2567,11 +2567,14 @@ tu6_clear_lrz(struct tu_cmd_buffer *cmd,
     tu_cs_emit_wfi(cs);
  
     const unsigned lrz_buffers = CHIP >= A7XX ? 2 : 1;
@@ -34,7 +41,7 @@ index 7de5d087671..9e345fe4b67 100644
        ops->dst_buffer(cs, PIPE_FORMAT_Z16_UNORM,
                        image->iova + image->lrz_layout.lrz_offset +
                        i * image->lrz_layout.lrz_buffer_size,
-@@ -2576,9 +2579,10 @@ tu6_clear_lrz(struct tu_cmd_buffer *cmd,
+@@ -2580,9 +2583,10 @@ tu6_clear_lrz(struct tu_cmd_buffer *cmd,
        ops->coords(cmd, cs, (VkOffset2D) {}, blt_no_coord,
                    (VkExtent2D) { image->lrz_layout.lrz_pitch, lrz_height });
        ops->run(cmd, cs);

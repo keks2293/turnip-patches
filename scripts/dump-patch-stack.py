@@ -75,6 +75,9 @@ STACK = [
     ("0090", ["tu: let the pipeline suballocator cache more than one BO"]),
     ("0091", ["tu: hand secondary command-buffer autotune batches to the queue"]),
     ("0092", ["tu: bound estimator samples while the samples counter is empty"]),
+    ("0039", ["tu: hoist invariant LRZ slow-clear setup out of the buffer loop"]),
+    ("0047", ["tu: hoist invariant generic image and depth/stencil clear range setup"]),
+    ("0069", ["tu: hoist the invariant CP_BLIT store setup out of the layer loop"]),
 ]
 
 NOTE = ("Re-exported against {base} ({date}): the prose above is unchanged, the hunk "

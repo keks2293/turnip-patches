@@ -1,6 +1,6 @@
 # The release set, in the order the commits sit in the ship line, onto Mesa
 # 27.0.0-devel 7b0e7e5b942
-# (2026-12-19, line 997701e281f). Written by scripts/dump-patch-stack.py; the source bundle
+# (2026-12-20, line 8c2da312728). Written by scripts/dump-patch-stack.py; the source bundle
 # carries exactly these files. Applying them in sorted file order - the loop in
 # HOW-TO-APPLY.txt - gives the same tree, and that is the order that is checked.
 # Everything else is in a subdirectory: patches/candidate/ (measured, in no
@@ -53,3 +53,6 @@
 0090-turnip-pipeline-suballoc-wider-recycle.patch
 0091-turnip-secondary-cb-autotune-batch.patch
 0092-turnip-samples-bound-while-the-counter-is-empty.patch
+0039-turnip-lrz-clear-setup-hoist.patch
+0047-turnip-clear-range-setup-combined.patch
+0069-turnip-gmem-store-layer-setup.patch
