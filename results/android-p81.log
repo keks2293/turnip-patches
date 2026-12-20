@@ -58,3 +58,12 @@
 # A740 on 2026-12-19 (out/audit-conformance-44-newbase, results/audit-conformance-44-newbase-
 # battery.log); this artefact adds 0902's four cross-build edits on top of that source. No Linux
 # release was published at this level, as there was none at android-p80 either.
+#
+# Published 2026-12-20 as https://github.com/keks2293/turnip-patches/releases/tag/27.0.0-devel-android-p81,
+# both assets uploaded under their staged names and sizes.  Post-publish re-download: the zip
+# comes back byte-identical (23d84588656d...), so the downloadable bytes are the built bytes.
+# At the maintainer's request the sixteen earlier releases - p68, p69, p70, p71, p73..p79 and
+# android-p67, android-p68, android-p71, android-p79, android-p80 - were deleted the same day
+# with `gh release delete --cleanup-tag`, so their remote tags went with them; this is the only
+# release left.  The local clone keeps its tags and the History table of docs/release.md stays
+# the record of the deleted ones.
