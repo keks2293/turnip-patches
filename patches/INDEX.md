@@ -121,9 +121,9 @@ that relation is stated in each header's `Relations:` line, and the
 |---|---|---|---|---|
 | **0030-turnip-profiled-small-rp** | Let profiled autotune algorithms tune small renderpasses without requiring | yes | `dc235840b19`; — | `results/bench-0030-small-rp.log` |
 | **0033-turnip-d32s8-clear-common-hoist** | Hoist the layer/rect-invariant generic clear setup for D32S8. | not on this base | `dc235840b19`; — | `results/bench-d32s8-clear.log` |
-| **0039-turnip-lrz-clear-setup-hoist** | Hoist invariant LRZ slow-clear setup out of the buffer loop. | yes | `dc235840b19`; — | `results/rd-0039-counts.log` |
-| **0047-turnip-clear-range-setup-combined** | Hoist invariant generic image and depth/stencil clear range setup. | yes | `dc235840b19`; — | `results/clear-range-0047-price.log` `results/rd-0047-counts.log` |
-| **0069-turnip-gmem-store-layer-setup** | Hoist the invariant CP_BLIT store setup out of the GMEM store layer loop. | after `0062` | the current line; — | `results/region-hoists-p67.log` |
+| **0039-turnip-lrz-clear-setup-hoist** | Hoist invariant LRZ slow-clear setup out of the buffer loop. | yes | `dc235840b19`; — | `results/rd-0039-counts.log` `results/regate-hoists4-fixed.log` |
+| **0047-turnip-clear-range-setup-combined** | Hoist invariant generic image and depth/stencil clear range setup. | yes | `dc235840b19`; — | `results/clear-range-0047-price.log` `results/rd-0047-counts.log` `results/regate-hoists4-fixed.log` |
+| **0069-turnip-gmem-store-layer-setup** | Hoist the invariant CP_BLIT store setup out of the GMEM store layer loop. | after `0062` | the current line; — | `results/region-hoists-p67.log` `results/regate-hoists4-fixed.log` |
 | **0076-turnip-query-wait-sleep** | wait_for_available() polled the availability bit with no delay and no sleep until a five second | yes | `08f2049767a`; — | `results/query-wait-spin-0076.log` `tests/a740-query-wait-spin-probe.c` |
 | **0078-turnip-draw-state-noop-groups** | Draw state entries that cannot change the group table | yes | `9c5eee34b0b`; — | `results/draw-state-noop-0078.log` `results/draw-state-shader-groups-0079.log` |
 | **0079-turnip-draw-state-shader-groups** | Draw state entries for shader stages a pipeline has no shader for | not on this base | `64682bfea6`; — | `results/draw-state-shader-groups-0079.log` |

@@ -1,0 +1,106 @@
+Re-gate RD packet counts for the 0039, 0047 and 0069 hoists on the 44-patch line
+==================================================================================
+
+Date: 2026-12-20.  Host: the A740 board itself (sm8550, Adreno 740, chip_id
+0x43050a01, devfreq 3d00000.gpu, top pstate 680 MHz).
+
+Arms
+----
+base: out/audit-conformance-44-newbase/libvulkan_freedreno.so
+      git-2a296d1008, sha256 21f9afeed0d4323bb529932ca3307dd32ed58880855037f95a8fe8c89729403d
+      Tree content identical to the release stack tip 997701e281f
+      (git diff empty); 44 patches on 7b0e7e5b942.
+cand: out/cand-hoists3/libvulkan_freedreno.so
+      git-8e42e79679, sha256 b14f8338763e88553b1fefcc8b0fbe639b91b6d6fffa20c49a602e2e97dc92b5
+      = 997701e281f + 0039 + 0047 + 0069 applied unmodified.
+
+Method
+------
+FD_RD_DUMP=enable, one .rd per submit, decoded with cffdump built from the same
+tree with -Dtools=freedreno (out/regate-tools/cffdump, RNN_PATH from the tree).
+Counts are real register writes, opcodes and CP events; cffdump register-state
+annotations (" + ...") are excluded.  Counter: scripts/rd-counter.py.
+These are command-stream evidence only and are not FPS claims.
+
+0039 LRZ slow-clear setup hoist
+-------------------------------
+Probe: build/a740-lrz-clear-probe with TU_DEBUG=nolrzfc; clear submit (submit 0).
+Both arms: RESULT: PASS, depth_bits=0x3e800000 bad_words=0.
+
+Counter                       base   cand   (original rd-0039-counts.log)
+RB_A2D_PIXEL_CNTL               3      2      3 -> 2
+RB_A2D_BLT_CNTL                 3      2      3 -> 2
+GRAS_A2D_BLT_CNTL               3      2      3 -> 2
+TPL1_A2D_BLT_CNTL               3      2      3 -> 2
+SP_A2D_OUTPUT_INFO              3      2      3 -> 2
+RB_A2D_CLEAR_COLOR_DW0          3      2      3 -> 2
+RB_A2D_DEST_BUFFER_INFO         4      4      4 -> 4
+CP_BLIT                         4      4      4 -> 4
+CCU_CLEAN_COLOR (event)         2      2      3 -> 3
+CCU_INVALIDATE_COLOR (event)    2      2      2 -> 2
+CACHE_INVALIDATE7 (event)       2      2      2 -> 2
+CP_WAIT_FOR_IDLE                5      5      5 -> 5
+
+The setup hoist reproduces exactly: the six common setup writes drop 3->2, every
+per-destination and event counter is identical between the arms.  CCU_CLEAN_COLOR
+reads 2 on both arms where the original evidence read 3: the shipped line defers
+one CCU clean (0062), and the parity between the arms is what the gate needs.
+
+0047 combined generic clear range setup hoist
+---------------------------------------------
+Probes: build/a740-image-clear-ranges-probe (vkCmdClearColorImage, eight ranges)
+and build/a740-depth-clear-mips-probe (vkCmdClearDepthStencilImage, eight
+subresource ranges); clear submit is submit 2 in both.  No TU_DEBUG override.
+Both probes PASS on both arms with bad_bytes=0
+(layers=8 clear=64 for color, mips=8 depth_clear=0.25 for depth).
+
+Counter                          base   cand   (original rd-0047-counts.log)
+RB_CLEAR_TARGET                   8      1      9 -> 2
+RB_RESOLVE_CNTL_0                 8      1      8 -> 1
+RB_RESOLVE_OPERATION              8      8      8 -> 8
+RB_RESOLVE_CLEAR_COLOR_DW0        8      8      8 -> 8
+RB_RESOLVE_CNTL_1                 8      8      8 -> 8
+CCU_RESOLVE (event)               8      8      9 -> 9
+CCU_END_RESOLVE_GROUP (event)     1      1      1 -> 1
+(identical for both probes)
+
+The range-independent setup writes drop from one per range to one per command in
+both clear paths, and every per-range counter is identical between the arms.
+The original evidence read 9->2 for RB_CLEAR_TARGET because the pre-clear cache
+flush also wrote it; on the current line that flush write is gone from this
+submit, so the loop reduction reads 8->1.  The direction and the mechanism are
+the same: eight writes became one.
+
+0069 GMEM store layer setup hoist
+---------------------------------
+Vehicle: build/a740-cp-store-bench with TU_DEBUG=gmem (the steer that reaches
+the slow GMEM store path at all), CP_STORE_LAYERS=16 and 4, steady-state submit
+18 decoded.  The store IB is the CP_INDIRECT_BUFFER whose IB_SIZE the decode
+reports; the other IB in the submit is byte-identical between the arms.
+
+shape        store IB base   store IB cand   delta    CP_BLIT   CCU_CLEAN events
+16 layers    0x1c4 = 452     0x102 = 258     -194     16 / 16   5 / 5
+4 layers     0x80  = 128     0x5a  = 90      -38      4 / 4     5 / 5
+
+Exactly the original numbers (452->258 at 16 layers, 128->90 at 4), with the
+blits and the cleans unchanged between the arms.
+
+Verdict
+-------
+All three hoists still shrink the command stream on the 44-patch line by the
+amount their headers claim, with every unchanged counter identical between the
+arms.  Correctness gates (battery, targeted CTS, cs-identity) follow in
+results/regate-*.log.
+
+Addendum (2026-12-20, later the same day)
+-----------------------------------------
+The 0069 numbers above are superseded.  That candidate fused INFO, SIZE and
+PITCH into one tu_cs_emit_regs() call; the helper packs values contiguously, so
+the PITCH value landed in the BASE slot (b2c2) and the real PITCH register kept
+its previous value.  Those runs printed the register-adjacency assert on the
+0069 arm only, and 4 legal CTS cases failed where the base passes all 4; the
+probe gates missed it because their shapes reuse a pitch matching the stale
+value.  The fix splits PITCH into its own packet: 452->259 at 16 layers,
+128->91 at 4.  The 0039 and 0047 numbers above stand - both are statically
+clean against this bug class.  Full story and gates:
+results/regate-hoists4-fixed.log.

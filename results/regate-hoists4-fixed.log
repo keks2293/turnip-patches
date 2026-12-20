@@ -1,0 +1,129 @@
+Re-gate of the 0039, 0047 and 0069 hoists on the 44-patch line, fixed 0069
+================================================================================
+
+Date: 2026-12-20.  Host: the A740 board itself (sm8550, Adreno 740, chip_id
+0x43050a01, devfreq 3d00000.gpu, top pstate 680 MHz).
+
+Why this log exists
+-------------------
+The first re-gate (results/regate-hoists3-counts.log) counted the streams
+correctly, but its 0069 branch carried a driver bug.  The hoisted setup fused
+INFO, SIZE and PITCH into one tu_cs_emit_regs() call.  That helper packs the
+values contiguously from the first register's address - the adjacency check in
+tu_cs.h is a non-fatal assert, it prints and execution continues with the wrong
+packing - so the sequence INFO(b2c0), SIZE(b2c1), PITCH(b2c4) wrote the PITCH
+value into b2c2, the low half of the per-layer destination BASE qword, and left
+the real PITCH register (b2c4) at whatever value it held before.  The store then
+resolved the source with a stale pitch.
+
+The runtime proof was in the runs themselves: every fused-register store submit
+printed
+
+    assert failed: regs[0].reg + 2 (0xb2c2) != regs[2].reg (0xb2c4)
+
+on the 0069 arm and nowhere else, and the targeted CTS set failed 4 of 1133
+cases on the candidate where the base passes all 4.  The probe gates missed the
+bug: the probe shapes reuse a source pitch that happens to match the stale
+register value, so their output stayed byte-exact.
+
+The fix splits the emission - INFO and SIZE as one packet, PITCH as its own,
+because the per-layer BASE qword sits between SIZE and PITCH - at the cost of
+one extra dword per setup call.  Verified: the 4 CTS cases pass, 12/12 over
+three reruns, and no assert appears in any fixed run's stdout.
+
+Arms
+----
+base: out/audit-conformance-44-newbase/libvulkan_freedreno.so
+      git-2a296d1008, sha256 21f9afeed0d4323bb529932ca3307dd32ed58880855037f95a8fe8c89729403d
+      Tree content identical to the release stack tip 997701e281f; 44 patches
+      on 7b0e7e5b942.
+cand: out/cand-hoists4/libvulkan_freedreno.so
+      sha256 25599d4bf52935746ae3cd6289863174b0560093b425e446bf5e0ed666bc07b5
+      = 997701e281f + 0039 + 0047 + 0069-fixed (trees/cand-hoists4, cc9333754f5).
+iso:  out/regate-0069/libvulkan_freedreno.so
+      sha256 43a941ecd3381534359faf4ff9039134341f2ae53f6412616131055e833e7d62
+      = 997701e281f + 0069-fixed only (trees/regate-0069, 873ce9bcf7b), the
+      isolated arm for the 0069 pricing.
+
+0039 and 0047
+-------------
+Both are statically clean against this bug class - single registers or separate
+packets, no gap inside an emit_regs call - and their stream counts stand as
+recorded in results/regate-hoists3-counts.log: 0039 drops the six common setup
+writes 3->2 with CP_BLIT 4/4; 0047 drops RB_CLEAR_TARGET 8->1 and
+RB_RESOLVE_CNTL_0 8->1 with every per-range counter identical.  Their time was
+priced on earlier lines and is inside floor there (the clear family in
+results/region-hoists-p67.log; 0047 isolated on p68 in
+results/clear-range-0047-price.log); it was not re-priced on this line.
+
+0069 RD counts, fixed
+---------------------
+Vehicle: build/a740-cp-store-bench with TU_DEBUG=gmem, CP_STORE_LAYERS=16 and 4,
+steady-state submit 18, decoded with out/regate-tools/cffdump, counted with
+scripts/rd-counter.py.
+
+shape        store IB base     store IB cand     delta    CP_BLIT   other IB
+16 layers    0x1c4 = 452       0x103 = 259       -193     16 / 16   0x3b2 both
+4 layers     0x80  = 128       0x5b  = 91        -37      4 / 4     0x172 both
+
+The fixed candidate reads one dword above the fused-register run (258/90) because
+PITCH now rides in its own packet instead of corrupting the BASE slot.  The full
+rd-counter table is identical between the arms at both shapes apart from the
+file header - the IB sizes above are the only stream difference - the CCU clean
+events are unchanged, and no assert appears in any fixed stdout.
+
+CTS gate, combined candidate vs base
+------------------------------------
+Set: cts/caselists/selected-a740-20261220.txt, 1133 cases,
+sha256 8fb234638b8189ab64d4cd906f97e9e17eede77bd4b857e99108fa9049ac33c9.
+Both arms, same session: 681 passed, 0 failed, 452 not supported, 0 warnings;
+the verdict lines are identical between the arms.  The 4 cases the fused export
+failed - each printed right after an adjacency assert:
+
+    dEQP-VK.renderpasses.dynamic_rendering.complete_secondary_cmd_buff.fragment_density_map.1_view.render.non_divisible_density_size.1_sample.static_subsampled_2_2_zero_offset_layered
+    dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.fragment_density_map.1_view.render.non_divisible_density_size.1_sample.static_subsampled_2_2
+    dEQP-VK.renderpasses.renderpass1.suballocation.multisample_resolve.r16_uint.samples_8_resolve_level_4
+    dEQP-VK.renderpasses.renderpass2.suballocation.multisample_resolve.r16g16b16a16_snorm.samples_8_baseLayer1
+
+all Pass on the fixed candidate.  Raw: results/raw/cts-regate-hoists4-{base,cand}-*/
+(local, not committed) and the fused run results/raw/cts-regate-hoists3-cand-*/.
+
+Battery
+-------
+scripts/probe-battery.sh over 30 probes: 27 PASS on both arms, verdicts
+identical (results/regate-battery-hoists4.log vs results/regate-battery-base.log).
+The 3 non-passes are the same pre-existing ones on both arms:
+a740-offset-wrap-probe (FAIL, wrapped stores), a740-sparse-layout-gate-probe
+(vkCreateDevice -8) and a740-sparse-unbind-probe (exit 139); none is a verdict
+about the patches.
+
+cs-identity
+-----------
+scripts/cs-identity-check.sh, rp-bench vehicle at 1920x1080, shapes 0, 2 and 5,
+base vs the combined candidate: 25/25 dumps byte-identical.  The untouched
+command paths emit identical packets.
+
+0069 pricing on this line, isolated
+-----------------------------------
+scripts/run-ab-bench.sh, base = newbase, cand = out/regate-0069, TU_DEBUG=gmem
+on both arms, ROUNDS=7, clock rule applied.  gpu_ns medians:
+
+shape               base    cand     delta    floor   ratio    verdict
+16L 517x293         91874   91874    +0       52      0.00     inside floor
+16L 13x11           21093   21458    +365     469     0.78     inside floor
+4L 13x11            10052   9999     -53      105     0.50     inside floor
+1L 13x11 (control)  7239    7291     +52      260     0.20     inside floor
+
+At 1 layer the split path does not apply, so that shape is a control: the two
+arms take the same path and the time agrees.  Raw: results/raw/bench/
+cpstore-regate-h4-*.
+
+Verdict
+-------
+All three hoists shrink the command stream on the 44-patch line with the
+mechanism their headers describe.  0069's shrink is 452->259 and 128->91 dwords
+with flat measured time, and it ships only in the fixed form: the fused-register
+export fails 4 legal CTS cases that the base passes.  Under the
+stream-reduction-with-flat-time rule all three qualify.  Not measured: 0039 and
+0047 were not re-priced on this line (the earlier-line prices are cited above);
+the timing vehicle is the cp-store bench, not a game or DXVK shape.
