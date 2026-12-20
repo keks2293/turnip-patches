@@ -1,3 +1,13 @@
+tu: add FD6_UBWC_B8G8R8A8_INT to the compat table
+
+Add a compat class for the B8G8R8A8 integer formats.  B8G8R8A8_UNORM and
+B8G8R8A8_SRGB use it when ubwc_unorm_snorm_int_compatible is set; SNORM
+requires that property, while UINT and SINT always map to it.
+
+Assisted-by: LLM
+
+---
+
 0006: the FD6_UBWC_B8G8R8A8_INT type in the compat table of freedreno_ubwc.h.
 
 Relations: standalone. The same file was also edited by the retired 0011

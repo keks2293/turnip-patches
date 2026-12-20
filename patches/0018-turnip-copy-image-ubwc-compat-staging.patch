@@ -1,3 +1,17 @@
+tu: reinterpret UBWC-UBWC copies when the storage agrees
+
+A copy between differently formatted UBWC images always staged through a
+linear BO, even when both formats share the same UBWC encoding.  Allow
+direct reinterpretation on gen2 when fd6_ubwc_compat_mode() returns the
+same known compat class for both formats.  Keep the existing linear,
+R8G8-tiling and swap checks and the conservative gen3 gate; unknown or
+different classes still stage.  Incompatible pairs are reported under
+TU_DEBUG=perf.
+
+Assisted-by: LLM
+
+---
+
 0018: reinterpret UBWC-UBWC copies when the device says the storage agrees.
 
 Status: in the release set (`patches/RELEASE-STACK.txt`). The source change

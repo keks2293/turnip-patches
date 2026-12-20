@@ -1,3 +1,16 @@
+tu: hoist GMEM store sync out of the layer loop
+
+The slow GMEM store path emitted FD_CACHE_INVALIDATE,
+FD_CCU_CLEAN_BLIT_CACHE (A7xx+) and WFI once per layer, although those
+waits do not depend on the layer's destination view or GMEM offset.  Emit
+the triplet once before the layer loop and pass emit_sync=false to
+store_cp_blit().  The trailing FD_CCU_CLEAN_COLOR after each CP_BLIT is
+unchanged.
+
+Assisted-by: LLM
+
+---
+
 0020: hoist GMEM store sync out of the layer loop.
 
 Status: in the release set (`patches/RELEASE-STACK.txt`). The source change

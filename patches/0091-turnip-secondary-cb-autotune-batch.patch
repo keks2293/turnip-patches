@@ -1,3 +1,17 @@
+tu: hand secondary command-buffer autotune batches to the queue
+
+tu_CmdExecuteCommands() merged a secondary's stream and visibility
+patchpoints but not its autotune entry batch, so the secondary's
+samples-passed counter ran while its entries were never processed and
+mean_samples stayed zero.  Carry executed secondaries' batches in
+cmd_buf_ctx, assign them the submit fence in on_submit(), and clear the
+list afterwards.  Skip batches already active or from SIMULTANEOUS_USE
+command buffers, which keep the default mode.
+
+Generated-by: LLM
+
+---
+
 A command buffer that executes a secondary hands its autotune batch to the queue
 
 tu_autotune::on_submit hands the queue the entry batch of each command buffer the

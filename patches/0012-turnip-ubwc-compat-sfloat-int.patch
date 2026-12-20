@@ -1,3 +1,16 @@
+tu: add the _SFLOAT members to the integer UBWC compat classes
+
+fd6_ubwc_compat_mode() returned UNKNOWN for every _FLOAT format.  The
+float and integer views of a typeless family have the same bits, swizzle
+and tiled markup, so map the float members to the existing integer compat
+classes: R16G16_FLOAT, R16G16B16A16_FLOAT and R32/R32G32/R32G32B32A32
+FLOAT.  Leave Z32_FLOAT UNKNOWN as it is not part of a colour typeless
+family.
+
+Assisted-by: LLM
+
+---
+
 0012: _SFLOAT members in the integer UBWC compat classes of fd6_ubwc_compat_mode().
 
 Status: in the release set (`patches/RELEASE-STACK.txt`), restored on

@@ -1,3 +1,17 @@
+tu: share autotune render-pass buffers from one chunk per command buffer
+
+Every render-pass entry took a separate 64-byte reservation from the
+autotune suballocator, with an alloc/free pair per pass.  Let the batch
+keep a vector of chunks from the same suballocator, handed out as
+16-byte-aligned slots; start chunks at 512 bytes and grow geometrically
+up to 32 KiB.  Release the chunks in process_entries(), before
+mark_inactive(), at the point where per-pass reservations used to be
+released.
+
+Assisted-by: LLM
+
+---
+
 turnip: take the autotune render-pass buffers from one chunk per command buffer
 
 Every render pass of a tunable pass took its own 64-byte reservation from the autotune

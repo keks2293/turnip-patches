@@ -1,3 +1,24 @@
+tu: drop the samples metric from a pass that cannot earn the credit
+
+With the RMW credit enabled, the samples counter affects the mode only
+through the repeated destination-read credit:
+
+    sysmem = S + D
+    gmem   = markup * G + D - C + R
+    C      = MIN2(2 * (mean_samples - pixels) * rmw_per_sample, D)
+
+C is zero for a pass whose draws never blend or read back the
+destination, so the counter cannot change the decision.  Detect those
+passes from their recorded draws and skip their sampling counter pair;
+keep the counter for the old 11/10 credit arm and for pass identities
+that ever read the destination.  Add rmw_per_sample to the bandwidth log.
+
+TU_DEBUG=no_samples_skip restores the counter on these passes.
+
+Generated-by: LLM
+
+---
+
 turnip: drop the samples metric from a pass that cannot earn the credit
 
 With the read-modify-write credit on, the counter reaches the render-mode answer

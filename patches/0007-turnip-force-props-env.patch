@@ -1,3 +1,15 @@
+tu: add TU_FORCE_PROPS to override driver properties
+
+Let TU_FORCE_PROPS set boolean fd6_gpu_info properties and selected
+QCTDD quirks by name, and TU_MAX_DRAW_STATES set max_draw_states, so a
+property observed on another chip can be tested without rebuilding per
+flag.  Applied flags and unknown names are logged; the override is not
+validated and a wrong flag can cause corruption or hangs.
+
+Assisted-by: LLM
+
+---
+
 0007: TU_FORCE_PROPS - force driver properties from an environment
 variable.
 

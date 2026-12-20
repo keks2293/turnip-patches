@@ -1,3 +1,16 @@
+tu: add R16 and packed-10-bit rows to the UBWC compat table
+
+fd6_ubwc_compat_mode() has no entries for single-channel 16-bit formats
+or R10G10B10A2, so mutable format lists containing them lose UBWC
+compression.  Add rows for the R16 variants (UNORM, SNORM, UINT, SINT and
+FLOAT) and for R10G10B10A2_UNORM and R10G10B10A2_UINT, the two packed-10-bit
+formats with tiled entries.  R8 and 3-component formats remain blocked by
+tu6_ubwc_possible(), not by this table.
+
+Assisted-by: LLM
+
+---
+
 0011: rows for single-channel 16-bit and packed 10-bit in fd6_ubwc_compat_mode().
 
 Status: in the release set (`patches/RELEASE-STACK.txt`), restored on

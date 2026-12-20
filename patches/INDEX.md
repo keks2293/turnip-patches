@@ -52,68 +52,68 @@ that relation is stated in each header's `Relations:` line, and the
 |---|---|---|---|---|
 | **0004-turnip-format-list-predicate-move** | tu: move the mutable format-list predicates to tu_formats | yes | `0005`, `0010`, `0014` | `docs/mesa-fork-branches.md` `patches/waiting-for-mr/README.md` |
 | **0005-turnip-mutable-uniform-swap-tiling** | tu: keep tiling for mutable format lists with uniform swaps | after `0004` | `0010`, `0014` | — |
-| **0006-turnip-b8g8r8a8-int-compat-type** | 0006: the FD6_UBWC_B8G8R8A8_INT type in the compat table of freedreno_ubwc.h. | yes | `0011`, `0012` | — |
+| **0006-turnip-b8g8r8a8-int-compat-type** | tu: add FD6_UBWC_B8G8R8A8_INT to the compat table | yes | `0011`, `0012` | — |
 | **0009-turnip-nv12-mutable-keep-tiling** | tu: keep tiling for mutable NV12, disable only UBWC | yes | `0005`, `0050` | `docs/analysis.md` |
 | **0010-turnip-single-channel-swap-tiling** | tu: do not demote a format list for a single-channel swap difference | after `0005` | `0005` | — |
-| **0011-turnip-ubwc-compat-r16-and-10bit** | 0011: rows for single-channel 16-bit and packed 10-bit in fd6_ubwc_compat_mode(). | yes | `0006`, `0012` | `results/test-0011.log` `results/test-CEIL-base.log` `results/test-CEIL-exp0011.log` `results/test-stack.log` |
-| **0012-turnip-ubwc-compat-sfloat-int** | 0012: _SFLOAT members in the integer UBWC compat classes of fd6_ubwc_compat_mode(). | yes | `0005`, `0006`, `0010`, `0011` | `results/test-0012.log` `results/test-backup-oct2.log` `results/test-stack.log` `tests/a740-ubwc-clear-bw-bench.c` |
+| **0011-turnip-ubwc-compat-r16-and-10bit** | tu: add R16 and packed-10-bit rows to the UBWC compat table | yes | `0006`, `0012` | `results/test-0011.log` `results/test-CEIL-base.log` `results/test-CEIL-exp0011.log` `results/test-stack.log` |
+| **0012-turnip-ubwc-compat-sfloat-int** | tu: add the _SFLOAT members to the integer UBWC compat classes | yes | `0005`, `0006`, `0010`, `0011` | `results/test-0012.log` `results/test-backup-oct2.log` `results/test-stack.log` `tests/a740-ubwc-clear-bw-bench.c` |
 | **0014-turnip-mutable-no-list-tiling** | tu: use the mutable compatibility class when no format list is given | after `0009` | `0004`, `0005`, `0010` | — |
-| **0041-turnip-blit-region-setup** | Hoist invariant blit setup out of the multi-region loop. | yes | — | `results/rd-0041-counts.log` `results/region-hoists-p67.log` `tests/a740-region-record-bench.c` |
+| **0041-turnip-blit-region-setup** | tu: hoist invariant blit setup out of the region loop | yes | — | `results/rd-0041-counts.log` `results/region-hoists-p67.log` `tests/a740-region-record-bench.c` |
 | **0050-turnip-format-decision-naming** | tu: name the tiled-layout format-independence question | after `0014` | `0009`, `0014` | — |
 | **0064-turnip-mutable-list-base-format** | tu: include the image format in mutable format-list queries | after `0050` | `0004`, `0005`, `0010`, `0014`, `0050` | — |
-| **0071-turnip-lrz-memory-initialised-memo** | turnip: remember that an image's LRZ memory has been written | yes | — | `results/lrz-memo-0071.log` `results/lrz-stale-clear-probe.log` `results/rp-lrz-area.log` `scripts/tile-resolve-gate.sh` |
+| **0071-turnip-lrz-memory-initialised-memo** | tu: remember when an image's LRZ memory has been written | yes | — | `results/lrz-memo-0071.log` `results/lrz-stale-clear-probe.log` `results/rp-lrz-area.log` `scripts/tile-resolve-gate.sh` |
 
 ### Release set - Copy, clear and resolve
 
 | patch | what it does | applies onto the base | numbers its own header names | evidence |
 |---|---|---|---|---|
-| **0018-turnip-copy-image-ubwc-compat-staging** | 0018: reinterpret UBWC-UBWC copies when the device says the storage agrees. | yes | `0016`, `0017` | `results/bench-0018-gen2.log` `tests/a740-0018-copy-bench.c` `tests/a740-copy-mutable-probe.c` `patches/0018-turnip-copy-image-ubwc-compat-staging.patch` |
-| **0019-turnip-clear-gmem-loop-swap** | 0019: emit GMEM clear state once per attachment, not once per clear rectangle. | yes | `0015`, `0017`, `0018` | `tests/a740-clear-attachments-probe.c` `patches/0019-turnip-clear-gmem-loop-swap.patch` |
-| **0020-turnip-hoist-gmem-store-sync** | 0020: hoist GMEM store sync out of the layer loop. | yes | `0019` | `tests/a740-clear-attachments-probe.c` `docs/a740-packet-count-evidence.md` `patches/0020-turnip-hoist-gmem-store-sync.patch` |
-| **0021-turnip-hoist-gmem-clear-ids** | 0021: hoist GMEM clear resolve-group IDs out of the rect/layer loops. | after `0019` | `0019`, `0020` | `tests/a740-clear-attachments-probe.c` `patches/0021-turnip-hoist-gmem-clear-ids.patch` |
-| **0022-turnip-unaligned-i2b-row-batch** | 0022: batch unaligned image-to-buffer copies when the pitch is 64-byte aligned. | yes | `0019`, `0020`, `0021` | `tests/a740-unaligned-i2b-probe.c` `docs/a740-packet-count-evidence.md` `patches/0022-turnip-unaligned-i2b-row-batch.patch` |
-| **0024-turnip-hoist-store-sync-batch** | 0024: hoist the GMEM store sync across attachments. | after `0020` | `0020` | `docs/a740-packet-count-evidence.md` `patches/0024-turnip-hoist-store-sync-batch.patch` |
-| **0025-turnip-generic-clear-state-hoist** | 0025: hoist generic clear resolve IDs, format and write mask. | yes | `0021` | `patches/0025-turnip-generic-clear-state-hoist.patch` |
-| **0026-turnip-generic-clear-setup-hoist** | 0026: hoist generic clear layer setup. | after `0025` | `0025` | `docs/a740-packet-count-evidence.md` `patches/0026-turnip-generic-clear-setup-hoist.patch` |
-| **0036-turnip-copy-buffer-region-setup** | Hoist copy_buffer() setup out of the vkCmdCopyBuffer2() region loop. | yes | — | `results/rd-0036-counts.log` `results/region-hoists-p67.log` `tests/a740-region-record-bench.c` |
-| **0037-turnip-buffer-image-region-setup** | Hoist buffer<->image setup out of the multi-region command loops. | after `0022` | — | `results/rd-0037-counts.log` `results/region-hoists-p67.log` `tests/a740-region-record-bench.c` |
-| **0048-turnip-msaa-store-setup-hoist** | Hoist layer-invariant setup out of the MSAA slow GMEM store loop. | yes | — | — |
-| **0062-turnip-gmem-store-ccu-clean-hoist** | Defer the slow GMEM store CCU clean for simple multi-layer stores. | after `0024` | — | `results/bench-0062-cp-store.log` `tests/a740-cp-store-bench.c` `tests/a740-gmem-store-layers-probe.c` `docs/release.md` |
-| **0068-turnip-copy-image-region-batch** | Batch a multi-region vkCmdCopyImage2 behind a single setup. | after `0018` | — | `results/region-hoists-p67.log` |
+| **0018-turnip-copy-image-ubwc-compat-staging** | tu: reinterpret UBWC-UBWC copies when the storage agrees | yes | `0016`, `0017` | `results/bench-0018-gen2.log` `tests/a740-0018-copy-bench.c` `tests/a740-copy-mutable-probe.c` `patches/0018-turnip-copy-image-ubwc-compat-staging.patch` |
+| **0019-turnip-clear-gmem-loop-swap** | tu: emit GMEM clear state once per attachment | yes | `0015`, `0017`, `0018` | `tests/a740-clear-attachments-probe.c` `patches/0019-turnip-clear-gmem-loop-swap.patch` |
+| **0020-turnip-hoist-gmem-store-sync** | tu: hoist GMEM store sync out of the layer loop | yes | `0019` | `tests/a740-clear-attachments-probe.c` `docs/a740-packet-count-evidence.md` `patches/0020-turnip-hoist-gmem-store-sync.patch` |
+| **0021-turnip-hoist-gmem-clear-ids** | tu: hoist GMEM clear resolve-group IDs out of the loops | after `0019` | `0019`, `0020` | `tests/a740-clear-attachments-probe.c` `patches/0021-turnip-hoist-gmem-clear-ids.patch` |
+| **0022-turnip-unaligned-i2b-row-batch** | tu: batch unaligned image-to-buffer copies with aligned pitch | yes | `0019`, `0020`, `0021` | `tests/a740-unaligned-i2b-probe.c` `docs/a740-packet-count-evidence.md` `patches/0022-turnip-unaligned-i2b-row-batch.patch` |
+| **0024-turnip-hoist-store-sync-batch** | tu: hoist the GMEM store sync across attachments | after `0020` | `0020` | `docs/a740-packet-count-evidence.md` `patches/0024-turnip-hoist-store-sync-batch.patch` |
+| **0025-turnip-generic-clear-state-hoist** | tu: hoist generic clear resolve state out of the loops | yes | `0021` | `patches/0025-turnip-generic-clear-state-hoist.patch` |
+| **0026-turnip-generic-clear-setup-hoist** | tu: hoist generic clear layer setup | after `0025` | `0025` | `docs/a740-packet-count-evidence.md` `patches/0026-turnip-generic-clear-setup-hoist.patch` |
+| **0036-turnip-copy-buffer-region-setup** | tu: hoist copy_buffer() setup out of the region loop | yes | — | `results/rd-0036-counts.log` `results/region-hoists-p67.log` `tests/a740-region-record-bench.c` |
+| **0037-turnip-buffer-image-region-setup** | tu: hoist buffer-image copy setup out of the region loops | after `0022` | — | `results/rd-0037-counts.log` `results/region-hoists-p67.log` `tests/a740-region-record-bench.c` |
+| **0048-turnip-msaa-store-setup-hoist** | tu: hoist layer-invariant setup out of the MSAA GMEM store loop | yes | — | — |
+| **0062-turnip-gmem-store-ccu-clean-hoist** | tu: defer the slow GMEM store CCU clean for multi-layer stores | after `0024` | — | `results/bench-0062-cp-store.log` `tests/a740-cp-store-bench.c` `tests/a740-gmem-store-layers-probe.c` `docs/release.md` |
+| **0068-turnip-copy-image-region-batch** | tu: batch multi-region vkCmdCopyImage2 behind one setup | after `0018` | — | `results/region-hoists-p67.log` |
 
 ### Release set - Render mode, render passes and waits
 
 | patch | what it does | applies onto the base | numbers its own header names | evidence |
 |---|---|---|---|---|
-| **0053-turnip-gmem-tile-replay-cost** | Charge GMEM for replaying every draw once per tile (tile_replay autotune flag) | yes | — | `results/rp-mode-patch-check-k2m.log` `results/rp-mode-tile-replay.log` `scripts/rp-mode-map-fit.py` |
-| **0056-turnip-tile-replay-charge-default** | mode: turn the tile-replay charge on by default | after `0053` | — | `results/rp-many-hash.log` `results/rp-mode-map.log` |
-| **0057-turnip-gmem-rmw-coalesce-cost** | mode: credit GMEM only for the destination reads it keeps off memory | after `0056` | — | `results/rp-mode-feature.log` `scripts/rp-mode-flag-ab-report.py` `scripts/rp-mode-rmw-rule.py` |
-| **0058-turnip-gmem-rmw-coalesce-default** | mode: turn the RMW credit on by default | after `0056` | — | `results/rp-mode-rmw-rule.log` `scripts/rp-mode-rmw-rule.py` |
-| **0059-turnip-small-rp-bandwidth-decide** | mode: let the bandwidth estimator decide a render pass of fewer than five draws | after `0058` | — | `results/rp-mode-small-rp.log` `scripts/rp-mode-flag-ab-report.py` `scripts/rp-mode-rmw-rule.py` |
-| **0060-turnip-small-rp-decide-default** | mode: decide render passes of fewer than five draws by default | after `0058` | — | `results/rp-mode-rmw-rule.log` `results/rp-mode-small-rp.log` `scripts/rp-cs-smallrp-census.sh` `scripts/rp-mode-rmw-rule.py` |
-| **0073-turnip-answer-a-draw-free-render-pass-without-the-autotuner** | turnip: answer a draw-free render pass without the autotuner | after `0072` | — | — |
-| **0074-turnip-drop-the-samples-metric-when-no-draw-reads-destination** | turnip: drop the samples metric from a pass that cannot earn the credit | after `0073` | — | — |
-| **0083-turnip-one-chunk-of-autotune-render-pass-buffers-per-command-buffer** | turnip: take the autotune render-pass buffers from one chunk per command buffer | yes | — | `tests/a740-cmd-cost-bench.c` |
-| **0086-turnip-unsampled-rp-no-history** | An unsampled render pass answers from the model, without its history | after `0074` | — | `results/autotune-unsampled-0086.log` `results/cts-rp-0086.log` `scripts/rp-cs-unsampled-identity.py` `scripts/rp-unsampled-mode-check.sh` |
-| **0091-turnip-secondary-cb-autotune-batch** | A command buffer that executes a secondary hands its autotune batch to the queue | yes | — | `results/secondary-cb-autotune-0091.log` `results/secondary-cb-autotune-p78.log` |
-| **0092-turnip-samples-bound-while-the-counter-is-empty** | turnip: give the render-mode estimator a bound on samples while its counter is empty | after `0087` | — | `results/rp-mode-static-prior.log` |
+| **0053-turnip-gmem-tile-replay-cost** | tu: charge GMEM for per-tile draw replay in the bandwidth estimator | yes | — | `results/rp-mode-patch-check-k2m.log` `results/rp-mode-tile-replay.log` `scripts/rp-mode-map-fit.py` |
+| **0056-turnip-tile-replay-charge-default** | tu: enable the tile-replay bandwidth charge by default | after `0053` | — | `results/rp-many-hash.log` `results/rp-mode-map.log` |
+| **0057-turnip-gmem-rmw-coalesce-cost** | tu: credit GMEM only for destination reads kept on-chip | after `0056` | — | `results/rp-mode-feature.log` `scripts/rp-mode-flag-ab-report.py` `scripts/rp-mode-rmw-rule.py` |
+| **0058-turnip-gmem-rmw-coalesce-default** | tu: enable the RMW credit by default | after `0056` | — | `results/rp-mode-rmw-rule.log` `scripts/rp-mode-rmw-rule.py` |
+| **0059-turnip-small-rp-bandwidth-decide** | tu: let the bandwidth estimator decide passes with fewer than five draws | after `0058` | — | `results/rp-mode-small-rp.log` `scripts/rp-mode-flag-ab-report.py` `scripts/rp-mode-rmw-rule.py` |
+| **0060-turnip-small-rp-decide-default** | tu: enable bandwidth decisions for small render passes by default | after `0058` | — | `results/rp-mode-rmw-rule.log` `results/rp-mode-small-rp.log` `scripts/rp-cs-smallrp-census.sh` `scripts/rp-mode-rmw-rule.py` |
+| **0073-turnip-answer-a-draw-free-render-pass-without-the-autotuner** | tu: answer a draw-free render pass without the autotuner | after `0072` | — | — |
+| **0074-turnip-drop-the-samples-metric-when-no-draw-reads-destination** | tu: drop the samples metric from a pass that cannot earn the credit | after `0073` | — | — |
+| **0083-turnip-one-chunk-of-autotune-render-pass-buffers-per-command-buffer** | tu: share autotune render-pass buffers from one chunk per command buffer | yes | — | `tests/a740-cmd-cost-bench.c` |
+| **0086-turnip-unsampled-rp-no-history** | tu: answer an unsampled render pass from the model without history | after `0074` | — | `results/autotune-unsampled-0086.log` `results/cts-rp-0086.log` `scripts/rp-cs-unsampled-identity.py` `scripts/rp-unsampled-mode-check.sh` |
+| **0091-turnip-secondary-cb-autotune-batch** | tu: hand secondary command-buffer autotune batches to the queue | yes | — | `results/secondary-cb-autotune-0091.log` `results/secondary-cb-autotune-p78.log` |
+| **0092-turnip-samples-bound-while-the-counter-is-empty** | tu: bound estimator samples while the samples counter is empty | after `0087` | — | `results/rp-mode-static-prior.log` |
 
 ### Release set - Device init, state and the debug environment
 
 | patch | what it does | applies onto the base | numbers its own header names | evidence |
 |---|---|---|---|---|
-| **0007-turnip-force-props-env** | 0007: TU_FORCE_PROPS - force driver properties from an environment | yes | — | — |
-| **0072-turnip-ccu-clean-only-when-dirtied** | turnip: only clean the CCU at end of a command buffer that could have dirtied it | after `0071` | — | `results/eocb-clean-0072.log` |
-| **0080-turnip-keep-dynamic-framebuffer-tile-search** | turnip: keep the dynamic framebuffer's tile search | yes | — | `tests/a740-cmd-cost-bench.c` `tests/a740-dyn-tiling-memo-probe.c` `tests/a740-rp-bench.c` |
-| **0087-turnip-pipeline-draw-state-block** | A graphics pipeline packs the draw-state block its bind emits | after `0086` | `0078`, `0079`, `0081`, `0086` | `results/pipeline-draw-state-block-0087.log` |
-| **0089-turnip-pipeline-draw-state-block-no-bo** | The pipeline draw-state block is built in a buffer, not in a command stream | after `0087` | `0087` | `results/bo-cache-census.log` `results/pipe-create-no-bo-0089.log` `scripts/bo-census.sh` `scripts/cs-identity-check.sh` |
-| **0090-turnip-pipeline-suballoc-wider-recycle** | candidate: a pipeline pool recycles more than one BO | yes | — | `results/pipe-suballoc-cache-0090.log` `tests/a740-cmd-cost-bench.c` `tests/a740-pipe-create-probe.c` |
+| **0007-turnip-force-props-env** | tu: add TU_FORCE_PROPS to override driver properties | yes | — | — |
+| **0072-turnip-ccu-clean-only-when-dirtied** | tu: only clean the CCU at end of command buffers that dirtied it | after `0071` | — | `results/eocb-clean-0072.log` |
+| **0080-turnip-keep-dynamic-framebuffer-tile-search** | tu: keep the dynamic framebuffer's tile search | yes | — | `tests/a740-cmd-cost-bench.c` `tests/a740-dyn-tiling-memo-probe.c` `tests/a740-rp-bench.c` |
+| **0087-turnip-pipeline-draw-state-block** | tu: pack the pipeline draw-state block at pipeline creation | after `0086` | `0078`, `0079`, `0081`, `0086` | `results/pipeline-draw-state-block-0087.log` |
+| **0089-turnip-pipeline-draw-state-block-no-bo** | tu: build the pipeline draw-state block in a buffer | after `0087` | `0087` | `results/bo-cache-census.log` `results/pipe-create-no-bo-0089.log` `scripts/bo-census.sh` `scripts/cs-identity-check.sh` |
+| **0090-turnip-pipeline-suballoc-wider-recycle** | tu: let the pipeline suballocator cache more than one BO | yes | — | `results/pipe-suballoc-cache-0090.log` `tests/a740-cmd-cost-bench.c` `tests/a740-pipe-create-probe.c` |
 
 ### Release set - Other
 
 | patch | what it does | applies onto the base | numbers its own header names | evidence |
 |---|---|---|---|---|
-| **0066-turnip-lrz-keep-after-partial-area-clear** | Keep LRZ for the next renderpass after a depth clear over a partial render area | yes | — | `results/depth-readback.log` `results/rp-lrz-area.log` `scripts/tile-resolve-gate.sh` `tests/a740-depth-sample-probe.c` |
+| **0066-turnip-lrz-keep-after-partial-area-clear** | tu: keep LRZ for the next pass after a partial depth clear | yes | — | `results/depth-readback.log` `results/rp-lrz-area.log` `scripts/tile-resolve-gate.sh` `tests/a740-depth-sample-probe.c` |
 
 ### Candidates (in no release)
 

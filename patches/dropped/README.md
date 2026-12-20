@@ -22,9 +22,9 @@ roundtrip matrix is unchanged (0 MISMATCH), the new `tests/a740-ubwc-list-clearv
 passes both clear paths, and `tests/a740-ubwc-clear-bw-bench.c` prices the kept compression
 at -64.4% (1024x1024 R32G32B32A32) and -33.6% (4096x4096 R16) per clear, ABBA at the top
 pstate. That is a measured win with no conformance delta, which is the restore criterion;
-the commits are `tmp-audit-restore` a9ef03cbfac and 2a296d1008f (post-rebase
-SHAs; they were 82fc1c3da0c and 363c68b596c before the move onto
-`7b0e7e5b942`) and the line is built as
+the commits are `tmp-audit-restore` d31063b2285 and 997701e281f (after the
+2026-12-20 message cleanup; they were a9ef03cbfac and 2a296d1008f after the
+move onto `7b0e7e5b942`, and 82fc1c3da0c and 363c68b596c before it) and the line is built as
 `out/audit-conformance-44-newbase`. No game/vkd3d-app A/B was run: the bench is a synthetic
 clear-traffic proxy.
 

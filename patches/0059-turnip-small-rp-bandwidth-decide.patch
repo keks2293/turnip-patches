@@ -1,3 +1,17 @@
+tu: let the bandwidth estimator decide passes with fewer than five draws
+
+get_optimal_mode() returns SYSMEM for passes with fewer than five draws
+before running any algorithm, because small passes are hard to identify
+across command buffers.  The bandwidth estimator does not learn and
+answers from the pass state, so lift the refusal for it behind
+mod_flag::SMALL_RP_DECIDE, off by default.  Profiled and profiled_imm
+keep the refusal.  TU_AUTOTUNE_FLAGS=tune_small lifts it for all
+algorithms.
+
+Assisted-by: LLM
+
+---
+
 mode: let the bandwidth estimator decide a render pass of fewer than five draws
 
 get_optimal_mode returns SYSMEM for any pass with fewer than five draws before any

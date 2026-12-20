@@ -1,3 +1,15 @@
+tu: hoist copy_buffer() setup out of the region loop
+
+tu_CmdCopyBuffer2() selects one common block size for every region, so
+the A2D format setup is invariant across the command.  Emit it once
+before the region loop and tear it down once after instead of repeating
+both per region.  The unaligned-store flush is still resolved before
+setup and performed at most once.
+
+Assisted-by: LLM
+
+---
+
 Hoist copy_buffer() setup out of the vkCmdCopyBuffer2() region loop.
 
 tu_CmdCopyBuffer2() already chooses one common block size for every region,

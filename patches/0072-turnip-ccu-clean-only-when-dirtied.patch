@@ -1,3 +1,21 @@
+tu: only clean the CCU at end of command buffers that dirtied it
+
+vkEndCommandBuffer() unconditionally adds CCU_CLEAN_COLOR|CCU_CLEAN_DEPTH
+to the flush bits, so every command buffer, including empty, signal-only
+and timestamp-only buffers, pays two CP_EVENT_WRITE7 events and their
+quiescence.  Track whether the command buffer could have left CCU lines
+dirty: set ccu_dirty on pipeline bind, render pass begin and the r3d
+blit/clear engine, and inherit it at ExecuteCommands.  Pending cleans in
+tu_clean_all_pending still emit; only the speculative end-of-command
+pair is gated.  Generic clears invalidate rather than dirty, and r2d
+copies bypass the CCU.
+
+TU_DEBUG=no_eocb_clean restores the unconditional pair.
+
+Assisted-by: LLM
+
+---
+
 turnip: only clean the CCU at end of a command buffer that could have dirtied it
 
 vkEndCommandBuffer ORs CCU_CLEAN_COLOR|CCU_CLEAN_DEPTH into the flush bits

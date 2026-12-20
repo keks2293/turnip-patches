@@ -1,3 +1,16 @@
+tu: batch unaligned image-to-buffer copies with aligned pitch
+
+tu_copy_image_to_buffer() fell back to one CP_BLIT per row whenever the
+destination VA or pitch was not 64-byte aligned.  The per-row destination
+X offset is the same for every row when the pitch is 64-byte aligned, so
+use one multi-row blit for non-rotated copies with aligned pitch and an
+unaligned VA.  Keep the per-row fallback for rotated copies and unaligned
+pitch, and preserve the MAX_VIEWPORT_SIZE overflow handling.
+
+Assisted-by: LLM
+
+---
+
 0022: batch unaligned image-to-buffer copies when the pitch is 64-byte aligned.
 
 Status: in the release set (`patches/RELEASE-STACK.txt`). The source change

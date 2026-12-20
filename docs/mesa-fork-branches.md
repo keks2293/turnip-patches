@@ -34,8 +34,9 @@ the commit body and the authored comments to what the code cannot say itself;
 the tree is `e5d113d19e7`, the measured two-commit tree with comment text only
 changed. Remote tips now: `rm/tu-sparse-residency` `c73b16f27b2` - the submitter
 rebased `d55972e54e8` onto mesa main `4ba105a` on 2026-12-15, and that is what
-mesa!47454 tracks - and `rm/nir-offset-wrap` `5f26205c410` (rebased onto
-`7b0e7e5b942`, commit message updated with the 2026-12-19 A740 A/B). The sparse
+mesa!47454 tracks - and `rm/nir-offset-wrap` `10fe026c998` (rebased onto
+`7b0e7e5b942`, commit message updated with the 2026-12-19 A740 A/B;
+rewritten again on 2026-12-20). The sparse
 branches were force-pushed with `--force-with-lease` before any MR existed. The
 first rewrite had already renamed the gate-lift subject: the change is common
 code (it removes a condition, not a gen2 branch) and its subject now says so.
@@ -128,7 +129,7 @@ ships without the sparse change until mesa!47479 merges; then the upstream
 version replaces the waiting file and the number is retired for good
 (`patches/waiting-for-mr/README.md`). Update later the same day: the entire
 fork moved onto `upstream/main` `7b0e7e5b942` (see the section at the end of
-this file); the ship line is `tmp-audit-restore` at `2a296d1008f`. The three documented generic-clear failures
+this file); the ship line is `tmp-audit-restore` at `997701e281f`. The three documented generic-clear failures
 (`stale-lrz-tiles`, `clear-load-load`, `one-load-nodraw`, 49152 px each,
 `results/audit-conformance-43-lrz-tile.log`) are the undefined unordered
 shapes of the section above, not conformance failures. Per
@@ -706,7 +707,7 @@ fix; 0006/0024/0068/0069 no longer present retired files as live dependencies.
 
 ### MR !47617 (`rm/tu-generic-clear-a7xx`)
 
-The MR branch `rm/tu-generic-clear-a7xx` is now `b744c8dfced` on
+The MR branch `rm/tu-generic-clear-a7xx` is now `24a954800a5` on
 `5595ee94083` (upstream main), carrying only the two result-invariant hoist commits
 (the generic-clear gate commit was removed from the MR; its tip is archived at tag
 `archive/gc-pass-gate` = `c690a98f380`).  The MR is perf-only with its marginal measured
@@ -806,8 +807,9 @@ pass:
   line's `8be58d950fd` as upstream side after one aborted attempt) replayed
   clean. Verified the honest way: the sorted set of `+`/`-` lines of each
   line's full diff against its base is identical before and after the rebase,
-  so no code change rode along with the move. New tips: restore `2a296d1008f`,
-  drop `b2e2c53ce1f`.
+  so no code change rode along with the move. Tips: restore `997701e281f`
+  (was `2a296d1008f` before the 2026-12-20 message cleanup), drop
+  `b2e2c53ce1f`.
 - **All ten live branches re-cut onto `7b0e7e5b942` by cherry-pick from the
   rebased line**, then force-pushed with `--force-with-lease` pinned to the
   recorded remote tip. Two branches conflicted in the `tu_debug_flags` enum /
@@ -817,13 +819,14 @@ pass:
   commits on the line); each was resolved to the commit's own lines only, and
   the resulting diffs were checked line-for-line against the line's per-commit
   diffs. A per-commit sweep over all 23 cherry-picked commits reports every
-  one content-identical to the line (or old-branch) version. New tips:
-  `rm/nir-offset-wrap` `5f26205c410`, `rm/tu-ccu-clean` `e6aa7a68dfa`,
-  `rm/tu-clear-hoists` `c940553b4bd`, `rm/tu-copy-hoists` `02b2c1a74ea`,
-  `rm/tu-copy-image-ubwc` `6d1ca282b1e`, `rm/tu-format-list-tiling`
-  `cf829b3413c`, `rm/tu-lrz` `67b507cc5b3`, `rm/tu-pipeline-draw-state`
-  `68048076859`, `rm/tu-ubwc-compat` `3cc3bfeb70d`,
-  `rm/tu-generic-clear-hoists` `a0f6c87d775` (the !47617 replacement MR
+  one content-identical to the line (or old-branch) version. Tips after the
+  2026-12-20 commit-message cleanup (see the last section):
+  `rm/nir-offset-wrap` `10fe026c998`, `rm/tu-ccu-clean` `3cec7b54d1c`,
+  `rm/tu-clear-hoists` `0da03cfb348`, `rm/tu-copy-hoists` `c5c28615da1`,
+  `rm/tu-copy-image-ubwc` `a2c3a3072f2`, `rm/tu-format-list-tiling`
+  `cf829b3413c`, `rm/tu-lrz` `1b3f0f97576`, `rm/tu-pipeline-draw-state`
+  `d9a0ebde951`, `rm/tu-ubwc-compat` `f57172de869`,
+  `rm/tu-generic-clear-hoists` `623c2bdefe0` (the !47617 replacement MR
   branch; its rewritten commit messages survive the cherry-pick).
 - **Release branch renamed with the base.** `rm/release-stack-7b0e7e5b942`
   (`tmp-audit-restore`, 44 commits) pushed; the old
@@ -899,3 +902,36 @@ store was allowed, so it is not a conformance fix.
   `0904` is the same offset-wrap fix as `rm/nir-offset-wrap`. Banners-Turnip
   AIO contributes nothing else for A740 at this base (surveyed in
   `docs/android-banners-line.md` / `docs/android-kgsl-patch-survey.md`).
+
+## Commit-message cleanup (2026-12-20)
+
+Commit messages on every fork branch were shortened to Mesa style: the
+rationale, constraints, debug knobs and trailers stay, while lab-local
+evidence (result logs, build paths, probe/benchmark narration, status prose)
+was removed. The patch files keep that old evidence below a `---` fold and
+carry the clean commit message above it. No trees changed, every fork branch
+was rewritten, and the remote branches were force-pushed with
+`--force-with-lease` pinned to the previous remote tip (the local test
+branches were rewritten in place; `rm/tu-format-list-tiling` and
+`rm/tu-sparse-unbind` were unchanged).
+
+| branch | before | after |
+|---|---|---|
+| `rm/android-ndk-r29` | `bae016014b4` | `6f04111b958` |
+| `rm/gc-ccu-test` | `c95a6aa03a7` | `dfc738f4444` |
+| `rm/gc-wfi-test` | `7a3db2abd45` | `82ffa50277c` |
+| `rm/nir-offset-wrap` | `5f26205c410` | `10fe026c998` |
+| `rm/quirk-test-on` | `49c2fc97ad3` | `d97c7a54ce1` |
+| `rm/release-stack-7b0e7e5b942` | `2a296d1008f` | `997701e281f` |
+| `rm/tu-ccu-clean` | `e6aa7a68dfa` | `3cec7b54d1c` |
+| `rm/tu-clear-hoists` | `c940553b4bd` | `0da03cfb348` |
+| `rm/tu-copy-hoists` | `02b2c1a74ea` | `c5c28615da1` |
+| `rm/tu-copy-image-ubwc` | `6d1ca282b1e` | `a2c3a3072f2` |
+| `rm/tu-format-list-tiling` | `cf829b3413c` | `cf829b3413c` |
+| `rm/tu-generic-clear-a7xx` | `b744c8dfced` | `24a954800a5` |
+| `rm/tu-generic-clear-hoists` | `a0f6c87d775` | `623c2bdefe0` |
+| `rm/tu-lrz` | `67b507cc5b3` | `1b3f0f97576` |
+| `rm/tu-pipeline-draw-state` | `68048076859` | `d9a0ebde951` |
+| `rm/tu-sparse-residency` | `c32170a6c69` | `5374b1ce817` |
+| `rm/tu-sparse-unbind` | `27edf507520` | `27edf507520` |
+| `rm/tu-ubwc-compat` | `3cc3bfeb70d` | `f57172de869` |

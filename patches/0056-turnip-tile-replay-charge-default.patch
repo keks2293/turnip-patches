@@ -1,3 +1,17 @@
+tu: enable the tile-replay bandwidth charge by default
+
+Turn the GMEM tile-replay charge on by default.  Extend
+TU_AUTOTUNE_FLAGS so names add to the default set and no_<name> removes
+one; parse_debug_string() can only set bits, so a default-on flag
+otherwise could not be disabled without losing the other defaults.
+Accept none as the counterpart of all and report unknown names.
+
+TU_AUTOTUNE_FLAGS=no_tile_replay restores the previous behaviour.
+
+Assisted-by: LLM
+
+---
+
 mode: turn the tile-replay charge on by default
 
 TU_AUTOTUNE_FLAGS=tile_replay charges the GMEM side of the bandwidth estimator

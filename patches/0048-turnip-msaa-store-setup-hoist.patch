@@ -1,3 +1,15 @@
+tu: hoist layer-invariant setup out of the MSAA GMEM store loop
+
+store_3d_blit() emitted the cache invalidate/WFI, scratch save, r3d
+setup/teardown and CCU clean for every layer of a multi-layer 3D GMEM
+store.  Split it into setup, per-layer and teardown parts and share the
+layer-invariant work.  Keep the original per-layer sequence for FDM
+patchpoints, conditional stores and separate stencil planes.
+
+Assisted-by: LLM
+
+---
+
 Hoist layer-invariant setup out of the MSAA slow GMEM store loop.
 
 store_3d_blit() emits the cache invalidate/WFI, scratch save, r3d setup/teardown

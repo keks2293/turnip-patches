@@ -1,3 +1,20 @@
+tu: credit GMEM only for destination reads kept on-chip
+
+The bandwidth estimator discounted all GMEM draw traffic by 11/10, which
+is wrong for passes that do not benefit from tiled rendering.  Charge the
+remaining draw traffic at full weight and subtract only the repeated
+destination reads saved by keeping the pixels on-chip:
+
+    coalesced      = 2 * (mean_samples - pixels) * rmw_bandwidth_per_sample
+    gmem_bandwidth = gmem_pp * pixels * 11/10 + D - coalesced
+
+using the existing per-sample RMW bandwidth and samples counter.  Enable
+with TU_AUTOTUNE_FLAGS=rmw_coalesce (off by default).
+
+Assisted-by: LLM
+
+---
+
 mode: credit GMEM only for the destination reads it keeps off memory
 
 The bandwidth estimator charges the draw-call traffic to SYSMEM whole and to

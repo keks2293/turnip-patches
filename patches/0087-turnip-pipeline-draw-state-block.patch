@@ -1,3 +1,19 @@
+tu: pack the pipeline draw-state block at pipeline creation
+
+A graphics pipeline bind built its CP_SET_DRAW_STATE packet entry by
+entry with tu_cs_emit_draw_state(), although those values depend only on
+the pipeline and device.  Compute the dwords once at pipeline creation
+with the same emitter and store them in the pipeline.  A bind whose
+computed mask still equals pipeline->set_state_mask emits the block with
+one tu_cs_emit_array(); a bind that drops a bit keeps the per-entry path.
+The block is at most 70 dwords per pipeline.
+
+TU_DEBUG=no_pipeline_draw_state forces the per-entry path.
+
+Assisted-by: LLM
+
+---
+
 A graphics pipeline packs the draw-state block its bind emits
 
 A graphics bind builds a CP_SET_DRAW_STATE packet entry by entry: a header, then the ten

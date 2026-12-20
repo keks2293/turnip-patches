@@ -1,3 +1,22 @@
+tu: charge GMEM for per-tile draw replay in the bandwidth estimator
+
+The bandwidth estimator did not account for GMEM rendering replaying every
+draw call in every tile after the first.  Add a charge proportional to
+drawcall_count and extra tiles behind the tile_replay autotune flag:
+
+    gmem_bandwidth += (vsc_tile_count - 1) * drawcall_count *
+                      TILE_REPLAY_BANDWIDTH
+
+Use vsc_tile_count already computed by the tiling config instead of
+re-deriving it from a bin size.  TILE_REPLAY_BANDWIDTH is 2 MiB, chosen
+from A740 measurements; the flag is off by default and enabled with
+TU_AUTOTUNE_FLAGS=tile_replay.  Single-tile passes are not covered by the
+per-tile charge.
+
+Assisted-by: LLM
+
+---
+
 Charge GMEM for replaying every draw once per tile (tile_replay autotune flag)
 
 tu_autotune's BANDWIDTH algorithm compares the two render modes by bytes per

@@ -1,3 +1,20 @@
+tu: bound estimator samples while the samples counter is empty
+
+The RMW credit uses mean_samples, which is only available from a GPU
+counter read back after submission, so a pass that reads its destination
+runs its first frames with C = 0 and can stay in SYSMEM.  Until the
+counter has a value, use the sum of per-draw scissor areas clipped to the
+render area as the samples bound.  Apply the bound only while
+mean_samples is zero, to passes that read the destination, without
+depth/stencil writes, and only when the command buffer owns the
+framebuffer; once the counter returns a value it is used as before.
+
+TU_DEBUG=no_static_samples restores the cold answer.
+
+Generated-by: LLM
+
+---
+
 turnip: give the render-mode estimator a bound on samples while its counter is empty
 
 The bandwidth estimator charges a pass that reads its colour attachment back the

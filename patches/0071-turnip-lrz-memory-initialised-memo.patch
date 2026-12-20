@@ -1,3 +1,21 @@
+tu: remember when an image's LRZ memory has been written
+
+tu_lrz_clear() writes the whole LRZ image in every render pass that
+forfeits fast clear, although one write per image is enough.  Track in
+tu_image when the LRZ memory has been written: allow the skip only for
+images with usages render passes can reach (DEPTH_STENCIL_ATTACHMENT,
+TRANSFER_SRC, SAMPLED, INPUT_ATTACHMENT), not sparse images, on CHIP >=
+A7XX, and set the bit on submit rather than record so a discarded command
+buffer cannot claim the write happened.  Clear the bit when memory is
+bound.  The sparse exclusion matters because a sparse rebind does not go
+through tu_image_bind().
+
+TU_DEBUG=no_lrz_memo restores the unconditional write.
+
+Assisted-by: LLM
+
+---
+
 turnip: remember that an image's LRZ memory has been written
 
 The whole-LRZ image write of tu_lrz_clear() - the FMT6_16_UNORM blits over every

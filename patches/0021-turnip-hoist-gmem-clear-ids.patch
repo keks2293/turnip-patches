@@ -1,3 +1,14 @@
+tu: hoist GMEM clear resolve-group IDs out of the loops
+
+The aspect mask, pipe format, write mask and resolve-group buffer ID are
+constant for an attachment, but tu_clear_gmem_attachments() recomputed
+them in every rect and layer iteration.  Resolve them once per attachment
+before the loops; the first-use order in the resolve group is unchanged.
+
+Assisted-by: LLM
+
+---
+
 0021: hoist GMEM clear resolve-group IDs out of the rect/layer loops.
 
 Status: in the release set (`patches/RELEASE-STACK.txt`). The source change

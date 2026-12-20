@@ -1,3 +1,14 @@
+tu: enable the RMW credit by default
+
+Enable the destination-read credit in the bandwidth estimator by default,
+charging GMEM for draw traffic at full weight except for repeated
+destination reads kept on-chip.  TU_AUTOTUNE_FLAGS=no_rmw_coalesce
+restores the previous 11/10 discount.
+
+Assisted-by: LLM
+
+---
+
 mode: turn the RMW credit on by default
 
 TU_AUTOTUNE_FLAGS=rmw_coalesce charges the GMEM side of the bandwidth estimator its

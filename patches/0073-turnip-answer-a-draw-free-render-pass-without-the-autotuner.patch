@@ -1,3 +1,18 @@
+tu: answer a draw-free render pass without the autotuner
+
+A render pass with no draws has no draw traffic to model: the draw,
+coalesced-RMW and tile-replay terms are zero, and the history is read
+only through them.  The remaining traffic is declared by the pass itself,
+so compute the answer directly with the same order and tie-break, without
+the history lookup or samples counter.  The result is not always SYSMEM:
+a clear without store goes to GMEM.
+
+TU_DEBUG=no_zero_draw_fast restores the previous path.
+
+Generated-by: LLM
+
+---
+
 turnip: answer a draw-free render pass without the autotuner
 
 A render pass with no draws has no draw traffic for the bandwidth model to

@@ -1,3 +1,16 @@
+tu: hoist buffer-image copy setup out of the region loops
+
+tu_CmdCopyBufferToImage2() and tu_CmdCopyImageToBuffer2() can share one
+A2D setup and teardown across regions when they use the same image aspect
+and no transform.  Split the per-region helpers into prepare, setup,
+region and finish parts and use the shared setup when possible.  Resolve
+the image-to-buffer unaligned-store flush before setup and finalize it
+once after the loop; keep the original per-region path otherwise.
+
+Assisted-by: LLM
+
+---
+
 Hoist buffer<->image setup out of the multi-region command loops.
 
 tu_CmdCopyBufferToImage2() and tu_CmdCopyImageToBuffer2() can emit one A2D

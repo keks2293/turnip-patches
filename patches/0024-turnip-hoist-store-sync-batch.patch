@@ -1,3 +1,17 @@
+tu: hoist the GMEM store sync across attachments
+
+The invalidate/clean/WFI triplet emitted before a slow GMEM store does not
+depend on the destination attachment, so a batch of slow stores can share
+one copy.  Emit it once in tu6_emit_gmem_stores() when every store in the
+batch qualifies and pass emit_sync=false to the per-attachment path.
+Keep the old placement for FDM, conditional stores, MSAA and
+GMEM-to-GMEM resolves, whose load blit would happen after the hoisted
+sync, and keep it on A6xx.  Share one helper for the fast-path decision.
+
+Assisted-by: LLM
+
+---
+
 0024: hoist the GMEM store sync across attachments.
 
 Status: in the release set (`patches/RELEASE-STACK.txt`). The source change

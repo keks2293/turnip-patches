@@ -1,3 +1,17 @@
+tu: let the pipeline suballocator cache more than one BO
+
+The pipeline suballocator kept one recycled BO, so creating and
+destroying pipelines forced a GEM object allocation every ~34 pipelines.
+Give tu_bo_suballocator a cache budget and configure the pipeline pool
+for 8 BOs / 1 MiB; allocation now picks the smallest cached BO that fits,
+and oversized objects stay cached for a later request.  Other pools keep
+the one-slot behaviour.  TU_PIPELINE_SUBALLOC_CACHE_BOS and
+TU_PIPELINE_SUBALLOC_CACHE_KIB override the budget.
+
+Assisted-by: LLM
+
+---
+
 candidate: a pipeline pool recycles more than one BO
 
 A graphics pipeline takes its command blob and its shader binaries out of

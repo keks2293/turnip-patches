@@ -1,3 +1,21 @@
+tu: answer an unsampled render pass from the model without history
+
+With the RMW credit enabled, the samples counter affects the bandwidth
+model only through the destination-read credit, and the history only
+supplies mean_samples.  A pass whose draws never read the destination
+cannot change its answer through either, so skip the history lookup, map
+entry, GPU allocation and fence command stream for it and call model()
+with mean_samples = 0.  Keep the same order and tie-break.  Exclude
+passes that may blend, PROFILED mode, the old credit arm and passes with
+an image that has ever been read as a destination; keep generating the
+key so salt values are unchanged.
+
+TU_DEBUG=no_unsampled_fast restores the history path.
+
+Assisted-by: LLM
+
+---
+
 An unsampled render pass answers from the model, without its history
 
 The samples counter the render-mode autotuner programs per render pass reaches the answer through

@@ -1,3 +1,15 @@
+tu: hoist invariant blit setup out of the region loop
+
+tu_CmdBlitImage2() can emit one blit setup for regions that share aspect,
+format, filter and transform state.  Split tu6_blit_image() into prepare,
+setup, per-region and teardown helpers and batch matching regions.  Keep
+the original path for D32S8 aspect splits and regions with different setup
+state.
+
+Assisted-by: LLM
+
+---
+
 Hoist invariant blit setup out of the multi-region loop.
 
 tu_CmdBlitImage2() can emit one blit setup for regions that share aspect,

@@ -1,3 +1,18 @@
+tu: keep LRZ for the next pass after a partial depth clear
+
+tu_lrz_init_state() disabled LRZ for the next render pass when a pass
+cleared depth over only part of the depth image, because fast-clear flags
+would describe depth outside the cleared area.  Forfeit fast clear for
+this pass instead: marking the whole fast-clear buffer dirty makes later
+loads read depth memory, while the LRZ direction written inside the area
+stays valid and the next pass may keep using LRZ.  Keep the slow LRZ
+memory clear in tu_lrz_clear(), since the clearing pass reads it in its
+own binning pass.
+
+Assisted-by: LLM
+
+---
+
 Keep LRZ for the next renderpass after a depth clear over a partial render area
 
 tu_lrz_init_state() drops LRZ for the next renderpass whenever a pass clears

@@ -1,3 +1,16 @@
+tu: build the pipeline draw-state block in a buffer
+
+Pipeline creation built the cached draw-state dwords through a growable
+command stream, which allocates and maps a GEM object for each pipeline
+even though only the host-side dwords are used.  Emit them into a stack
+buffer with tu_cs_init_external() and keep the same 70-dword bound; fall
+back to the per-entry bind path if the mask would exceed it.  Command
+streams are byte-identical.
+
+Assisted-by: LLM
+
+---
+
 The pipeline draw-state block is built in a buffer, not in a command stream
 
 0087 packs, at pipeline creation, the `CP_SET_DRAW_STATE` block that binding a graphics pipeline

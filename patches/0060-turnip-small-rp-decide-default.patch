@@ -1,3 +1,15 @@
+tu: enable bandwidth decisions for small render passes by default
+
+Turn mod_flag::SMALL_RP_DECIDE on by default so the bandwidth estimator
+answers passes with fewer than five draws instead of returning SYSMEM
+unconditionally.  Keep the cut-off for the profiled algorithms, where the
+identity problem is real.  TU_AUTOTUNE_FLAGS=no_small_rp_decide restores
+the previous default.
+
+Assisted-by: LLM
+
+---
+
 mode: decide render passes of fewer than five draws by default
 
 TU_AUTOTUNE_FLAGS=small_rp_decide lets the bandwidth estimator answer a pass with

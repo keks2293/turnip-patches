@@ -8,11 +8,12 @@ tree silently - 0014 stayed in its 19.11 form while the line carried a different
 25.11 onwards, and nothing noticed until a rebase compared the two.  Dumping the bodies
 from the commits that are actually shipped makes the files and the tree the same fact.
 
-The prose header of each file (everything before its first `--- a/` line) is kept as it
-was: it holds the reasoning, the measured numbers and the `Relations:` line, which no
-commit message carries.  The diff body is replaced by the diff of the commit or the run of
-commits that carries that patch in the line, so a re-export after a rebase refreshes only
-the hunk context.
+The header of each file has two parts: the commit message above a `---` fold (refreshed
+from the commit in the line) and the evidence prose below it (kept as it was: it holds the
+reasoning, the measured numbers and the `Relations:` line, which no commit message
+carries).  The diff body is replaced by the diff of the commit or the run of commits that
+carries that patch in the line, so a re-export after a rebase refreshes the message, prose
+fold and hunk context.
 
 The number -> commit map is the STACK table below, in apply order.  On the current line
 each patch is one commit (scripts/apply-patch-stack.sh lays them out that way); the STACK
@@ -32,48 +33,48 @@ import sys
 STACK = [
     ("0004", ["tu: move the mutable format-list predicates to tu_formats"]),
     ("0005", ["tu: keep tiling for mutable format lists with uniform swaps"]),
-    ("0006", ["0006: the FD6_UBWC_B8G8R8A8_INT type in the compat table of freedreno_ubwc.h."]),
-    ("0007", ["0007: TU_FORCE_PROPS - force driver properties from an environment variable."]),
+    ("0006", ["tu: add FD6_UBWC_B8G8R8A8_INT to the compat table"]),
+    ("0007", ["tu: add TU_FORCE_PROPS to override driver properties"]),
     ("0009", ["tu: keep tiling for mutable NV12, disable only UBWC"]),
     ("0010", ["tu: do not demote a format list for a single-channel swap difference"]),
-    ("0011", ["turnip: add R16 and packed-10-bit rows to the UBWC compat table"]),
-    ("0012", ["turnip: add the _SFLOAT members to the integer UBWC compat classes"]),
+    ("0011", ["tu: add R16 and packed-10-bit rows to the UBWC compat table"]),
+    ("0012", ["tu: add the _SFLOAT members to the integer UBWC compat classes"]),
     ("0014", ["tu: use the mutable compatibility class when no format list is given"]),
-    ("0018", ["0018: reinterpret UBWC-UBWC copies when the device says the storage agrees."]),
-    ("0019", ["0019: emit GMEM clear state once per attachment, not once per clear rectangle."]),
-    ("0020", ["0020: hoist GMEM store sync out of the layer loop."]),
-    ("0021", ["0021: hoist GMEM clear resolve-group IDs out of the rect/layer loops."]),
-    ("0022", ["0022: batch unaligned image-to-buffer copies when the pitch is 64-byte aligned."]),
-    ("0024", ["0024: hoist the GMEM store sync across attachments."]),
-    ("0025", ["0025: hoist generic clear resolve IDs, format and write mask."]),
-    ("0026", ["0026: hoist generic clear layer setup."]),
+    ("0018", ["tu: reinterpret UBWC-UBWC copies when the storage agrees"]),
+    ("0019", ["tu: emit GMEM clear state once per attachment"]),
+    ("0020", ["tu: hoist GMEM store sync out of the layer loop"]),
+    ("0021", ["tu: hoist GMEM clear resolve-group IDs out of the loops"]),
+    ("0022", ["tu: batch unaligned image-to-buffer copies with aligned pitch"]),
+    ("0024", ["tu: hoist the GMEM store sync across attachments"]),
+    ("0025", ["tu: hoist generic clear resolve state out of the loops"]),
+    ("0026", ["tu: hoist generic clear layer setup"]),
     ("0050", ["tu: name the tiled-layout format-independence question"]),
-    ("0053", ["Charge GMEM for replaying every draw once per tile (tile_replay autotune flag)"]),
-    ("0056", ["mode: turn the tile-replay charge on by default"]),
-    ("0057", ["mode: credit GMEM only for the destination reads it keeps off memory"]),
-    ("0058", ["mode: turn the RMW credit on by default"]),
-    ("0059", ["mode: let the bandwidth estimator decide a render pass of fewer than five draws"]),
-    ("0060", ["mode: decide render passes of fewer than five draws by default"]),
-    ("0048", ["Hoist layer-invariant setup out of the MSAA slow GMEM store loop."]),
-    ("0062", ["Defer the slow GMEM store CCU clean for simple multi-layer stores."]),
+    ("0053", ["tu: charge GMEM for per-tile draw replay in the bandwidth estimator"]),
+    ("0056", ["tu: enable the tile-replay bandwidth charge by default"]),
+    ("0057", ["tu: credit GMEM only for destination reads kept on-chip"]),
+    ("0058", ["tu: enable the RMW credit by default"]),
+    ("0059", ["tu: let the bandwidth estimator decide passes with fewer than five draws"]),
+    ("0060", ["tu: enable bandwidth decisions for small render passes by default"]),
+    ("0048", ["tu: hoist layer-invariant setup out of the MSAA GMEM store loop"]),
+    ("0062", ["tu: defer the slow GMEM store CCU clean for multi-layer stores"]),
     ("0064", ["tu: include the image format in mutable format-list queries"]),
-    ("0066", ["Keep LRZ for the next renderpass after a depth clear over a partial render area"]),
-    ("0036", ["Hoist copy_buffer() setup out of the vkCmdCopyBuffer2() region loop."]),
-    ("0041", ["Hoist invariant blit setup out of the multi-region loop."]),
-    ("0037", ["Hoist buffer<->image setup out of the multi-region command loops."]),
-    ("0068", ["Batch a multi-region vkCmdCopyImage2 behind a single setup."]),
-    ("0071", ["turnip: remember that an image's LRZ memory has been written"]),
-    ("0072", ["turnip: only clean the CCU at end of a command buffer that could have dirtied it"]),
-    ("0073", ["turnip: answer a draw-free render pass without the autotuner"]),
-    ("0074", ["turnip: drop the samples metric from a pass that cannot earn the credit"]),
-    ("0080", ["turnip: keep the dynamic framebuffer's tile search"]),
-    ("0083", ["turnip: take the autotune render-pass buffers from one chunk per command buffer"]),
-    ("0086", ["An unsampled render pass answers from the model, without its history"]),
-    ("0087", ["A graphics pipeline packs the draw-state block its bind emits"]),
-    ("0089", ["The pipeline draw-state block is built in a buffer, not in a command stream"]),
-    ("0090", ["candidate: a pipeline pool recycles more than one BO"]),
-    ("0091", ["A command buffer that executes a secondary hands its autotune batch to the queue"]),
-    ("0092", ["turnip: give the render-mode estimator a bound on samples while its counter is empty"]),
+    ("0066", ["tu: keep LRZ for the next pass after a partial depth clear"]),
+    ("0036", ["tu: hoist copy_buffer() setup out of the region loop"]),
+    ("0041", ["tu: hoist invariant blit setup out of the region loop"]),
+    ("0037", ["tu: hoist buffer-image copy setup out of the region loops"]),
+    ("0068", ["tu: batch multi-region vkCmdCopyImage2 behind one setup"]),
+    ("0071", ["tu: remember when an image's LRZ memory has been written"]),
+    ("0072", ["tu: only clean the CCU at end of command buffers that dirtied it"]),
+    ("0073", ["tu: answer a draw-free render pass without the autotuner"]),
+    ("0074", ["tu: drop the samples metric from a pass that cannot earn the credit"]),
+    ("0080", ["tu: keep the dynamic framebuffer's tile search"]),
+    ("0083", ["tu: share autotune render-pass buffers from one chunk per command buffer"]),
+    ("0086", ["tu: answer an unsampled render pass from the model without history"]),
+    ("0087", ["tu: pack the pipeline draw-state block at pipeline creation"]),
+    ("0089", ["tu: build the pipeline draw-state block in a buffer"]),
+    ("0090", ["tu: let the pipeline suballocator cache more than one BO"]),
+    ("0091", ["tu: hand secondary command-buffer autotune batches to the queue"]),
+    ("0092", ["tu: bound estimator samples while the samples counter is empty"]),
 ]
 
 NOTE = ("Re-exported against {base} ({date}): the prose above is unchanged, the hunk "
@@ -100,8 +101,8 @@ def body(tree, first, last):
     return "\n".join(kept) + "\n"
 
 
-def header(patch_file, base, date):
-    """Keep the existing prose, drop the note this script writes, append a fresh one.
+def header(patch_file, commit_msg, base, date):
+    """Put the commit message above a `---` fold and keep the prose below it.
 
     The cut is at the first line that starts a diff.  The published files are not all in
     one style: some carry `diff --git` and `index` before `--- a/`, some start the diff at
@@ -109,9 +110,20 @@ def header(patch_file, base, date):
     """
     text = open(patch_file, encoding="utf-8").read()
     cuts = [i for i in (text.find("\ndiff --git "), text.find("\n--- a/")) if i != -1]
-    prose = text[:min(cuts)] if cuts else text
-    prose = re.sub(r"\nRe-exported against Mesa [^\n]*\n", "\n", prose)
-    return prose.rstrip("\n") + "\n\n" + NOTE.format(base=base, date=date)
+    old_header = text[:min(cuts)] if cuts else text
+    old_header = re.sub(r"\nRe-exported against Mesa [^\n]*\n", "\n", old_header)
+    lines = old_header.splitlines()
+    try:
+        fold = next(i for i, l in enumerate(lines) if l.strip() == "---")
+        prose = "\n".join(lines[fold + 1:])
+    except StopIteration:
+        prose = old_header
+    prose = prose.strip("\n")
+    parts = [commit_msg.strip("\n"), "\n---"]
+    if prose:
+        parts += ["", prose]
+    parts += ["", NOTE.format(base=base, date=date).rstrip("\n")]
+    return "\n".join(parts)
 
 
 def main(argv):
@@ -156,7 +168,8 @@ def main(argv):
             print("%s: %d files matching" % (number, len(matches)), file=sys.stderr)
             return 1
         path = matches[0]
-        text = header(path, "Mesa 27.0.0-devel " + sha, date) + "\n" + body(tree, first, last)
+        msg = git(tree, "log", "-1", "--format=%B", first).rstrip("\n")
+        text = header(path, msg, "Mesa 27.0.0-devel " + sha, date) + "\n\n" + body(tree, first, last)
         open(path, "w", encoding="utf-8").write(text)
         stack_list.append(path[len(pdir) + 1:])
         files = len(re.findall(r"^--- a/", text, re.M))

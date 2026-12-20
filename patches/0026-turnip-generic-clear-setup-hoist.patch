@@ -1,3 +1,15 @@
+tu: hoist generic clear layer setup
+
+For a single-plane attachment, the packed clear color words and blit
+event setup are identical for every layer of a rect.  Emit them once per
+rect and let each layer's event reference them.  Keep D32_SFLOAT_S8_UINT
+per layer, where depth and stencil use different formats and masks inside
+the same layer loop.
+
+Assisted-by: LLM
+
+---
+
 0026: hoist generic clear layer setup.
 
 Status: in the release set (`patches/RELEASE-STACK.txt`). The source change

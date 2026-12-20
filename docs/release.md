@@ -132,7 +132,8 @@ optimises is not executed by the vehicle - see the patch header in
 `upstream/main` had moved again (`46414519dbf` -> `7b0e7e5b942`, +111 commits
 past `8be58d950fd`, of which only 14 touch `src/freedreno/` and none touch
 `tu_clear_blit.cc` or `freedreno_ubwc.h`), and the whole fork moved with it:
-both audit lines rebased (`tmp-audit-restore` head `2a296d1008f`,
+both audit lines rebased (`tmp-audit-restore` head `2a296d1008f`, rewritten
+to `997701e281f` for commit messages on 2026-12-20 with the same tree,
 `tmp-audit-drop` head `b2e2c53ce1f`) with zero conflicts, the sorted changed-line
 set of each diff identical to the pre-rebase one, and the 44 re-exported patch
 files landing the same tree (`fe471c5738c64a9c12f1ba1c2bf3a23d642b51f2`) under

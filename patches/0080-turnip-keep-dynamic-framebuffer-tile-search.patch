@@ -1,3 +1,16 @@
+tu: keep the dynamic framebuffer's tile search
+
+tu_setup_dynamic_framebuffer() ran tu_framebuffer_init_tiling_config()
+for every vkCmdBeginRendering, rebuilding the tiling table for the same
+inputs.  Cache the result in the command buffer's dynamic framebuffer and
+skip the search while extent, layers, FDM constraints, gmem layout sizes,
+min_cpp, views and tile alignment are unchanged.  Lazy tile-divisor
+levels stay with the framebuffer.  Command streams are unchanged.
+
+Generated-by: LLM
+
+---
+
 turnip: keep the dynamic framebuffer's tile search
 
 tu_setup_dynamic_framebuffer() synthesises a framebuffer for every vkCmdBeginRendering and

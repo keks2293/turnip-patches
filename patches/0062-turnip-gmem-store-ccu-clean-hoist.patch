@@ -1,3 +1,14 @@
+tu: defer the slow GMEM store CCU clean for multi-layer stores
+
+store_cp_blit() emits CCU_CLEAN_COLOR after each CP_BLIT.  For a simple
+multi-layer colour store without FDM patchpoints or conditional execution,
+one clean after the layer loop covers all blits.  Keep the per-blit clean
+in every other case.
+
+Assisted-by: LLM
+
+---
+
 Defer the slow GMEM store CCU clean for simple multi-layer stores.
 
 Each store_cp_blit() emits CCU_CLEAN_COLOR after its CP_BLIT to write GMEM

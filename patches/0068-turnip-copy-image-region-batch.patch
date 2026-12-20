@@ -1,3 +1,23 @@
+tu: batch multi-region vkCmdCopyImage2 behind one setup
+
+tu_copy_image_to_image() chose its path from the image formats, sample
+count and images, which do not vary per region, yet emitted a full blit
+setup and teardown for every region; the staging path also repeated the
+clean/invalidate/WFI chain per region.
+
+Add staging and direct batch paths in tu_CmdCopyImage2() for matching
+regions.  The staging path gives each region a 4K-aligned slot in one
+scratch BO and emits the sync chain once, between the source-to-scratch
+and scratch-to-destination blits.  The direct path emits one setup, the
+views, coordinates and per-layer blits, and one teardown.  Keep the
+per-region path when regions disagree about aspect masks or do not meet
+the batch conditions, including D32S8 aspect splits, compressed formats,
+multisampling in the staged batch and more than 64 regions.
+
+Assisted-by: LLM
+
+---
+
 Batch a multi-region vkCmdCopyImage2 behind a single setup.
 
 Both paths of tu_copy_image_to_image() emitted a full blit setup and teardown per

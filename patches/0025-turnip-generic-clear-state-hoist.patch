@@ -1,3 +1,16 @@
+tu: hoist generic clear resolve state out of the loops
+
+The format, aspect write mask and resolve-group buffer ID are constant
+for one attachment and aspect mask, but were recomputed inside every rect
+and layer iteration of the generic clear path.  Resolve them once per
+attachment before the loops and pass them into the helpers.  The
+first-use order of tu_resolve_group_include_buffer() is unchanged, as are
+the per-layer packets.
+
+Assisted-by: LLM
+
+---
+
 0025: hoist generic clear resolve IDs, format and write mask.
 
 Status: in the release set (`patches/RELEASE-STACK.txt`). The source change

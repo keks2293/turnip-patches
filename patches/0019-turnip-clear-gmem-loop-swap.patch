@@ -1,3 +1,16 @@
+tu: emit GMEM clear state once per attachment
+
+vkCmdClearAttachments() walked rects inside attachments, so a clear with
+N rects and M attachments emitted the per-attachment trace markers,
+A6XX_RB_RESOLVE_GMEM_BUFFER_INFO and the GMEM blit flush M*N times.  Emit
+the per-attachment state once, clear all of its rectangles and layers,
+then flush.  The resolve group still sees formats in first-use order, so
+buffer IDs are unchanged.
+
+Assisted-by: LLM
+
+---
+
 0019: emit GMEM clear state once per attachment, not once per clear rectangle.
 
 Status: in the release set (`patches/RELEASE-STACK.txt`). The source change
