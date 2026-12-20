@@ -9,40 +9,61 @@ more than one layer and every layer would emit the same setup: common store, no
 separate stencil store, no FDM patchpoints, no conditional execution, and no
 fast-path conditional.  Every other case keeps the per-layer emit.
 
-Priced on A740 at the dominant 680 MHz against the p66 release library, medians.
-The path needs TU_DEBUG=gmem, the same steer the shipped 0062 is priced with:
-without it a store takes the fast path and no CP_BLIT is emitted at all.
+The setup emits the source INFO and SIZE as one packet and PITCH as a packet of
+its own: tu_cs_emit_regs() packs values contiguously from the first register, and
+PITCH (b2c4 on A7XX) does not sit next to SIZE (b2c1) - the per-layer destination
+BASE is a qword at b2c2 between them.  Fusing all three writes the PITCH value
+into the BASE slot and leaves PITCH at whatever it held before; the helper's
+adjacency check is a non-fatal assert, so the corruption is silent in execution.
+
+Priced on A740 at the dominant 680 MHz against the base library of the current
+line (the 44-patch stack tip), medians, seven ABBA rounds, clock rule applied.
+The path needs TU_DEBUG=gmem on both arms, the same steer the shipped 0062 is
+priced with: without it a store takes the fast path and no CP_BLIT is emitted.
 
   - stream, a740-cp-store-bench: the indirect buffer that carries the store blits
-    shrinks from 452 to 258 dwords at 16 layers and from 128 to 90 dwords at 4
-    layers, with CP_BLIT unchanged at 16 and 4 and CCU_CLEAN unchanged at 10.
-  - time: no win.  gpu_ns moved -104 ns at 16 layers and 517x293 (floor 573),
-    -365 ns at 16 layers and 13x11 (floor 573), 0 ns at 4 layers (floor 520) and
-    -104 ns at 1 layer, where the patch cannot apply (floor 260); the paired
-    per-round cpu_ns at 16 layers and 13x11 came out +1458 ns, 5 of 7 rounds
-    (floor 23073).  Every shape is inside its own run-to-run floor.
+    shrinks from 452 to 259 dwords at 16 layers and from 128 to 91 at 4 layers,
+    with CP_BLIT unchanged at 16 and 4, the CCU clean events unchanged, the other
+    indirect buffer in the submit byte-identical, and no adjacency assert on
+    either arm.
+  - time: no win, every shape inside its own run-to-run floor.  gpu_ns +365 ns at
+    16 layers and 13x11 (floor 469), -53 ns at 4 layers and 13x11 (floor 105),
+    +0 ns at 16 layers and 517x293 (floor 52), +52 ns at 1 layer and 13x11
+    (floor 260), where the split path does not apply and the shape is a control.
 
-So this is a smaller command stream with no measured time, which is why it is not
-in a release.  For comparison, 0062 defers a CCU clean on the same vehicle and
-measures 5.5x the floor: the setup writes this hoists are a few dwords of a
-sub-microsecond store group, and the store's cost is the blits and the syncs.
+So this is a smaller command stream with flat measured time: the setup writes
+this hoists are a few dwords of a sub-microsecond store group, and the store's
+cost is the blits and the syncs.  For comparison, 0062 defers a CCU clean on the
+same vehicle and measures 5.5x the floor.  A stream reduction with no time moved
+is what the current shipping rule accepts.
 
-Correctness: a740-gmem-store-layers-probe and a740-msaa-store-layers-probe print
-byte-identically against the p66 library, bad_bytes=0; the tile-resolve gate is
-clean on both arms in gmem-small, gmem-passes8 and sysmem.
+Correctness: the deterministic 1133-case set (selected-a740-20261220.txt) run on
+both arms of the combined candidate gives 681 pass, 0 fail, 452 not supported,
+the verdicts line-identical to the base.  An earlier export of this patch that
+fused INFO, SIZE and PITCH into one emission failed 4 of those cases - two
+dynamic_rendering fragment_density_map and two multisample_resolve suballocation
+shapes - that the base passes; the split emission fixes all four, stable over
+three reruns, and the adjacency assert that fired on every fused-register store
+submit is gone.  a740-gmem-store-layers-probe and a740-msaa-store-layers-probe
+PASS on both arms with bad_bytes=0; the probes alone did not catch the fused
+export - their shapes reuse a source pitch that matches the stale register value
+- the CTS gate did.
 
-Evidence: results/region-hoists-p67.log, results/raw/bench/cpstoreG-p66-vs-p67d
+Evidence: results/regate-hoists4-fixed.log, with results/regate-hoists3-counts.log
+(the superseded fused-register run, kept as the record) and the raw bench dirs
+results/raw/bench/cpstore-regate-h4-*.
 
-Source base: release-27.0.0-p66 with the release files 0036, 0041, 0037 and
-0068 applied.  This is the dropped 0042 re-exported onto that base: the
-layer loop 0068 and 0062 touch, so 0042's hunks no longer fit.  The file in
-`patches/dropped/` is the record of the original export.
+Source base: the 44-patch release stack tip 997701e281f, re-gated there.  This is
+the dropped 0042 re-exported: first onto release-27.0.0-p66 with the release files
+0036, 0041, 0037 and 0068 applied (the layer loop 0068 and 0062 touch, so 0042's
+hunks no longer fit), then re-cut on the current stack tip with the PITCH emission
+split.  The file in `patches/dropped/` is the record of the original export.
 
 diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
-index ae6282fbba1..cc1badcc9d3 100644
+index 44c2bfa7b55..8a0bbd4f30f 100644
 --- a/src/freedreno/vulkan/tu_clear_blit.cc
 +++ b/src/freedreno/vulkan/tu_clear_blit.cc
-@@ -6883,29 +6883,54 @@ tu_emit_gmem_store_sync(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+@@ -6854,29 +6854,54 @@ tu_emit_gmem_store_sync(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
     tu_cs_emit_wfi(cs);
  }
  
@@ -114,7 +135,7 @@ index ae6282fbba1..cc1badcc9d3 100644
  
     /* Note: we compute the swap here instead of using the color_swap as
      * programmed when we setup the color attachment because the attachment in
-@@ -6913,14 +6938,13 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
+@@ -6884,14 +6909,13 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
      * color attachment is linear, we need to use the identity swap even if the
      * original attachment has a non-identity swap.
      */
@@ -135,7 +156,7 @@ index ae6282fbba1..cc1badcc9d3 100644
  
     /* With FDM offset, we may blit from an extra row/column of tiles whose
      * source coordinates are outside of the attachment. Add an extra tile
-@@ -6928,24 +6952,25 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
+@@ -6899,24 +6923,25 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
      */
     if (tu_enable_fdm_offset(cmd)) {
        const struct tu_tiling_config *tiling = cmd->state.tiling;
@@ -168,7 +189,7 @@ index ae6282fbba1..cc1badcc9d3 100644
                        .samples = tu_msaa_samples(samples),
                        .samples_average = !util_format_is_pure_integer(dst_format) &&
                                           !util_format_is_depth_or_stencil(dst_format),
-@@ -6953,10 +6978,31 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
+@@ -6924,10 +6949,39 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
                        .unk22 = 1,
                        .mutableen = src_iview->view.is_mutable),
                     TPL1_A2D_SRC_TEXTURE_SIZE(CHIP,
@@ -177,7 +198,15 @@ index ae6282fbba1..cc1badcc9d3 100644
 -                   TPL1_A2D_SRC_TEXTURE_BASE(CHIP, .qword = va),
 -                   TPL1_A2D_SRC_TEXTURE_PITCH(CHIP, .pitch = cmd->state.tiling->tile0.width * cpp));
 +                      .width = setup.src_width,
-+                      .height = setup.src_height),
++                      .height = setup.src_height));
++
++   /* PITCH (b2c4) does not follow SIZE (b2c1): the per-layer BASE qword
++    * occupies b2c2-b2c3 in between.  tu_cs_emit_regs() packs the values with
++    * no gaps, so PITCH has to be emitted as its own packet; otherwise its
++    * value lands in BASE and the store reads the source with whatever pitch
++    * the register happens to hold.
++    */
++   tu_cs_emit_regs(cs,
 +                   TPL1_A2D_SRC_TEXTURE_PITCH(CHIP, .pitch = setup.pitch));
 +
 +   return setup;
@@ -204,7 +233,7 @@ index ae6282fbba1..cc1badcc9d3 100644
  
     if (emit_sync)
        tu_emit_gmem_store_sync<CHIP>(cmd, cs);
-@@ -6971,6 +7017,30 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
+@@ -6942,6 +6996,30 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
        tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_CLEAN_COLOR);
  }
  
@@ -235,7 +264,7 @@ index ae6282fbba1..cc1badcc9d3 100644
  template <chip CHIP>
  static void
  store_3d_blit_setup(struct tu_cmd_buffer *cmd,
-@@ -7529,6 +7599,26 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -7500,6 +7578,26 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
        if (emit_sync)
           tu_emit_gmem_store_sync<CHIP>(cmd, cs);
  
@@ -262,7 +291,7 @@ index ae6282fbba1..cc1badcc9d3 100644
        /* One CCU clean after the last blit flushes all layer writes, so defer
         * it when the layer loop is simple and every blit targets the common
         * plane.  FDM patchpoints, conditional stores and separate stencil
-@@ -7573,9 +7663,16 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -7544,9 +7642,16 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
                                           fdm_apply_store_coords<CHIP>, state);
           }
           if (store_common) {
