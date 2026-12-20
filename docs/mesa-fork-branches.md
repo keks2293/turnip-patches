@@ -34,7 +34,7 @@ the commit body and the authored comments to what the code cannot say itself;
 the tree is `e5d113d19e7`, the measured two-commit tree with comment text only
 changed. Remote tips now: `rm/tu-sparse-residency` `c73b16f27b2` - the submitter
 rebased `d55972e54e8` onto mesa main `4ba105a` on 2026-12-15, and that is what
-mesa!47454 tracks - and `rm/nir-offset-wrap` `e6bf87b8e7b` (rebased onto
+mesa!47454 tracks - and `rm/nir-offset-wrap` `5f26205c410` (rebased onto
 `7b0e7e5b942`, commit message updated with the 2026-12-19 A740 A/B). The sparse
 branches were force-pushed with `--force-with-lease` before any MR existed. The
 first rewrite had already renamed the gate-lift subject: the change is common
@@ -818,7 +818,7 @@ pass:
   the resulting diffs were checked line-for-line against the line's per-commit
   diffs. A per-commit sweep over all 23 cherry-picked commits reports every
   one content-identical to the line (or old-branch) version. New tips:
-  `rm/nir-offset-wrap` `e6bf87b8e7b`, `rm/tu-ccu-clean` `e6aa7a68dfa`,
+  `rm/nir-offset-wrap` `5f26205c410`, `rm/tu-ccu-clean` `e6aa7a68dfa`,
   `rm/tu-clear-hoists` `c940553b4bd`, `rm/tu-copy-hoists` `02b2c1a74ea`,
   `rm/tu-copy-image-ubwc` `6d1ca282b1e`, `rm/tu-format-list-tiling`
   `cf829b3413c`, `rm/tu-lrz` `67b507cc5b3`, `rm/tu-pipeline-draw-state`
