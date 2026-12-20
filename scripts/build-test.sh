@@ -104,6 +104,10 @@ gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-b2i-ccu-clean-probe a74
 # the battery does that, and results/d32s8-attach-clear-probe.log is why.
 gcc -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers \
     -o /out/a740-d32s8-attach-clear-probe a740-d32s8-attach-clear-probe.c -lvulkan
+# The rm/nir-offset-wrap gate: 64 compute stores at uvec2[] indices 2^29+1024+k,
+# where index*stride passes 2^32 and the wrapped targets (8192+8k) are inside
+# the buffer. Shader from a740-offset-wrap-comp-spv.h (scripts/gen-offset-wrap-spv.sh).
+gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-offset-wrap-probe a740-offset-wrap-probe.c -lvulkan
 ls -l /out/rp6-vkd3d-sparse-test /out/a740-copy-mutable-probe \
       /out/a740-clear-attach-route-probe /out/a740-b2i-ccu-clean-probe \
       /out/a740-d32s8-attach-clear-probe \
@@ -118,5 +122,6 @@ ls -l /out/rp6-vkd3d-sparse-test /out/a740-copy-mutable-probe \
       /out/a740-depth-clear-mips-probe /out/a740-sparse-layout-gate-probe \
       /out/a740-lrz-tile-probe /out/a740-rp-bench /out/a740-tile-resolve-probe \
       /out/a740-ubwc-list-clearval-probe \
+      /out/a740-offset-wrap-probe \
       /out/a740-many-cb-bench /out/a740-preempt-probe /out/a740-nv12-bench \
       /out/a740-region-record-bench

@@ -1,0 +1,7 @@
+# a740-offset-wrap-probe on rm/nir-offset-wrap (upstream/main 7b0e7e5b942 + 18228c871e3,
+# out/nir-offset-wrap-v1, identity git-18228c871e, .so sha256 0a7654f6e89f3679...).
+device: Turnip Adreno (TM) 740 (vendor 5143 device 43050a01)
+store indices 536871936..536871999 (uvec2[], stride 8): unwrapped byte offsets pass 2^32; wrapped targets 8192..8703
+landed=64/64 stray_nonzero_dwords=0
+RESULT: PASS - all 64 wrapped stores landed with exact values
+rc=0

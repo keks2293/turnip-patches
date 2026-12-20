@@ -19,7 +19,7 @@ below; do not pursue !47454.
 |---|---|---|---|
 | `rm/tu-sparse-unbind` | 2: `tu: do not report an address for a NULL buffer binding`, `tu: handle a NULL image binding without swapchain info` | A740 probe `rc=139 -> 0`, both with and without `VK_EXT_device_address_binding_report`; `dEQP-VK.sparse_resources.*` 6332 Pass / 0 Fail / 13070 NotSupported; `dEQP-VK.memory.binding.*` 6444 / 0 / 13294 | **local-only, not an MR**: both calls are invalid usage (`01030` + `memory-parameter` for buffers, `01045` + `01632` for images), and no real client passes a NULL binding; the guards stay in the release/Android stack |
 | `rm/tu-sparse-residency` | 1: `tu: keep sparse residency self-consistent` | `dEQP-VK.sparse_resources.*` 2144 -> 6332 Pass, 0 Fail both arms; curated 953-case list unchanged; A740 probes byte-identical | **superseded**: mesa!47454 (changes requested) is replaced by mesa!47479. The gate lift stands; the layout change, the create refusal and the query refusal were rejected. The branch stays only as the record; the local stack's `0004`/`0051` were rewritten to the !47479 model on 2026-12-16 |
-| `rm/nir-offset-wrap` | 1: `nir/lower_explicit_io: keep the 32-bit offset wrap with offset_shift` | context check only: `git apply` onto `cad5ef5553b`; no build, no device | **do not open an MR** until it is built and a device or CTS run exists |
+| `rm/nir-offset-wrap` | 1: `nir/lower_explicit_io: keep the 32-bit offset wrap with offset_shift` | A740 (Turnip, 2026-12-19, Mesa `7b0e7e5b942`): `a740-offset-wrap-probe` landed **0/64** wrapped stores on the 44-line and **64/64** with exact values and no stray writes on the patched build (`out/nir-offset-wrap-v1`, `git-18228c871e`, so sha `0a7654f6`); full probe battery matched the 44-line (format-list red byte-identical to recorded upstream). Original Adreno 840/LOF numbers are K11MCH1's report. | MR-ready candidate (device A/B + battery green, no competing MR found). This restores a de-facto wrapped-offset behaviour the driver had before `offset_shift`; by SPIR-V rules dropping the OOB store was allowed, so frame it as behaviour restoration, not a conformance fix. |
 
 Pushed 2026-12-13; the sparse branches were rewritten on 2026-12-14 to trim
 the commit messages and the authored code comments (functional code unchanged).
@@ -34,7 +34,8 @@ the commit body and the authored comments to what the code cannot say itself;
 the tree is `e5d113d19e7`, the measured two-commit tree with comment text only
 changed. Remote tips now: `rm/tu-sparse-residency` `c73b16f27b2` - the submitter
 rebased `d55972e54e8` onto mesa main `4ba105a` on 2026-12-15, and that is what
-mesa!47454 tracks - and `rm/nir-offset-wrap` `69441481066c`. The sparse
+mesa!47454 tracks - and `rm/nir-offset-wrap` `e6bf87b8e7b` (rebased onto
+`7b0e7e5b942`, commit message updated with the 2026-12-19 A740 A/B). The sparse
 branches were force-pushed with `--force-with-lease` before any MR existed. The
 first rewrite had already renamed the gate-lift subject: the change is common
 code (it removes a condition, not a gen2 branch) and its subject now says so.
@@ -626,7 +627,7 @@ candidates; only the sparse fixes above and the NIR wrap are ours.
 | `rm/freedreno-a8xx-gen8` | the 11-commit gen8 stack, then A825/A850 entries, shared-mem and double-threadsize follow-ups | GPL-3.0 distribution / authorship; also carries `HACK:` commits that are not upstream material |
 | `rm/freedreno-winnative` | mesh-shader emulation, wave32 subgroups, three A8xx hang fixes, DD shuffle broadcast | GPL-3.0 |
 | `rm/freedreno-a710-720` | A710/A720/A722 device entries and the UBWC gralloc detection | GPL-3.0; coordinate with Vauzi-17 |
-| `rm/android-ndk-r29` | `0902`, Bionic stub and NDK r29 build fixes | Android-only, out of Mesa's scope; keep local |
+| `rm/android-ndk-r29` | `0902`, Bionic stub and NDK r29 cross-build fix (and `0904` = `rm/nir-offset-wrap` in the Android AIO stack) | Android-only, out of Mesa's scope; keep local. `rm/android-ndk-r29` is cut from `7b0e7e5b942` for the 0902 build fix; 0904 is carried as the Linux-side `rm/nir-offset-wrap` branch (same hunk). |
 
 Dependency order inside the A8xx work: `0001 -> 0002`, then `0003`, `0004`, `0005`,
 and the shuffle fix after `0002` (`make_shuffle_mixed` builds on the half-subgroup
@@ -817,7 +818,7 @@ pass:
   the resulting diffs were checked line-for-line against the line's per-commit
   diffs. A per-commit sweep over all 23 cherry-picked commits reports every
   one content-identical to the line (or old-branch) version. New tips:
-  `rm/nir-offset-wrap` `18228c871e3`, `rm/tu-ccu-clean` `e6aa7a68dfa`,
+  `rm/nir-offset-wrap` `e6bf87b8e7b`, `rm/tu-ccu-clean` `e6aa7a68dfa`,
   `rm/tu-clear-hoists` `c940553b4bd`, `rm/tu-copy-hoists` `02b2c1a74ea`,
   `rm/tu-copy-image-ubwc` `6d1ca282b1e`, `rm/tu-format-list-tiling`
   `cf829b3413c`, `rm/tu-lrz` `67b507cc5b3`, `rm/tu-pipeline-draw-state`
@@ -840,4 +841,61 @@ pass:
 - **New build.** `out/audit-conformance-44-newbase` from the rebased line,
   `.so` sha256 `21f9afeed0d4323bb5...`, identity `git-2a296d1008`.
 
-Gates and the `rm/nir-offset-wrap` first build are recorded below as they run.
+### Gates on the new base (A740, 2026-12-19)
+
+- Probe battery (`results/audit-conformance-44-newbase-battery.log`): **PASS=21
+  of 29**, same verdicts as the old-base run. The 6 NOT-BUILT probes are the
+  same set never built in any battery run (not a regression). The two
+  `VK_ERROR_FEATURE_NOT_PRESENT`/crash reds
+  (`a740-sparse-layout-gate-probe` vkCreateDevice -8, `a740-sparse-unbind-probe`
+  segfault) reproduce identically on the old 44-line build — pre-existing.
+- vkd3d matrix: identical to the old-base run.
+- `format-list-base` probe: 2×EXACT (A/B match, D/E match) on the 44-line.
+- `clearval` and `lrz-tile`: PASS/PROBE-PASS.
+
+### `rm/nir-offset-wrap` — first build and A/B (A740, 2026-12-19)
+
+- Build `out/nir-offset-wrap-v1` (`git-18228c871e`, `.so` sha256
+  `0a7654f6e89f3679...`), on top of `7b0e7e5b942`.
+- New probe `tests/a740-offset-wrap-probe.c` (compute, 64 uvec2 stores at
+  indices `0x20000400+k`, stride 8, so the byte offset crosses 2^32 and the
+  wrapped targets `8192+8k` stay inside a 16 KiB buffer; robust buffer access
+  on). SPIR-V in `tests/a740-offset-wrap-comp-spv.h` (regen
+  `scripts/gen-offset-wrap-spv.sh`), wired into `scripts/build-test.sh` and
+  `scripts/probe-battery.sh`.
+- **0/64 landed, 0 stray** on the 44-line without the patch
+  (`results/nir-offset-wrap-line-without.log`, `git-2a296d1008`).
+- **64/64 landed, exact values, 0 stray** on the patched build
+  (`results/nir-offset-wrap-fixed.log`, `git-18228c871e`).
+- Full probe battery on the patched build
+  (`results/nir-offset-wrap-v1-battery.log`): PASS=20 of 29 — same as the
+  44-line, with the format-list red **byte-identical** to the recorded upstream
+  run (`device-2026-12-17-format-list-base-upstream.log`), so no regression
+  from this change.
+
+This closes the "no build/measurement" blocker on `rm/nir-offset-wrap`. The
+original Adreno 840 / Lords of the Fallen numbers remain K11MCH1's report (not
+this tree's). The fix restores a de-facto wrapped-offset behaviour that the
+driver had before `offset_shift`; by SPIR-V rules dropping the out-of-bounds
+store was allowed, so it is not a conformance fix.
+
+### MR / branch scan (2026-12-19)
+
+- Fetched all 2547 `refs/merge-requests/*/head` from upstream. No other MR
+  touches `nir_lower_explicit_io.c` with an offset-wrap fix (the 12 that touch
+  the file are shared-variable/raw-access/64bit-indexing/multiview/CI work),
+  and no format-list/mutable-tiling MR from another author exists (all
+  format-list commits in `--all` are this fork's). `rm/nir-offset-wrap` is
+  unique.
+- `mr/47041` (Danylo, "tu: Enable generic clear on all A7XX") is already
+  merged. `mr/47617` ("tu: hoist generic clear layer setup") is content-identical
+  to `rm/tu-generic-clear-hoists` (`git diff` empty) — close !47617 in favour of
+  the re-cut branch on the new base.
+- Sparse: `mr/47479` open (supersedes our !47454); `mr/44876` (Yassin, RFC) is a
+  different approach that rejects mutable sparse format lists — not compatible
+  with our AGENTS.md rule.
+- Android: no Android fork branch existed. `rm/android-ndk-r29` is cut from
+  `7b0e7e5b942` carrying `patches/android/0902` (NDK r29 cross-build fix);
+  `0904` is the same offset-wrap fix as `rm/nir-offset-wrap`. Banners-Turnip
+  AIO contributes nothing else for A740 at this base (surveyed in
+  `docs/android-banners-line.md` / `docs/android-kgsl-patch-survey.md`).

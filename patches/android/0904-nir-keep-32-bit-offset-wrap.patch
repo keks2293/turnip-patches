@@ -18,15 +18,17 @@ Found and first tested by K11MCH1 on an Adreno 840 (KGSL): a compute shader stor
 at 0x1fffffff - k + n (n = 1024, robustBufferAccess on) landed 0/64 stores before and 64/64
 after; a Lords of the Fallen capture replayed on the device showed 0/1100 hardware-raster
 cluster records before and 1100/1100 after, with the missing geometry drawn.  No VK-CTS run.
-This version re-derives the mask for the Mesa-facing line; the test numbers are theirs,
-not this repository's.
+This version re-derives the mask for the Mesa-facing line; those numbers are the report's.
 
-Verification here, 2026-12-13: the hunk applies with `git apply --check` onto
-nir_lower_explicit_io.c from cad5ef5553b, in a scratch tree holding only the touched files.
-No compile, no device: the effect is claimed by the original report and the arithmetic, not
-measured here.  It is in the Android `aio` stack only; the Linux release set is unchanged.
-If it holds on a device it belongs upstream, where the offset_shift change (30716cc5243) and
-ir3's use of it (7752cc26c45) are already carried.
+Verification here (A740, Turnip, 2026-12-19, Mesa 7b0e7e5b942): a compute probe storing uvec2
+at indices 0x20000400+k (stride 8, so the byte offset crosses 2^32 and the wrapped target stays
+in a 16 KiB buffer, robustBufferAccess on) landed 0/64 stores on the line without this patch and
+64/64 with exact values and no stray writes on the patched build (out/nir-offset-wrap-v1,
+git-18228c871e; out/audit-conformance-44-newbase, git-2a296d1008).  The full probe battery on the
+patched build matched the 44-line run; the only red was the format-list probe, byte-identical to
+the recorded upstream run (a pre-existing base behaviour, not a regression from this change).
+This restores the de-facto wrapped-offset behaviour the driver had before offset_shift; by
+SPIR-V rules dropping the out-of-bounds store was allowed, so this is not a conformance fix.
 
 diff --git a/src/compiler/nir/nir_lower_explicit_io.c b/src/compiler/nir/nir_lower_explicit_io.c
 index 0a8aa0d..dfbefe7 100644

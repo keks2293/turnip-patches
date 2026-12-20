@@ -1,0 +1,7 @@
+# a740-offset-wrap-probe on the 44-line without rm/nir-offset-wrap (base 7b0e7e5b942,
+# tmp-audit-restore 2a296d1008f, out/audit-conformance-44-newbase, identity git-2a296d1008).
+device: Turnip Adreno (TM) 740 (vendor 5143 device 43050a01)
+store indices 536871936..536871999 (uvec2[], stride 8): unwrapped byte offsets pass 2^32; wrapped targets 8192..8703
+landed=0/64 first_bad=k0 stray_nonzero_dwords=0
+RESULT: FAIL - wrapped stores did not land (robust buffer access dropped them, or they landed wrong)
+rc=1
