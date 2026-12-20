@@ -210,6 +210,14 @@ scripts/build-line.sh android 68          # = build-turnip-android.sh <composed 
 # tree android-p68 at <sha>, android api 35, ~8 min cold at -j2, out/android-p68/
 ```
 
+The NDK is a host directory the scripts expect at `/var/home/armada/opencode/android-ndk-r29`
+and it is not in git: it had been removed from the host by 2026-12-20 and was fetched again from
+`https://dl.google.com/android/repository/android-ndk-r29-linux.zip` (783 549 481 bytes) and
+unpacked to that path; the container images `localhost/mesa-build-fedora44-wsi-glslang-vulkan`
+(`podman run` + `dnf install gcc vulkan-headers vulkan-loader-devel` + `podman commit`, waited
+with `podman wait` before committing) and `localhost/mesa-build-fedora44-android-cross`
+(`podman build -f image-build/Containerfile.android-cross`) were rebuilt the same day.
+
 The path has been `patches/RELEASE-STACK.txt` + `android/0902` since 2026-12-07. Before that it
 also carried `0901` (the imported gralloc and AHB-UBWC work of Adreno-Tools-Drivers v40) and `0903`
 (the import checks written against it); no difference was seen on the device with them, so the
@@ -230,6 +238,17 @@ cd ../trees/tp-p68 && scripts/build-line.sh android 68 --fresh
 cross build needs (`buffer_handle_t` as `void*` in the stub header, two casts, and skipping
 `-Werror=gnu-empty-initializer` on Android for NDK clang r29). It applies onto the base on its own, which
 `scripts/build-line.sh android --apply-only` re-checks.
+
+The meson edit became conditional on 2026-12-20 (the flag stays in `_trial_msvc` for every
+non-Android platform, matching upstream), and the composed line was rebuilt to prove the
+condition holds in a real Bionic build: `BASE=7b0e7e5b942 scripts/build-line.sh android 81`,
+45 entries, tree `93dff1bab88` (branch `android-p81`), `.so` sha256
+`6b1332664e9383bb4876696793d6b233750f1810c451d1cb60c408bbdcf139a0`, identity `git-93dff1bab8`,
+"built: android api 35, kgsl, HMI exported" and all four class checks green
+(`/tmp/opencode/build-line-android-81.log`). The flag appears nowhere in that log: with
+`-Dplatforms=android` the probe never asks for it. The level is 81, not a reused public name:
+`p68`/`p71`/`p79`/`p80` are published artefacts whose `out/` bytes must keep matching their
+`results/` logs.
 
 The API level is the highest one the NDK has a clang wrapper for (r29: 35 for aarch64) and is
 also `-Dplatform-sdk-version`. Flags otherwise match upstream's recipe (`-Degl=disabled`,
