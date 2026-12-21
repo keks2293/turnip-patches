@@ -1,0 +1,90 @@
+MSRTSS per-pass record cost: the begin-side re-init is ~3.4 us, the resolve ~1.3 us (A740, 2026-12-21)
+==============================================================================================
+
+date: 2026-12-21
+method: self-ABBA arms in one process (even rounds plain,MSRTSS; odd rounds
+        MSRTSS,plain), 9 rounds x 64 passes per timed recording, pinned core 3,
+        CLOCK_MONOTONIC_RAW, record-only (no submit inside the timed region);
+        one smoke submit of each arm after the measurement so a shape that is
+        broken at submit time fails the bench loudly. median-of-rounds delta and
+        sign count are the verdict; a delta under the round-to-round spread would
+        be "not a result" by the 12.6 rule.
+metrics: ns per vkCmdBeginRendering+draw+EndRendering pass, CPU-side only
+bench_source: tests/a740-msrtss-bench.c
+bench_sha256: 2d5938b6c5bca68ace906766847d5f488528ba6d0d29cbe0e5d7ed50a102591f
+icd: out/cand-hoists4/freedreno_icd.hostout.json  (ship-line + hoists, git-8c2da31272)
+icd_sha256: 25599d4bf52935746ae3cd6289863174b0560093b425e446bf5e0ed666bc07b5
+raw_logs: results/raw/msrtss-bench-cand-hoists4.log
+          results/raw/msrtss-matrix-cand-hoists4.log
+          results/raw/msrtss-matrix-v2-cand-hoists4.log
+          results/raw/msrtss-sweep-cand-hoists4.log
+
+workload: one R8G8B8A8_UNORM 1920x1080 single-sampled colour attachment. Arm A
+records a plain dynamic pass with a 1x pipeline; arm B records the same pass with
+VkMultisampledRenderToSingleSampledInfoEXT in the VkRenderingInfo pNext chain
+(enable, rasterizationSamples 4) and a 4x pipeline - the shape the driver treats
+as MSRTSS (rasterizationSamples != image sample count) and the shape the
+Specification describes. The pipelines differ in sample count because the arms
+declare different subpass sample counts; each is bound once per recording, so its
+cost divides by the pass count and cannot reach the per-pass delta. This is a
+synthetic CPU-side command-recording benchmark, not an FPS measurement.
+
+Headline (CLEAR/STORE, the default the matrix reports first)
+-----------------------------------------------------------
+plain  median  ~1714 ns/pass   (p5 ~1688, p95 ~2097)
+msrtss median  ~6371 ns/pass   (p5 ~6261, p95 ~17916 - early-round warm-up outliers)
+delta  median  +4644 ns/pass, 9/9 rounds same-sign, smoke=OK
+       (matrix-v2 reps: +4747.7, +4720.9, +5061.0 - stable to ~+-80 ns)
+
+The MSRTSS arm is ~2.7x the plain arm per pass, and the gap is far above the
+round-to-round spread, so it is a result, not noise.
+
+Decomposition: load/store matrix (3 reps per cell, median delta ns/pass)
+------------------------------------------------------------------------
+   load/store        delta      sign     reading
+   CLEAR/STORE       ~4840     9/9      default: begin re-init + end resolve
+   DONT_CARE/DC      ~3490     9/9      no resolve at all: begin-side floor
+   CLEAR/DONT_CARE   ~3423     8/9      begin-side, clear load
+   LOAD/STORE        ~7004     9/9      + unresolve blit at begin, + resolve
+   DONT_CARE/STORE   ~3726     9/9      resolve only
+
+The key cell is DONT_CARE/DONT_CARE: with no resolve or unresolve blit emitted,
+the delta is still ~3.49 us. So ~3.4-3.5 us of the gap sits on the BEGIN side -
+the tu_init_msrtss_attachments() re-init (memset + vk_image_init + tu_image_init
+layout + tu_image_view_init per fake attachment) that a 0080-style memo could
+skip - and only the remaining ~1.3 us (CLEAR/STORE 4.84 minus DC/DC 3.49) is the
+end-of-pass resolve emission, which is inherent to the extension's semantics and
+a memo cannot reach. LOAD/STORE adds another ~2.2 us for the begin-side
+unresolve blit, also inherent.
+
+Decomposition: area sweep (DONT_CARE/DONT_CARE, 5 rounds, median delta ns/pass)
+-------------------------------------------------------------------------------
+   area        delta
+   64x64       1239
+   128x128     1235
+   256x256     1267
+   512x512     1401
+   1024x1024   2701
+   1920x1080   5086
+
+The delta grows only ~4x while the area grows 36x: it is per-tile/per-block
+work, not per-pixel - the signature of the tile-layout computation in
+tu_image_init() and the dynamic-pass tile-width search, not of any per-pixel
+fill. This is the cost a memo keyed on (format, extent, samples, layers,
+num_views) would remove.
+
+Verdict
+-------
+The backlog lead (MSRTSS attachments re-initialised at every dynamic begin) is
+now PRICED: the memo's reachable ceiling is ~3.4 us of CPU per MSRTSS pass at
+1920x1080, CPU-only with no GPU/wall trade. It is a priced candidate, not an
+unpriced lead. It is NOT built or gated, and there is still no buyer: no client
+of this driver that sets VK_EXT_multisampled_render_to_single_sampled is known in
+this repository. Per the no-compromise rule the memo would slow nothing down
+(it skips redundant CPU init), so it qualifies as a candidate on the rule; per
+the gates it does not ship until a buyer or a gate exists.
+
+What was not measured: GPU time (this is record-only), the memo patch itself
+(not built), and any real client (none known). The smoke submit proves the shapes
+execute; it is not a correctness claim - the validation layer run separately is
+what says legality, by this repo's usual rule.

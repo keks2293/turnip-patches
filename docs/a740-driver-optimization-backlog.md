@@ -2231,4 +2231,94 @@ prefetched the IB.  A counter that survives resubmission needs that shape plus p
 memory, i.e. a feature, and nothing here prices it.  Parked for a second reason: no client of this driver
 measured in this repository is known to set the bit - every number above comes from a bench that sets it on
 purpose (`RP_SIMULT_USE`), and the refusal's comment claims games, Zink and DXVK do not.  The next free
-candidate number is 0091 and it is not spent on this.
+candidate number is 0091 and it is not spent on this. (Stale count: 0091 and 0092 have since shipped;
+the next free number is 0093.)
+
+## Scan for the next no-compromise lever after the hoist family (A740, 2026-12-21)
+
+Asked to find further GPU/CPU speedups or command-stream reductions under a stricter rule than this
+file usually applies: a finding must slow nothing down anywhere - no CPU-for-stream trades, no
+wall-for-CPU trades - and must stay inside the Specification. The tree was rescanned on
+`8c2da312728` (the hoist tip: the 44-patch line plus 0039/0047/0069, shipped in
+`27.0.0-devel-android-p82`), together with a full read of this file and of every candidate.
+Nothing below was measured when the scan was written; every item started as `[code]`. Two of the
+three leads were then priced or closed by vehicle on 2026-12-21 (see below); the third remains a
+read. No lead here has been gated for shipping.
+
+### The candidate set under the no-compromise rule
+
+- 0030, 0076, 0078 and 0079 fail it with their own recorded numbers: 0030 is +10.46% CPU for
+  -4.65% GPU and needs `TU_AUTOTUNE_ALGO=profiled`; 0076 is +93 us of wall for an 18x CPU cut on a
+  long wait; 0078 is +108.1 ns of CPU per draw-and-bind for -6.10/-6.53% of dwords, in this file's
+  own words "a stream nobody is bottlenecked on ... by spending CPU"; 0079 is +40.3 ns of CPU for
+  -0.87/-0.93% and its own record says "it does not pay either".
+- 0088 is not a compromise - CPU-only, -50..-76 ns, 45 of 48 rounds negative - but its medians do
+  not clear the kind's own spread, which by the 12.6 rule is "not a result". It stays a candidate
+  on the evidence it has.
+- 0033 does not apply to this base, and its family is closed: the clear-attachment stream-size row
+  (P1, closed 2026-12-06) priced the per-rectangle re-emission at 26x below the smallest packet
+  measurement already priced, and the current tree already emits `RB_RESOLVE_GMEM_BUFFER_INFO` once
+  per attachment call (`tu_clear_blit.cc:5812`). What remains per D32S8 layer is the `CNTL_0 = 0`
+  inside `clear_gmem_attachment()` (`:5729`, called per plane at `:5830`/`:5835`), two dwords a
+  layer - the same tiny class, reopened only by a client that produces many layers or rects.
+
+So the stream-reduction-without-compromise family is exhausted on this line; its last members are
+0039/0047/0069. What is left open below is leads, not candidates.
+
+### Three verified leads - two priced on 2026-12-21, one still parked
+
+1. **MSRTSS attachments are re-initialised at every dynamic begin** (`tu_device.cc:4584` ->
+   `:4246`). Every `vkCmdBeginRendering` of a pass with
+   `VK_EXT_multisampled_render_to_single_sampled` attachments runs `tu_init_msrtss_attachments()`
+   again: per fake attachment a `memset`, `vk_image_init`, `tu_image_init` (layout) and
+   `tu_image_view_init`. The memory itself is already device-cached - `tu_get_msrtss_temporary()`
+   (`:4201`) reuses `dev->msrtss_depth_temporary`/`msrtss_color_temporary` while the size fits - so
+   there is no GEM churn after the first pass and the per-begin cost is the struct/layout/view init
+   only. A 0080-style memo keyed on (format, extent, samples, layers, num_views) per command buffer
+   would skip it. **Priced 2026-12-21** by the new record-only vehicle `tests/a740-msrtss-bench.c`
+   (self-ABBA arms in one process, pinned core, `CLOCK_MONOTONIC_RAW`, smoke-submitted so a broken
+   shape fails loudly; ICD `out/cand-hoists4`, logs `results/raw/msrtss-*-cand-hoists4.log`). The
+   MSRTSS arm costs a median **+4.6 us per pass** over the plain arm at 1920x1080 CLEAR/STORE,
+   9/9 rounds same-sign, far above the round-to-round spread. A load/store matrix and an area sweep
+   decompose it: ~**3.4-3.5 us sits on the begin side** (the `tu_init_msrtss_attachments` re-init a
+   memo could skip - the delta grows with area, 64x64 -> 1.2 us to 1920x1080 -> 5.1 us, the
+   signature of tile-layout work, not per-pixel), and ~1.3 us is the end-of-pass resolve/unresolve
+   blit emission, which is inherent to the extension's semantics and a memo cannot reach. So the
+   memo's reachable ceiling is ~3.4 us of CPU per MSRTSS pass, CPU-only with no GPU/wall trade.
+   Still **no buyer**: no client of this driver that sets the extension is known in this repository,
+   and the memo is not built or gated. It is now a priced candidate, not an unpriced lead.
+
+2. **A secondary recorded with inheritance rendering gets one of the five pass-config helpers**
+   (live since the 2026-12-07 FPS-lever item 2). `tu_setup_dynamic_render_pass()` calls
+   `check_ib2_skip`, `cond_config`, `gmem_config`, `bandwidth_config`, `calc_views`
+   (`tu_pass.cc:1943-1947`); `tu_setup_dynamic_inheritance()` (`:1951-2027`) ends at `calc_views`
+   (`:2026`). **Closed by measurement 2026-12-21 - the four helpers are dead code on this path.**
+   The vehicle is the new `tests/a740-sec-inherit-bench.c`: a secondary begun with
+   `RENDER_PASS_CONTINUE` and a `VkCommandBufferInheritanceRenderingInfo` in
+   `pInheritanceInfo->pNext` (the arm that takes the dynamic-inheritance branch), versus a
+   diag build (`out/diag-inherit`, `git-8c2da31272` plus the four helper calls mirrored into
+   `tu_setup_dynamic_inheritance`, `tu_pass.cc.o` confirmed recompiled, `.so` sha differs) that adds
+   them. `scripts/rd-dword-diff.sh` on the same ICD for the two builds reports the inheritance arm
+   **byte-identical across all four submits (229672 bytes each)** - adding the helpers changes no
+   emitted word. The reason matches the code read: a secondary emits no pass-start of its own, so
+   `allow_ib2_skipping` is never consumed there; the autotuner keys off the primary's pass, so the
+   bandwidth terms are unused; `cond_config` returns immediately on A740; and the inheritance path
+   sets no `att->load/store/cpp`, so `gmem_config` has nothing to compute. The omission is harmless;
+   no patch is warranted. (Side finding recorded in the bench header: a `RENDER_PASS_CONTINUE`
+   secondary without the inheritance rendering info crashes this driver at `tu_cmd_buffer.cc:4943`,
+   which dereferences the NULL `renderPass` - the driver's contract is that a continue secondary
+   declares its rendering.)
+
+3. **The visibility-stream pool's per-frame suballocs are still uncounted** (`tu_queue.cc:128`;
+   left in the 0090 row). The budget knob exists in the 0090 pattern; the census is a
+   `scripts/bo-census.sh` run against a visibility-stream workload, not a patch. It names objects;
+   it does not price a change. **Parked**: the `diag-bo` census tree that `scripts/bo-census.sh`
+   needs was lost, and 0036 alone does not apply to this base (it depends on the lost
+   `bo_census_row`/`census_dump_wanted` infrastructure), so the census cannot be rebuilt without
+   reconstructing that infrastructure first. Left open for a separate task.
+
+What was measured on 2026-12-21: lead 1 got its vehicle and price (record-only, no GPU hours);
+lead 2 got its vehicle and the byte-identity verdict (RD dump, no driver gate). Lead 3 remains a
+read. Per this file's rules a lead becomes a candidate only after a vehicle prices it - lead 1 now
+has, lead 2 is closed rather than a candidate - and a candidate ships only after the gates, which
+neither has yet.

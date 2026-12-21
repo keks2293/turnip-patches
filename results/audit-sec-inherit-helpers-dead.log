@@ -1,0 +1,88 @@
+The four missing pass-config helpers are dead code on the secondary inheritance
+path (A740, 2026-12-21) - closed by RD byte-identity, no patch warranted
+===========================================================================
+
+date: 2026-12-21
+question: does tu_setup_dynamic_inheritance() omitting the four pass-config
+          helpers the primary path calls (check_ib2_skip, cond_config,
+          gmem_config, bandwidth_config - it ends at calc_views) change what a
+          secondary recorded with inheritance rendering emits on this chip?
+method: RD dump of the same workload on two builds, compared word for word by
+        scripts/rd-dword-diff.sh. Arm = a secondary begun with
+        VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT and a
+        VkCommandBufferInheritanceRenderingInfo in pInheritanceInfo->pNext (the
+        arm that takes the dynamic-inheritance branch at tu_cmd_buffer.cc:4914-
+        4925 and runs tu_setup_dynamic_inheritance()), recording one cycle of
+        dynamic rendering (clear+draw+store on a 1920x1080 R8G8B8A8 attachment),
+        executed from a primary and submitted, 4 cycles.
+bench_source: tests/a740-sec-inherit-bench.c
+bench_sha256: cb33475d13dab2db876b18e23e40ed5f717f012fe84ed33db854073c53f679cd
+stock_icd: out/cand-hoists4/freedreno_icd.hostout.json (git-8c2da31272)
+stock_sha256: 25599d4bf52935746ae3cd6289863174b0560093b425e446bf5e0ed666bc07b5
+diag_icd: out/diag-inherit/freedreno_icd.hostout.json
+diag_sha256: 5ca1b44f0630b20f7aa423cd99e1552b488c5dc04c8b8d509a4013c7c6d7e534
+raw_dumps: /tmp/opencode/rdcmp (a/=stock, b/=diag); submit0 binaries kept at
+           results/raw/sec-inherit-inh0-submit0.bin, sec-inherit-inh1-submit0.bin
+
+The diag build
+--------------
+out/diag-inherit is the ship-line tree (8c2da31272) with the four helper calls
+mirrored into tu_setup_dynamic_inheritance() in tu_pass.cc, immediately before
+the existing calc_views(), plus pass->attachment_count = a; so the inheritance
+path runs the same five helpers as tu_setup_dynamic_render_pass(). The build was
+verified to contain the change: tu_pass.cc.o recompiled (ninja step 702/717 in
+the build log) and the .so sha256 differs from stock. The worktree edit was
+reverted after the build (the candidate, not the tree, is the artifact).
+
+Result
+------
+scripts/rd-dword-diff.sh stock_icd diag_icd "INH=1" "INH=1":
+
+   submits: 4 vs 4
+   submit 00000: identical (229672 bytes)
+   submit 00002: identical (229672 bytes)
+   submit 00004: identical (229672 bytes)
+   submit 00006: identical (229672 bytes)
+
+Byte-identical across all four submits. Adding the four helpers to the
+inheritance path changes no emitted word of the command stream.
+
+Why (matches the code read)
+---------------------------
+- check_ib2_skip sets allow_ib2_skipping, consumed at pass start and end only
+  (tu_cmd_buffer.cc:4008, :4152). A secondary emits no pass-start of its own, so
+  the flag is never read on this path.
+- bandwidth_config sets gmem/sysmem_bandwidth_per_pixel, which feed the
+  autotuner, and the autotuner keys off the primary's pass (tu_autotune.cc:1335,
+  :2515), not the secondary's inherited pass.
+- cond_config returns immediately on A740 (has_generic_clear, tu_pass.cc:628).
+- gmem_config computes gmem allocations from att->load/store/cpp; the inheritance
+  path sets no load/store/cpp (it does not know the primary's ops - those arrive
+  at the real vkCmdBeginRendering), so there is nothing for it to compute, and it
+  early-returns at attachment_count == 0 in the unmodified tree.
+
+Verdict
+-------
+The omission is harmless. The four helpers are dead code on the secondary
+inheritance path on this chip; the backlog hypothesis ("the recorded secondary
+stream may not change at all") is confirmed by measurement, not just by reading.
+No patch is warranted; the thread is closed. This is a negative result recorded
+so the lead is not re-opened without new evidence.
+
+Side finding (recorded in the bench header)
+-------------------------------------------
+A secondary begun with RENDER_PASS_CONTINUE_BIT but WITHOUT a
+VkCommandBufferInheritanceRenderingInfo crashes this driver: the else-branch at
+tu_cmd_buffer.cc:4943 dereferences pInheritanceInfo->renderPass, which is NULL,
+and segfaults in tu_BeginCommandBuffer. The driver's contract is that a continue
+secondary declares its rendering; the spec makes pInheritanceInfo ignored without
+the continue flag, so the two arms of this bench differ in both the flag and the
+struct. A NULL pInheritanceInfo on any secondary also faults (the assert is
+NDEBUG-compiled out), the crash recorded in results/vis-pool-binned-p78.log and
+re-confirmed by this bench's first run. This is the driver's existing contract,
+not a new bug; it is noted because it bounds what vehicles can be written.
+
+What was not measured: GPU time (the bench submits and waits, but the verdict is
+stream identity, not speed); any other chip (A740 only); the INH=0 arm's stream
+was dumped only to show the two declarations differ (+16372 bytes), which is
+expected and is not the question here.
