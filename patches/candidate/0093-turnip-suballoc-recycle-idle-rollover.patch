@@ -1,0 +1,80 @@
+A suballocator rollover reuses its idle BO instead of closing and recreating it
+
+The running BO of a tu_suballocator is not in the recycled-BO cache. When it
+exhausts its linear space and its last suballocation has already gone
+(refcnt == 1), tu_suballoc_bo_alloc() finished the BO and allocated a fresh one
+of the same size. The old census missed this: ceiling_of_wider_cache sums only
+free_last_slot_full from tu_suballoc_bo_free(), so a rollover looked like an
+object that was still live. Counting rollover separately on the 47-patch p82
+line (8c2da312728) with RP_SECONDARY=1 RP_SIMULT_USE=2, rp-bench shape 5, 64
+cycles, shows the churn is idle in every case: natural vis_stream_suballoc
+new=11 close=10 with rollover=10 rollover_idle=10, prefer_gmem new=22 close=21
+with rollover=21 rollover_idle=21, cached_free=0 in both. The pool's BOs are
+os_page_size (4 KiB), and a paired GEM alloc+free costs 28.9 us
+(results/bo-cache-census.log), bounding the removed work at 0.29 ms (natural)
+and 0.61 ms (gmem) per 64-cycle run.
+
+When the cache is empty, refcnt is 1, and the running BO's size is exactly the
+size the fresh BO would have (align64(MAX2(size, default_size), os_page_size)),
+restart the linear allocation at offset 0 of the same BO instead of closing it
+and creating an identical one. The cache-empty and equal-size checks make the
+retained BO set identical to the old path: the old code would have freed this
+BO and allocated the same size, and the candidate keeps the one it already
+has; cached BOs and every other rollover keep the old path. This is the same
+lifetime rule the recycled-BO cache already uses in tu_suballoc_bo_free(),
+applied to a BO that fills up while idle. No tu_bo_map is needed because the
+BO already has its map, and tu_bo_get_ref() still gives the new suballocation
+its own reference. Census on the candidate: new=1 close=0 in both modes.
+
+Correctness on the candidate bytes: cs-identity vs a clean stock build of
+8c2da312728 is 8/8, 8/8, 9/9 on shapes 0/2/5 with default flags and 9/9 on
+shape 5 with the secondary flags in natural mode; prefer_gmem is 6/9, the
+three differences being only the stale tail past the last command written in
+the reused dumpable vis-stream BO (equal length, both arms deterministic, used
+command bytes identical). Shape-0 RP_CHECK hashes are identical in both modes;
+probe battery is 27/30 identical to the stock arm (the same three pre-existing
+non-PASS probes). Paired ABBA at 680 MHz, 4 rounds per mode, does not resolve
+the 0.29-0.61 ms ceiling against a multi-ms CPU floor and reads within noise
+on GPU; the earlier large natural-mode shift did not reproduce on a clean
+stock build, so no end-to-end speedup is claimed.
+
+Relations: 0090 widens the recycled-BO cache in the same file; this patch only
+fires when num_cached_bo == 0, so it leaves that cache's decisions untouched
+and composes with 0090.
+Evidence: results/vis-pool-rollover-0093.log
+Source base: 8c2da312728 (the 47-patch p82 line, through 0092).  Built as git-8c2da31272.
+
+diff --git a/src/freedreno/vulkan/tu_suballoc.cc b/src/freedreno/vulkan/tu_suballoc.cc
+index b5863b2a3ba..e6a3a85de38 100644
+--- a/src/freedreno/vulkan/tu_suballoc.cc
++++ b/src/freedreno/vulkan/tu_suballoc.cc
+@@ -24,6 +24,7 @@
+  */
+ 
+ #include "tu_suballoc.h"
++#include "tu_device.h"
+ 
+ /* Initializes a BO sub-allocator using refcounts on BOs.
+  */
+@@ -77,6 +78,21 @@ tu_suballoc_bo_alloc(struct tu_suballoc_bo *suballoc_bo,
+    struct tu_bo *bo = suballoc->bo;
+    if (bo) {
+       uint32_t offset = align(suballoc->next_offset, alignment);
++      if (offset + size > bo->size &&
++          p_atomic_read(&bo->refcnt) == 1 &&
++          suballoc->num_cached_bo == 0 &&
++          bo->size == align64(MAX2(size, suballoc->default_size), os_page_size)) {
++         /* Every suballocation in this BO has been freed, so the suballocator's
++          * reference is the last one, the cache is empty so the old path would
++          * not have consumed a cached BO, and the BO is the size this request
++          * would allocate anyway.  Restart the linear allocation at its front
++          * instead of closing it and creating an identical one; the retained
++          * BOs are exactly those of the old path.  This is the same lifetime
++          * rule as the recycled-BO cache below, applied when the BO fills up
++          * while it is idle.
++          */
++         offset = 0;
++      }
+       if (offset + size <= bo->size) {
+          suballoc_bo->bo = tu_bo_get_ref(bo);
+          suballoc_bo->iova = bo->iova + offset;

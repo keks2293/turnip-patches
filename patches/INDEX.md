@@ -8,7 +8,7 @@ column: this table is a map, not a summary.
 
 - `patches/*.patch` (47) - the release set, applied in the order of
   `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries.
-- `patches/candidate/` (6) - measured, not shipped, in no release.
+- `patches/candidate/` (7) - measured, not shipped, in no release.
 - `patches/dropped/` (18) - retired from the release and candidate
   sets by the 2026-12-19 audit; kept as records, applied by no recipe:
   `patches/dropped/README.md`.
@@ -128,6 +128,7 @@ that relation is stated in each header's `Relations:` line, and the
 | **0078-turnip-draw-state-noop-groups** | Draw state entries that cannot change the group table | yes | `9c5eee34b0b`; — | `results/draw-state-noop-0078.log` `results/draw-state-shader-groups-0079.log` |
 | **0079-turnip-draw-state-shader-groups** | Draw state entries for shader stages a pipeline has no shader for | not on this base | `64682bfea6`; — | `results/draw-state-shader-groups-0079.log` |
 | **0088-turnip-rp-identity-hash-memo** | An RP identity hash is memoised per command buffer | after `0087` | `fc650e50e8`; 0073 and 0086 remove whole calls to this path (a draw-free pass and an unsampled pass never build a key), so they bound what this memo can reach; 0083 sits in… | `results/rp-key-memo-0088.log` |
+| **0093-turnip-suballoc-recycle-idle-rollover** | A suballocator rollover reuses its idle BO instead of closing and recreating it | yes | `8c2da312728`; 0090 widens the recycled-BO cache in the same file; this patch only fires when num_cached_bo == 0, so it leaves that cache's decisions untouched and composes… | `results/bo-cache-census.log` `results/vis-pool-rollover-0093.log` |
 
 A candidate that names another line is a file kept as it was measured: that commit is the tree it was written against, so the `applies onto the base` column is the answer to "what has to happen before this can be measured again" - most of them need nothing beyond a prefix of the release set, and the one marked `not on this base` needs its hunks redone.
 
@@ -198,7 +199,7 @@ gap is a decision:
   sparseResidencyImage2D gate half of `0004` left the release set the same day and
   has no file of its own; `0004` stays in the release as the pure predicate move,
   and `patches/waiting-for-mr/README.md` records both.
-- The next free number is `0093` (the highest in use, `0092`).
+- The next free number is `0094` (the highest in use, `0093`).
 
 `patches/diag/` numbers are a separate series and may repeat a release number -
 `0028-`, `0029-` and `0031-` each name two diagnostic files - because nothing orders

@@ -1,0 +1,111 @@
+# The visibility-stream suballocator rolls over an idle BO and destroys it (A740, 2026-12-21)
+
+Question: the p78 backlog row says the vis-stream pool has no churn and that `ceiling_of_wider_cache=0`
+means every object live.  Reopened because the old diagnostic counted only the recycled-BO cache path
+and did not count rollover in `tu_suballoc_bo_alloc`.  Candidate:
+`patches/candidate/0093-turnip-suballoc-recycle-idle-rollover.patch`, on top of the 47-patch p82 line
+(`8c2da312728`, through 0092).
+
+Arms: `out/vis-base` (clean stock of `8c2da312728`, library
+`31fec2d706a989cfc2e2507e190f5b1a2505a3f03b329abcde6c49059a9251f8`) and `out/cand-vis3`
+(`/tmp/opencode/cand-vis` @ `8c2da312728` plus this patch, library
+`92b8d7e1cc8e3ef1c912b3cbc8fd7a7c74e6f4a968e40c8bc1b1df3296395afd`), both built as
+`git-8c2da31272`.  Census twins: `out/diag-bo` (stock plus GEM-name and suballoc counters, library
+`3d5015840a9e7f2bb29578d8ce5a558d2cef35b006be232735f5304dc8938b58`) and `out/diag-bo3` (same
+plus the candidate, library `4fe4ff83c5bf63999a4edd6c95d128839c0c876c2a82e9b02f733477618f2553`).
+Raw: `results/raw/vis-rollover-0093/`.  Vehicle: `tests/a740-rp-bench.c`, shape 5, 64 cycles,
+`RP_SECONDARY=1 RP_SIMULT_USE=2`, one core, pinned 680 MHz for A/B.
+
+## 1. What actually happens at rollover
+
+The suballocator's running BO is not in the recycled-BO cache.  When it fills up while its last
+suballocation has gone (`refcnt == 1`: the suballocator's own reference is the only one), the old code
+takes the `tu_bo_finish()` + new `tu_bo_init_new()` path.  The old census called that "live" because
+`ceiling_of_wider_cache` only summed `free_last_slot_full` from `tu_suballoc_bo_free()`; rollover was
+never in that number.  A separate `rollover_idle` counter in `diag-bo` marks the cases where `refcnt`
+was 1 at rollover:
+
+    stock, RP_SECONDARY=1 RP_SIMULT_USE=2, shape 5, 64 cycles
+    mode      vis_stream_suballoc  new  close  new_KiB  close_KiB  rollover  idle  live  cached_free
+    natural                        11     10       44       40        10     10     0      0
+    prefer_gmem                    22     21       88       84        21     21     0      0
+
+All 10/21 rollovers are idle; the other pools (`autotune_suballoc`, `draw cs`, `cmd cs`, `draw sub cs`,
+`tile store cs`) have no rollover.  Visibility-stream binding itself is real in both modes: `bo-census`
+shows `visibility stream new=1 648 KiB`, and the pool is 4 KiB objects (`default_size = os_page_size`).
+The p78 `new=22 close=21` observation is therefore real churn, but the "every object live" reading of
+it is not: 21 GEM objects are allocated and 21 closed in one 64-cycle run, each after the previous
+suballocations are already gone.
+
+## 2. Candidate: reuse the idle BO when it is the BO the old path would allocate
+
+In `tu_suballoc_bo_alloc()`, when a rollover is about to happen and all of the following hold:
+
+- `refcnt == 1` (no live suballocation references),
+- `suballoc->num_cached_bo == 0` (the old path would not consume a cached BO),
+- `bo->size == align64(MAX2(size, default_size), os_page_size)` (the old path's
+  `tu_bo_init_new()` would create exactly the same size),
+
+restart the linear allocation at offset 0 of the same BO instead of `tu_bo_finish()` followed by a new
+GEM allocation.  Every other case keeps the old path unchanged.  Because the cache is empty and the
+sizes match, the set of retained BOs is exactly what the old path would have retained (one running BO,
+same cache); this is a lifetime rule the recycled-BO cache already applies to retired BOs, now also
+applied to an exhausted BO whose suballocations are all back.  `tu_bo_map()` is not needed because the
+BO keeps its mapping, and `tu_bo_get_ref()` gives the new suballocation its reference as before.
+
+## 3. Census after the candidate
+
+    cand, shape 5, 64 cycles, RP_SECONDARY=1 RP_SIMULT_USE=2
+    mode      new  close  new_KiB  close_KiB  rollover  idle  live
+    natural     1      0        4        0        10     10     0
+    prefer_gmem 1      0        4        0        21     21     0
+
+The 10/21 GEM new/close pairs are gone; the pool holds one 4 KiB BO for the whole process, with the
+same `rollover_idle` count and no live references at rollover.  `ceiling_of_wider_cache=0` remains a
+cache-only number and is not the churn metric.
+
+## 4. Price ceiling and paired A/B
+
+`results/bo-cache-census.log` prices a 4 KiB `device_local` GEM alloc+free pair at 28 853 ns
+(alloc 23 541, free 5 312).  At 10 pairs in 64 cycles the removed kernel work is at most 0.289 ms per
+run (4.5 us/cycle); at 21 pairs it is at most 0.606 ms per run (9.5 us/cycle).  That is a ceiling on
+the GEM calls removed, not an end-to-end claim.
+
+Paired A/B on `out/vis-base` vs `out/cand-vis3`, shape 5, 64 cycles, ABBA, pinned 680 MHz, core 3, 4
+rounds per mode (`results/raw/vis-rollover-0093/ab-final3.txt`):
+
+    mode      metric    base median       cand median       delta       rounds cand lower
+    natural   gpu_med    5 732 890 ns      5 733 098 ns       +208 ns     2/4
+    natural   cpu_med    6 620 130 ns      6 682 188 ns      +62 us      0/4
+    gmem      gpu_med    6 081 640 ns      6 080 598 ns       -1.0 us     2/4
+    gmem      cpu_med    7 213 672 ns      7 108 594 ns      -105 us      3/4
+
+A same-binary control (`out/vis-base` both arms, 6 rounds,
+`results/raw/vis-rollover-0093/final2/ab-final.txt`) moves `cpu_med` by +77 us and `gpu_med` by
++443 ns; CPU medians and `cpu_sum` range over several milliseconds per 64-cycle run.  The first A/B
+against the older, broader build (`out/cand-hoists4` vs `out/cand-vis`, 8 rounds) had reported a
+large `-192 us/cycle` CPU shift in natural; that did not reproduce on fresh stock (`+18.7 us` in the
+8-round fresh pair, `+62 us` in the final 4-round pair, signs 3/8 and 0/4), nor did the `-2.2 us`
+gmem GPU shift reproducibly survive (`-2.2 us` 8/8 in the older pair vs `-1.0 us` 2/4 in the final
+pair).  Verdict: the A/B floor is larger than the 0.29-0.61 ms per-run GEM ceiling in this vehicle,
+so no end-to-end speedup is claimed; the proven effect is the removal of the counted GEM pairs.
+
+## 5. Correctness gates (candidate bytes `out/cand-vis3`)
+
+- `scripts/cs-identity-check.sh` vs `out/vis-base`:
+  - default (no flags): shapes 0, 2, 5 = 8/8, 8/8, 9/9 dumps byte-identical (`identity-default.txt`);
+  - natural with `RP_SECONDARY=1 RP_SIMULT_USE=2`: shape 5 = 9/9 byte-identical
+    (`identity-natural.txt`);
+  - gmem with `RP_SECONDARY=1 RP_SIMULT_USE=2 TU_AUTOTUNE_ALGO=prefer_gmem`: shape 5 = 6/9
+    byte-identical.  The three differing dumps have equal length (337 080) and differ only in a
+    1/758/1 515-byte tail starting at byte 334 104/335 348/336 592, the stale bytes of the reused
+    dumpable vis-stream BO past the last command written; both arms are deterministic with
+    themselves, and the used command bytes are identical (`identity-gmem.txt`).
+- `RP_SHAPE=0 RP_CYCLES=4 RP_SECONDARY=1 RP_SIMULT_USE=2 RP_CHECK=1`: all six checked surface hashes
+  identical between base and candidate in both natural and gmem modes (`check0-*.diff` empty).
+  Shape 5 cannot be pixel-checked by this bench (the bench itself prints `check skipped shape=5`;
+  the RD check above is the available check on that shape).
+- `scripts/probe-battery.sh` on `out/cand-vis3`: 27/30, `diff` against the `out/vis-base` run is
+  empty; both arms have the same three pre-existing non-PASS probes (`a740-offset-wrap-probe` exit 1,
+  `a740-sparse-layout-gate-probe` exit 2, `a740-sparse-unbind-probe` exit 139).
+- `git apply --check` of the candidate patch on the clean `8c2da312728` tree: see patch gate below.
