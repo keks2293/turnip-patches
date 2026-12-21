@@ -38,6 +38,14 @@ gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-dyn-tiling-memo-probe a
 gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-twolayer-draw-probe a740-twolayer-draw-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-msaa-store-layers-probe a740-msaa-store-layers-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-msaa-store-bench a740-msaa-store-bench.c -lvulkan
+# The MSRTSS price (backlog lead 1): record-only A/B of a dynamic pass against a
+# VK_EXT_multisampled_render_to_single_sampled attachment.  Shaders from
+# a740-msrtss-bench-{vert,frag}-spv.h (scripts/gen-msrtss-spv.sh).
+gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-msrtss-bench a740-msrtss-bench.c -lvulkan
+# The dynamic-inheritance RD-identity vehicle (backlog lead 2): secondary +
+# VkCommandBufferInheritanceRenderingInfo vs without, compared by
+# scripts/rd-dword-diff.sh.  Same spv headers as the MSRTSS bench.
+gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-sec-inherit-bench a740-sec-inherit-bench.c -lvulkan
 # What a multisample resolve costs, in a render pass and outside it (backlog P2).
 # No shaders: every mode is clears plus the store/resolve traffic, so the delta
 # between modes is traffic and not shader time.
@@ -124,4 +132,4 @@ ls -l /out/rp6-vkd3d-sparse-test /out/a740-copy-mutable-probe \
       /out/a740-ubwc-list-clearval-probe \
       /out/a740-offset-wrap-probe \
       /out/a740-many-cb-bench /out/a740-preempt-probe /out/a740-nv12-bench \
-      /out/a740-region-record-bench
+      /out/a740-region-record-bench /out/a740-msrtss-bench /out/a740-sec-inherit-bench
