@@ -33,7 +33,7 @@ the same floors. The reason is arithmetic rather than luck: one range of a gener
 command, two to three times below what a paired CPU measurement resolves on this machine. It stays a
 candidate, and the log says what would change the answer.
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-20): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_clear_blit.cc
 +++ b/src/freedreno/vulkan/tu_clear_blit.cc

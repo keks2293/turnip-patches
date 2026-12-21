@@ -62,7 +62,7 @@ Source base: adb5358d556 (applies standalone); built on the release line
 5aabec2fcda as git-9ef3e0f0dc, sha256
 3e5de4794f38a7dc997234c3043c258425cfd297cc0a1de6c9da3e5491638888.
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-20): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_lrz.cc
 +++ b/src/freedreno/vulkan/tu_lrz.cc

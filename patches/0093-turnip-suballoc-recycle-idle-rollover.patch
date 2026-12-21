@@ -1,3 +1,18 @@
+tu: recycle an idle suballocator BO at rollover
+
+tu_suballoc_bo_alloc() finished the running BO when it ran out of linear space,
+even when every suballocation in it had already been freed and refcnt showed
+the suballocator's own reference was the only one left.  The next request then
+paid for a new GEM object of the same size and a new map.  Reuse the exhausted
+BO from offset zero instead when the recycled cache is empty and the BO size
+matches the fresh allocation size, so the retained BO set is unchanged and the
+same lifetime rule the cache already uses applies to an exhausted idle BO.
+
+Assisted-by: LLM
+Signed-off-by: rusmitkov <rusmitkov@gmail.com>
+
+---
+
 A suballocator rollover reuses its idle BO instead of closing and recreating it
 
 The running BO of a tu_suballocator is not in the recycled-BO cache. When it
@@ -44,8 +59,8 @@ and composes with 0090.
 Evidence: results/vis-pool-rollover-0093.log
 Source base: 8c2da312728 (the 47-patch p82 line, through 0092).  Built as git-8c2da31272.
 
-diff --git a/src/freedreno/vulkan/tu_suballoc.cc b/src/freedreno/vulkan/tu_suballoc.cc
-index b5863b2a3ba..e6a3a85de38 100644
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
 --- a/src/freedreno/vulkan/tu_suballoc.cc
 +++ b/src/freedreno/vulkan/tu_suballoc.cc
 @@ -24,6 +24,7 @@

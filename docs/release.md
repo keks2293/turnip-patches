@@ -1347,6 +1347,8 @@ that the release points at a commit that exists on the remote.
 | `27.0.0-devel-android-p81` | 20.12.2026 | Android/Bionic build of the 44-patch line: the 44 of `patches/RELEASE-STACK.txt` + `android/0902`, on upstream main `7b0e7e5b942` - the first Android build after the fork moved bases, and the first that proves 0902's now-conditional meson edit (the empty-initializer check stays for every platform except android) in a real cross-build; the probe never asks for the flag there. `.so` `6b1332664e93` (10 149 032 bytes), built twice byte-identical, KGSL, api 35 / platform-sdk 35 (the script default; p79/p80 used 36, a macro value no code reads a threshold at), tree `93dff1bab88`, applied diff `4f5ed93ec27c` (25 files), the same tree the bundle re-applies. Against `android-p80`: the base move and the audited stack (ten files retired 2026-12-19, `0051` waits for !47479). The Linux side of the same source is the 44-patch line gated on A740 (`out/audit-conformance-44-newbase`); no Linux release at this level, as at p80. Not executed on a device; `results/android-p81.log`. Published the same day, and at the maintainer's request the sixteen earlier releases (`p68`-`p71`, `p73`-`p79`, `android-p67`, `android-p68`, `android-p71`, `android-p79`, `android-p80`) were deleted with `--cleanup-tag`, their remote tags included - like the 2026-12-06 line reset this is the only release, the local clone keeps the tags and this table the record. |
 | `27.0.0-devel-android-p82` | 20.12.2026 | Android/Bionic build of the 47-patch line: the 47 of `patches/RELEASE-STACK.txt` + `android/0902`, on upstream main `7b0e7e5b942` - the first Android build carrying the three setup hoists that joined the release set the same day (`0d25a44` here; the mesa commits `483091a7752`, `fa1e28ae316`, `8c2da312728` on `rm/release-stack-7b0e7e5b942-hoists`): 0039 (the LRZ slow-clear setup out of the buffer loop), 0047 (the generic clear range setup, the combined 0045+0046) and 0069 (the GMEM store layer setup, in the fixed PITCH-split form - the fused export wrote PITCH into BASE_lo and failed four legal CTS cases). All three re-gated on A740 the same day (`results/regate-hoists4-fixed.log`): CTS 1 133 cases 681/0/452 with verdicts identical to the base, RD store-IB 452 -> 259 at 16 layers and 128 -> 91 at 4 on 0069, battery 27/30 identical, cs-identity 25/25, 0069's timing inside its floor. `.so` `3d494141cc98` (10 152 672 bytes), built twice byte-identical, KGSL, api 35 / platform-sdk 35, tree `1e32c59e123`, applied diff `d4573cc1079a` (25 files), the same tree the bundle re-applies. Against `android-p81`: the stack is that of p81 plus the three hoists only; no fresh timing for 0039 and 0047 on the 47-line, and nothing on a device for this artefact. The Linux side of the same source is the 47-patch branch pushed to the fork the same day; no Linux release at this level, as at p81. Not executed on a device; `results/android-p82.log`. Published the same day; post-publish re-download: the zip comes back byte-identical (`037d43c11305...`), the bundle too, the library inside the zip hashes to `3d494141cc98...`, and `SHA256SUMS-patches` inside the bundle passes on all 48 entries. |
 
+| `27.0.0-devel-p83` | 21.12.2026 | staged Linux/glibc release, **not published**: the 47-patch p82 line + `0093` (an idle suballocator rollover reuses its exhausted BO instead of closing it and allocating an identical one), 48 patches on `7b0e7e5b942`. `.so` `bba660d8ef74` (11 576 736 bytes), built twice byte-identical, line `57734a5dab`, applied diff `5cb3652a5b53`. Gates on the build bytes and on the zip-extracted library: battery 27/30 identical to p82, cs-ID 8/8, 8/8, 9/9 default and 9/9 natural flagged (gmem 6/9, stale tail only), sparse 94 EXACT / 0 MISMATCH, CTS 1 133 681 Pass / 0 Fail / 452 NotSupported with no shared-case status change. No end-to-end speedup claimed: results/vis-pool-rollover-0093.log; `results/test-p83-ship.log`. No Android p83 artefact. |
+
 ## Provenance of `27.0.0-devel-p76` (published 2026-12-10)
 
 https://github.com/keks2293/turnip-patches/releases/tag/27.0.0-devel-p76
@@ -1610,3 +1612,42 @@ entries.  The bundle's own `HOW-TO-APPLY.txt` loop was then run from the downloa
 worktree at `adb5358d556`: 52 applied, 0 check failures, `git diff adb5358d556 | sha256sum` =
 `f1493e4d6cf8…`, 26 files, and `git diff release-27.0.0-p79` empty - the number the bundle carries.
 Raw commands and output: `results/test-p79-ship.log` section 7.
+
+## Provenance of `27.0.0-devel-p83` (staged 2026-12-21, not published)
+
+No tag, push, release page or asset upload was made; the assets wait in
+`/tmp/opencode/release-p83/`. This is the 47-patch p82 line on `7b0e7e5b942` plus one patch:
+`0093` restarts a suballocator's linear allocation at offset 0 when its running BO is exhausted,
+idle (`refcnt == 1`), the recycled cache is empty and the BO size equals a fresh allocation's,
+instead of closing that BO and creating an identical GEM object. The census, the 28.9 us GEM
+alloc+free price, the ceiling of 0.29/0.61 ms per 64-cycle run and the negative A/B verdict are in
+`results/vis-pool-rollover-0093.log`. The release claim is the removal of counted kernel work with
+an unchanged retained BO set and no gate regression, not a frame-time win.
+
+| field | value |
+|---|---|
+| library | `bba660d8ef7490d2f7a90220a7e444b3f134b661495ded5398ea1948016961a2`, 11 576 736 bytes |
+| identity | Mesa `27.0.0-devel (git-57734a5dab)`, base `7b0e7e5b942`, aarch64 + MSM KMD |
+| line | `release-27.0.0-p83` @ `57734a5dab18679ad7dc90ed33940b051523db2c`; the same tree as the manually committed `rm/release-stack-7b0e7e5b942-p83` @ `9c3094ec509` |
+| stack | 48 files; composed `trees/stacks/release-27.0.0-p83.txt` sha256 `fe3b894ce402f2f4741fce568b69f3bb6a0eb2b74bc471403bc2db8acde7dbb4`; `patches/RELEASE-STACK.txt` sha256 `16dc1c38bfb73b06241a3d646b352267bb8251ea97d26838c2b4c97b636bf13a` |
+| applied diff | `5cb3652a5b5326ca4fac04b607d14db7d8b7eb5710c73004d85e0b949c960133`, 21 files changed against the base |
+| patch | `patches/0093-turnip-suballoc-recycle-idle-rollover.patch` sha256 `c4bf598bd2c12eae14ecabc1f9a15ba6de06374589bc28c3cb525fc621b59855` |
+| assets | `Turnip_27.0.0-devel_p83.zip` sha256 `ff452a10934c771fc3baa1842ab0100a20f9e31b3e35e131e84cef9f2583f9c1`; `turnip-p83-source-bundle.tar.gz` sha256 `0836ec11f5df5a295109566319f5f4f3d10249bbc9bb031d421718224fe80920` |
+
+`0093` sits after `0069` in `patches/RELEASE-STACK.txt`, in the order the ship commits sit in; its
+Mesa commit subject is `tu: recycle an idle suballocator BO at rollover`, with `Assisted-by: LLM`
+and `Signed-off-by: rusmitkov <rusmitkov@gmail.com>`. The line's tree differs from the p82 line in
+one file, `src/freedreno/vulkan/tu_suballoc.cc` (+16 lines). `scripts/make-release.sh` re-applied
+all 48 staged files at the base with plain `git apply`, checked the re-applied tree against
+`--line release-27.0.0-p83` and printed the applied-diff hash above. The zip holds the library and
+`meta.json`; its extracted library hashes to the build library's sha256.
+
+`results/test-p83-ship.log` records the gates: no measurement knobs in the tree; a second clean
+build (`out/p83-rebuild`) hashing identically; probe battery 27/30 with an empty diff against the
+p82 arm; cs-identity 8/8, 8/8, 9/9 on shapes 0/2/5 and 9/9 on flagged natural shape 5, with the
+flagged gmem 6/9 attributable only to stale unwritten tail bytes of the reused dumpable BO;
+`rp6-vkd3d-sparse-test --ver bba660d8ef74 --checks` 94 EXACT / 0 MISMATCH on both arms with empty
+verdict diff; the targeted 1 133-case CTS list 681 Pass / 0 Fail / 452 NotSupported on the p82 arm,
+the build bytes and the zip-extracted bytes, with `no shared-case status changes`. Not run: an
+Android/Bionic p83 artefact, a game trace, a wider CTS family, the tile-resolve gate, or a pixel
+`RP_CHECK` on the release bytes.

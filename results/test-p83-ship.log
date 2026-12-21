@@ -1,0 +1,85 @@
+# Linux release 27.0.0-devel-p83 (staged 2026-12-21, not published)
+
+This is the 47-patch p82 line plus exactly one patch, `0093`: at suballocator rollover an idle
+exhausted BO is restarted from offset 0 instead of being closed and replaced by an identical GEM
+object. Grounds: `results/vis-pool-rollover-0093.log` (census, price ceiling, gates of the candidate
+arm). The measured A/B did not resolve an end-to-end gain; the release claim is the removal of
+counted work with no retained-memory growth and no gate regression, not a frame-time win.
+
+## Identity and assets
+
+    library   bba660d8ef7490d2f7a90220a7e444b3f134b661495ded5398ea1948016961a2
+              11 576 736 bytes, Mesa 27.0.0-devel (git-57734a5dab)
+    base      7b0e7e5b942
+    line      release-27.0.0-p83 @ 57734a5dab18679ad7dc90ed33940b051523db2c
+    manual    rm/release-stack-7b0e7e5b942-p83 @ 9c3094ec509 (same tree as the line)
+    stack     48 files; composed list trees/stacks/release-27.0.0-p83.txt
+              fe3b894ce402f2f4741fce568b69f3bb6a0eb2b74bc471403bc2db8acde7dbb4
+    applied   git diff 7b0e7e5b942..HEAD of the built line, sha256
+              5cb3652a5b5326ca4fac04b607d14db7d8b7eb5710c73004d85e0b949c960133
+              21 files changed (48 patches re-exported against this base)
+    zip       /tmp/opencode/release-p83/Turnip_27.0.0-devel_p83.zip
+              ff452a10934c771fc3baa1842ab0100a20f9e31b3e35e131e84cef9f2583f9c1
+    bundle    /tmp/opencode/release-p83/turnip-p83-source-bundle.tar.gz
+              0836ec11f5df5a295109566319f5f4f3d10249bbc9bb031d421718224fe80920
+    0093      patches/0093-turnip-suballoc-recycle-idle-rollover.patch
+              c4bf598bd2c12eae14ecabc1f9a15ba6de06374589bc28c3cb525fc621b59855
+    RELEASE-STACK.txt sha256
+              16dc1c38bfb73b06241a3d646b352267bb8251ea97d26838c2b4c97b636bf13a
+
+`scripts/make-release.sh` re-applied the 48 staged files at the base with plain `git apply`,
+checked the re-applied tree against `--line release-27.0.0-p83`, and printed the applied-diff hash
+above. The zip holds `libvulkan_freedreno.so` and `meta.json`; the library extracted from it hashes
+to the build library's sha256.
+
+The built line's tree equals the manually committed Mesa line `9c3094ec509`, and its diff against
+the p82 line `8c2da312728` is one file, `src/freedreno/vulkan/tu_suballoc.cc` (+16 lines).
+
+## Gates on the release bytes
+
+1. No measurement code: `grep -rn "TU_IMG_INV\|TU_B2I_SYNC" src/freedreno/` in
+   `trees/release-27.0.0-p83` prints nothing. No `TU_DEBUG` knob was added by 0093.
+2. Reproducible build: `out/p83-rebuild`, fresh build dir `/tmp/opencode/p83-rebuild-build`, hashes
+   to `bba660d8ef7490d2f...`, identical to `out/p83` (`/tmp/opencode/p83-rebuild.log`).
+3. Probe battery (`scripts/probe-battery.sh out/p83`): 27 of 30, `diff` against the 47-line arm
+   empty. The same three probes are non-PASS on both arms: `a740-offset-wrap-probe` exit 1,
+   `a740-sparse-layout-gate-probe` exit 2, `a740-sparse-unbind-probe` exit 139
+   (`results/raw/p83/battery-cand.log`, `battery.diff`).
+4. `scripts/cs-identity-check.sh`, p82 `out/cand-hoists4` as base:
+   - default: shapes 0, 2, 5 = 8/8, 8/8, 9/9 dumps byte-identical;
+   - `RP_SECONDARY=1 RP_SIMULT_USE=2` shape 5 natural = 9/9 byte-identical;
+   - the same with `TU_AUTOTUNE_ALGO=prefer_gmem` = 6/9. The three differing dumps have equal
+     length and differ only in stale unwritten tail bytes of the reused dumpable vis-stream BO
+     (1 515 / 758 / 1 bytes, first at 334104 / 335348 / 336592); the used command bytes are
+     identical and each arm is self-deterministic. See the candidate record for the byte analysis.
+5. Sparse/layout suite on `out/p83` and on the p82 arm:
+   `rp6-vkd3d-sparse-test --ver bba660d8ef74 --checks`, 94 EXACT / 0 MISMATCH on both, and the
+   normalised verdict lines diff empty (`results/raw/p83/sparse-{base,cand}.log`, `*.verdicts`).
+6. Targeted CTS, 1 133 cases (`selected-a740-20261220.txt`, sha256
+   `8fb234638b8189ab64d4cd906f97e9e17eede77bd4b857e99108fa9049ac33c9`), base `out/cand-hoists4`
+   and candidate `out/p83`, one GPU load at a time: 681 Pass / 0 Fail / 452 NotSupported on both,
+   `non-pass: none`, `no shared-case status changes` (`results/raw/p83/cts-summary.txt`).
+
+## Gates on the zip-extracted bytes
+
+The zip was unpacked into `out/rel-p83-zip`; its `libvulkan_freedreno.so` hashes to the same
+`bba660d8ef7490d2f...` as `out/p83`. On those bytes: `scripts/probe-battery.sh` 27 of 30
+(`results/raw/p83/battery-zip.log`) and the same 1 133-case CTS list, 681 Pass / 0 Fail /
+452 NotSupported, `non-pass: none`, `no shared-case status changes` against the p82 base
+(`results/raw/p83/cts-zip-summary.txt`).
+
+## Candidate evidence (not re-measured on the release bytes)
+
+`results/vis-pool-rollover-0093.log`: on the ship line with `RP_SECONDARY=1 RP_SIMULT_USE=2`,
+shape 5, 64 cycles, stock vis_stream `new=11 close=10` (natural) and `new=22 close=21` (gmem),
+all 10/21 rollovers idle (`refcnt==1`); candidate `new=1 close=0` in both. The 10/21 removed GEM
+pairs price at 28.9 us a pair, a ceiling of 0.29/0.61 ms per 64-cycle run. Paired ABBA at 680 MHz
+on fresh stock vs candidate was inside the vehicle's CPU floor and within noise on GPU; an earlier
+large natural-mode shift did not reproduce. Shape-0 `RP_CHECK` hashes were identical on the
+candidate bytes; they were not re-run on the release bytes.
+
+## Not run
+
+No Android/Bionic artefact for p83, no game trace, no wide CTS family beyond the targeted 1 133
+case list, no `tile-resolve-gate.sh`, and no pixel `RP_CHECK` on the release bytes. No tag, push,
+release page or asset upload was made: this log records a staged local release only.
