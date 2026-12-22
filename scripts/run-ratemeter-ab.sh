@@ -20,6 +20,8 @@
 # Env:
 #   ARMS    space-separated "name:dir" pairs, first is the baseline (required)
 #   TESTS   gpu-ratemeter test names, default "pix prim imgbw bufbw latency cs_launch"
+#   EXTRA_ARGS  per-test extra flags, "name=arg1+arg2" pairs, e.g.
+#           "latency=-spacing=64+-maxsize=64M imgbw=-llc-size=16M+-exec-size=64M"
 #   ROUNDS  measured rounds per test (default 2)
 #   FREQ    -freq value in MHz for per-clock reporting (default 680, the pinned top)
 #   OUTDIR  raw log directory (default results/raw/ratemeter/run)
@@ -35,6 +37,13 @@ freq="${FREQ:-680}"
 outdir="${OUTDIR:-$repo/results/raw/ratemeter/run}"
 pin="${PIN:-1}"
 ratemeter="${RATEMETER:-/var/home/armada/opencode/out/ratemeter/gpu-ratemeter}"
+
+declare -A EXTRA
+for spec in ${EXTRA_ARGS:-}; do
+    name="${spec%%=*}"; rest="${spec#*=}"
+    rest="${rest//+/ }"
+    EXTRA["$name"]="$rest"
+done
 
 [[ -x "$ratemeter" ]] || { echo "gpu-ratemeter binary not found: $ratemeter" >&2; exit 1; }
 
@@ -56,16 +65,18 @@ echo "== arms: ${names[*]}"
 echo "== tests: $tests, rounds: $rounds, freq: $freq, outdir: $outdir"
 
 for test in $tests; do
-    # -freq is only accepted by pix and prim (gpu-ratemeter option table).
+    # -freq is accepted by pix, prim and imgbw (gpu-ratemeter option table).
     freq_args=()
-    case " $test " in *pix*|*prim*) freq_args+=("-freq=$freq") ;; esac
+    case " $test " in *pix*|*prim*|*imgbw*) freq_args+=("-freq=$freq") ;; esac
+    extra_args=()
+    read -r -a extra_args <<< "${EXTRA[$test]:-}"
     # Warmup round, discarded: first run compiles the whole shader set.
     for i in "${!names[@]}"; do
         icd="${dirs[$i]}/freedreno_icd.hostout.json"
         echo "-- warmup $test ${names[$i]}"
         env -u VK_DRIVER_FILES -u VK_ICD_FILENAMES \
             VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" \
-            "$ratemeter" "${freq_args[@]+"${freq_args[@]}"}" "vk.$test" \
+            "$ratemeter" "${freq_args[@]+"${freq_args[@]}"}" ${extra_args[@]+"${extra_args[@]}"} "vk.$test" \
             > "$outdir/$test.warmup-${names[$i]}.log" 2>&1 || \
             echo "   warmup $test ${names[$i]} FAILED (see log)"
     done
@@ -77,7 +88,7 @@ for test in $tests; do
             echo "-- round $r $test ${names[$i]}"
             env -u VK_DRIVER_FILES -u VK_ICD_FILENAMES \
                 VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" \
-                "$ratemeter" "${freq_args[@]+"${freq_args[@]}"}" "vk.$test" > "$log" 2>&1 || \
+                "$ratemeter" "${freq_args[@]+"${freq_args[@]}"}" ${extra_args[@]+"${extra_args[@]}"} "vk.$test" > "$log" 2>&1 || \
                 echo "   $test r$r ${names[$i]} FAILED (see log)"
         done
     done
