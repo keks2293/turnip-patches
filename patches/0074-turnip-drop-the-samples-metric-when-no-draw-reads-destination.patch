@@ -76,7 +76,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
     std::string to_string() const
     {
  #define ALGO_STR(algo_name)                                                                                            \
-@@ -1185,6 +1195,13 @@ struct tu_autotune::rp_history {
+@@ -1160,6 +1170,13 @@ struct tu_autotune::rp_history {
      private:
        exponential_average<uint32_t> mean_samples_passed;
  
@@ -90,7 +90,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
        /* GMEM overhead to charge per draw call per extra tile, in the model units
         * (bytes) the terms of get_optimal_mode are counted in.  Where the number comes
         * from is written there.
-@@ -1192,6 +1209,24 @@ struct tu_autotune::rp_history {
+@@ -1167,6 +1184,24 @@ struct tu_autotune::rp_history {
        static constexpr uint64_t TILE_REPLAY_BANDWIDTH = 2ull << 20;
  
      public:
@@ -115,7 +115,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
        void update(uint32_t samples)
        {
           mean_samples_passed.add(samples);
-@@ -1362,13 +1397,14 @@ struct tu_autotune::rp_history {
+@@ -1282,13 +1317,14 @@ struct tu_autotune::rp_history {
              ", render_areas[0]=%" PRIu32 "x%" PRIu32 ", sysmem_bandwidth_per_pixel=%" PRIu32
              ", gmem_bandwidth_per_pixel=%" PRIu32 ", sysmem_bandwidth=%" PRIu64 ", gmem_bandwidth=%" PRIu64
              ", vsc_tile_count=%" PRIu32 ", tile_replay_bandwidth=%" PRIu64
@@ -132,46 +132,30 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  
           return mode;
        }
-@@ -2313,6 +2349,51 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+@@ -2203,6 +2239,35 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
           history.preempt_optimize.mark_as_latency_sensitive();
        }
     }
 +
-+   /* The samples counter feeds exactly one term of the bandwidth model once the read-modify-write
-+    * credit is on.  With S and G the attachment traffic of this pass, D the draw traffic, R the
-+    * tile-replay charge and C the credit for the destination reads the pass repeats per pixel,
++   /* The samples counter feeds only the read-modify-write credit in the bandwidth model.
++    * With S and G the attachment traffic, D the draw traffic, R the tile-replay charge and
++    * C the credit for destination reads repeated per pixel,
 +    *
 +    *    sysmem = S + D          gmem = markup * G + D - C + R
 +    *    C = MIN2(2 * (mean_samples - pixels) * rmw_per_sample, D)
 +    *
-+    * D sits on both sides and cancels, so the counter reaches the answer only through C.  And C is
-+    * a product of rmw_per_sample, which is not a measurement: tu_calc_bandwidth counts a
-+    * destination read only for an attachment that is blended or read back by a logic op, so a draw
-+    * that just overwrites adds nothing to it.  For a render pass whose recorded draws are all of
-+    * that kind, C is zero for every value the counter could return and the pair of CP_EVENT_WRITE7
-+    * that measures it cannot change this pass's answer, so the metric is dropped.
++    * D cancels.  C also carries rmw_per_sample: tu_calc_bandwidth counts a destination read
++    * only for an attachment that is blended or read back by a logic op, so a draw that just
++    * overwrites adds nothing.  For a pass whose recorded draws are all of that kind, C is
++    * zero for every counter value and the CP_EVENT_WRITE7 pair cannot change its answer, so
++    * drop the metric.
 +    *
-+    * That is the half of the question results/rp-mode-feature.log left open: a static bound towards
-+    * SYSMEM was unsound there because the credit grows with the same counter the bound would skip,
-+    * and here the credit grows with nothing.  The other direction, skipping a pass that is already
-+    * GMEM without the counter, is what results/rp-mode-counter-skip.log scored at 0 of 712 and
-+    * results/rp-samples-skip-score.log at 0 of 880: it needs the attachment term to outweigh the
-+    * tile charge, which no measured shape does.  This one needs only a pipeline that blends
-+    * nowhere, and it says nothing about the markup constant.
++    * In the mode GMEM_RMW_COALESCE replaces, gmem = (markup * G + D) / 10, D does not cancel
++    * and the counter decides passes again, so the gate stays out of it.  The flag is per
++    * render-pass identity and sticky, so dropping the counter also skips this instance's
++    * update of mean_samples_passed.
 +    *
-+    * Two things the argument needs:
-+    *
-+    *  - the credit arm.  In the one GMEM_RMW_COALESCE replaces, gmem = (markup * G + D) / 10, D
-+    *    does not cancel and the counter decides passes again, so the gate keeps out of it.
-+    *  - the flag is per render pass identity and sticky.  Dropping the counter also drops this
-+    *    instance's update of mean_samples_passed, and for an identity that blends in only some of
-+    *    its instances that would change the average a later blending instance reads.  That is a
-+    *    different claim from the one above and is not made here: one instance with a destination
-+    *    read puts the counter back for all of them.
-+    *
-+    * TU_DEBUG=no_samples_skip programs the counter for these passes as before, on one library.
-+    * Coverage over the decision streams, and the decisions with and without the gate, are in
-+    * results/samples-skip-rmw.log.
++    * TU_DEBUG=no_samples_skip programs the counter for these passes as before.
 +    */
 +   if (config.is_enabled(algorithm::BANDWIDTH) && config.test(mod_flag::GMEM_RMW_COALESCE) &&
 +       !TU_DEBUG(NO_SAMPLES_SKIP)) {
@@ -196,14 +180,10 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  
 --- a/src/freedreno/vulkan/tu_util.h
 +++ b/src/freedreno/vulkan/tu_util.h
-@@ -84,6 +84,11 @@ enum tu_debug_flags : uint64_t
-     * from the answer the render pass gives for itself in tu_autotune.cc.
-     */
+@@ -78,6 +78,7 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_NO_LRZ_MEMO               = BITFIELD64_BIT(40),
+    TU_DEBUG_NO_EOCB_CLEAN             = BITFIELD64_BIT(41),
     TU_DEBUG_NO_ZERO_DRAW_FAST         = BITFIELD64_BIT(42),
-+   /* Program the render-mode autotuner's samples counter for every render pass, including the
-+    * ones that cannot earn the read-modify-write credit the counter feeds.  The way back from
-+    * the gate in tu_autotune.cc.
-+    */
 +   TU_DEBUG_NO_SAMPLES_SKIP           = BITFIELD64_BIT(43),
  };
  

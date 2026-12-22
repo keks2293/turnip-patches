@@ -137,47 +137,22 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
        {
           uint32_t pass_pixel_count = 0;
           if (cmd_state->per_layer_render_area) {
-@@ -1091,6 +1103,51 @@ struct tu_autotune::rp_history {
+@@ -1091,6 +1103,26 @@ struct tu_autotune::rp_history {
            */
           gmem_bandwidth = (gmem_bandwidth * 11 + total_draw_call_bandwidth) / 10;
  
 +         /* GMEM does not render a draw once, it renders it once per tile: the binning
-+          * pass and each tile's rendering pass carry the draw's state, so a decoded
-+          * command stream counts (1 + tiles) draw packets per draw call.  Measured on an
-+          * a740 at 1600x900 with 384x928 tiles: 48 CP_DRAW_INDX_OFFSET for 8 draw calls,
-+          * and the GMEM excess over SYSMEM of a depth-tested pass grows monotonically
-+          * with the tile count (+4.6 us at 1 tile, +105.6 us at 14, about 7.8 us per
-+          * tile).
++          * pass and each tile's rendering pass carry the draw's state, so the hardware
++          * emits (1 + tiles) draw packets per draw call.  The per-pixel terms do not
++          * charge for that replay, and total_draw_call_bandwidth is shared between both
++          * modes, leaving a depth-tested pass all but free in GMEM while the tiled path
++          * pays for every tile.
 +          *
-+          * Nothing above charges for it.  The per-pixel terms do not see it, and
-+          * total_draw_call_bandwidth is charged once and then shared between the two
-+          * modes, so a pass whose fragments are mostly rejected by a depth test looks
-+          * almost free in GMEM here while the tiled path pays the replay on every tile.
-+          *
-+          * The charge is per draw emission rather than a multiple of
-+          * total_draw_call_bandwidth, and that is what rebalancing the constants above
-+          * cannot do: a charge proportional to the draw traffic cannot fit both a
-+          * depth-tested pass and a blended one at the same tile counts, because the
-+          * blended one is genuinely faster in GMEM (by up to 37%) while its draw traffic
-+          * is several times larger.  See scripts/rp-mode-map-fit.py, which runs the fit
-+          * over the map of scripts/rp-mode-map.sh.
-+          *
-+          * 2 MiB is the middle of the window measured on one a740 with three kinds of
-+          * workload, the tile count read out of the driver rather than computed from a
-+          * bin size (the driver picks its tile size per framebuffer, so 640x512 with
-+          * colour+depth renders in one tile):
-+          *
-+          *    upper 3.69e6  a blended pass with a loaded colour attachment at
-+          *                  2560x1440/4 draws, where GMEM is 25% faster and the charge
-+          *                  must not outweigh the attachment traffic
-+          *    lower 1.22e6  a five-pass chain whose depth-only shadow pass (8 draws, 2
-+          *                  tiles) has to flip: measured, at k = 1.05e6 the chain keeps a
-+          *                  24.7% loss, at 2 MiB it lands on its forced-SYSMEM time
-+          *    lower 1.15e6  a depth-tested pass at 1280x720/4 draws, SYSMEM 56% faster
-+          *
-+          * 2 MiB is 1.72x above the tightest lower bound and 1.76x below the upper one.
-+          * Tiles are counted per view, so a multiview pass is charged once while its
-+          * pixels are counted num_views times.
++          * Charge per draw emission rather than scaling the shared draw traffic: a
++          * proportional charge cannot fit both a depth-tested pass and a blended one at
++          * the same tile count.  2 MiB is the midpoint of the window between the blended
++          * pass's attachment cost above it and the depth-tested pass below it.  Tiles
++          * are counted per view.
 +          */
 +         uint64_t tile_replay_bandwidth = 0;
 +         if (charge_tile_replay && vsc_tile_count > 1) {
@@ -189,7 +164,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
           bool select_sysmem = sysmem_bandwidth <= gmem_bandwidth;
           render_mode mode = select_sysmem ? render_mode::SYSMEM : render_mode::GMEM;
  
-@@ -1099,12 +1156,13 @@ struct tu_autotune::rp_history {
+@@ -1099,12 +1131,13 @@ struct tu_autotune::rp_history {
              "%" PRIu32 " selecting %s\n"
              "   mean_samples=%" PRIu64 ", draw_bandwidth_per_sample=%.2f, total_draw_call_bandwidth=%" PRIu64
              ", render_areas[0]=%" PRIu32 "x%" PRIu32 ", sysmem_bandwidth_per_pixel=%" PRIu32
@@ -205,7 +180,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  
           return mode;
        }
-@@ -1820,7 +1878,8 @@ tu_autotune::cmd_buf_ctx::generate_rp_key(const struct tu_render_pass *pass,
+@@ -1820,7 +1853,8 @@ tu_autotune::cmd_buf_ctx::generate_rp_key(const struct tu_render_pass *pass,
  }
  
  tu_autotune::render_mode
@@ -215,7 +190,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  {
     const struct tu_cmd_state *cmd_state = &cmd_buffer->state;
     const struct tu_render_pass *pass = cmd_state->pass;
-@@ -1975,7 +2034,9 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+@@ -1975,7 +2009,9 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
        return history.profiled.get_optimal_mode(history);
  
     if (config.is_enabled(algorithm::BANDWIDTH))

@@ -231,34 +231,21 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
     /* Maximum width/height of tiles for use with this image, or ~0 if no constraints. */
     uint32_t max_tile_w_constraint_fdm;
     uint32_t max_tile_h_constraint_fdm;
-@@ -52,6 +61,49 @@ struct tu_image
+@@ -52,6 +61,36 @@ struct tu_image
  };
  VK_DEFINE_NONDISP_HANDLE_CASTS(tu_image, vk.base, VkImage, VK_OBJECT_TYPE_IMAGE)
  
 +/* Whether lrz_memory_initialised may be trusted for this image.
 + *
-+ * The memo says nothing about depth memory, only about the LRZ buffers.  What
-+ * it relies on is that the renderer is the only writer of LRZ memory apart
-+ * from tu_lrz_clear(), and that a pass following a depth clear does not
-+ * consult the per-tile LRZ values: the clear event leaves the direction
-+ * unset and marks the fast-clear buffer dirty
-+ * (results/lrz-stale-clear-probe.log Result 1).  A write that reaches depth
-+ * memory without a render pass breaks that pairing, because it leaves LRZ
-+ * describing depth that is no longer there without clearing the direction on
-+ * its way - a compute shader writing the image, or a copy or a blit into it.
-+ * Rather than enumerate every path that can do that (the audit of
-+ * 2026-12-06 counted 18 sites in three files), trust the memo only for the
-+ * usages that cannot: a depth image that is an attachment and is otherwise
-+ * only read, by a copy, a blit or a lookup.  A whitelist, so a usage a future
-+ * extension adds is untrusted by default.
++ * The memo covers only LRZ buffers, assuming the renderer (and tu_lrz_clear()) is
++ * the only writer of LRZ memory and a pass following a depth clear does not read
++ * stale per-tile LRZ values.  A write reaching depth memory without a render pass
++ * breaks that pairing.  Trust it only for usages that cannot do so: a depth image
++ * that is an attachment and is otherwise only read by a copy, blit or lookup.  A
++ * whitelist keeps future usages untrusted by default.
 + *
-+ * Sparse images are excluded for a second reason: the memo is cleared where
-+ * memory is bound to the image (tu_image_bind), and a sparse rebind goes
-+ * through tu_bind_sparse_image, which queues page-table updates on the submit
-+ * (tu_submit_add_bind) and never calls tu_image_bind, so it moves bytes under
-+ * the LRZ region without clearing anything.  Depth images with sparse
-+ * residency get an LRZ region like any other depth image, so the exclusion has
-+ * to be here rather than being implied by the layout.
++ * Sparse images are excluded because a sparse rebind moves memory without calling
++ * tu_image_bind() and never clears the memo.
 + */
 +static inline bool
 +tu_image_lrz_memo_trusted(const struct tu_image *image)
@@ -283,38 +270,28 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
      * reach a render pass.
 --- a/src/freedreno/vulkan/tu_lrz.cc
 +++ b/src/freedreno/vulkan/tu_lrz.cc
-@@ -621,7 +621,46 @@ tu_lrz_clear(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+@@ -616,7 +616,36 @@ tu_lrz_clear(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
     }
  
     if (!fast_clear) {
 -      tu6_clear_lrz<CHIP>(cmd, cs, image, clear_value);
 +      /* The whole-LRZ image write: two FMT6_16_UNORM blits over every LRZ
-+       * row, which is what makes the LRZ buffers hold the clear value instead
-+       * of whatever the allocation held.  On a never-written image that
-+       * matters to the clearing pass itself: its binning pass reads LRZ
-+       * memory, and garbage there culls every fragment of the pass's own draw
-+       * (tu_lrz_init_state(), tests/a740-depth-sample-probe.c, and
-+       * clear-onetile of tests/a740-lrz-tile-probe.c, which is exactly what
-+       * out/diag-lrz-noslow fails).  It must not be replaced by a write of
-+       * just the rows the pass covers either: no render area bounds the tiles
-+       * a later pass may store into (backlog item 6 variant (b)).
++       * row, making the LRZ buffers hold the clear value instead of whatever
++       * the allocation held.  On a never-written image its own binning pass
++       * reads LRZ memory, and garbage there would cull every fragment of the
++       * clearing pass's draw.  It must not be narrowed to the rows the pass
++       * covers: no render area bounds the tiles a later pass may store into.
 +       *
-+       * Backlog item 7's memo.  Once a whole-LRZ write of this image has
-+       * really executed, the next forfeit does not need one: the clear event
-+       * above sets the direction to CUR_DIR_UNSET and the dirty fast-clear
-+       * buffer below makes every load come from depth memory, so no pass
-+       * reads the per-tile values the write would have left behind.  Worth
-+       * 31 380 ns of a frame in the partial-area shape (results/rp-lrz-area.log,
-+       * the unsafe same-build split).  The pixels neither confirm nor deny it -
-+       * out/diag-lrz-noslow passes every already-written shape - so three
-+       * things bound it: the image must be one no write but a render pass can
-+       * reach (tu_image_lrz_memo_trusted), the generation must be the one it
-+       * was measured on, and TU_DEBUG=no_lrz_memo restores the unconditional
-+       * write.  What the image bit may not do is be set by a command buffer
-+       * that never runs, so a recorded write only queues the image
-+       * (lrz_mem_pending) and the submit promotes it; within this command
-+       * buffer the earlier write dominates this one by construction, which is
-+       * what lrz_mem_written says.
++       * Once a whole-LRZ write of this image has executed, the next forfeit
++       * does not need one: the clear event above sets the direction to
++       * CUR_DIR_UNSET and the dirty fast-clear buffer below makes every load
++       * come from depth memory.  On A7XX the write may be skipped for images
++       * no write but a render pass can reach (tu_image_lrz_memo_trusted), and
++       * TU_DEBUG=no_lrz_memo restores the unconditional write.  The image bit
++       * is set at submit, not record: a recorded write only queues the image
++       * (lrz_mem_pending) and submit promotes it, so a discarded command buffer
++       * cannot claim the write happened.  Within this command buffer the
++       * earlier write dominates this one (lrz_mem_written).
 +       */
 +      const bool memo = CHIP >= A7XX && !TU_DEBUG(NO_LRZ_MEMO) &&
 +                        tu_image_lrz_memo_trusted(image) &&
@@ -362,13 +339,10 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  
 --- a/src/freedreno/vulkan/tu_util.h
 +++ b/src/freedreno/vulkan/tu_util.h
-@@ -75,6 +75,10 @@ enum tu_debug_flags : uint64_t
+@@ -75,6 +75,7 @@ enum tu_debug_flags : uint64_t
     TU_DEBUG_FORCE_CONCURRENT_BINNING = BITFIELD64_BIT(36),
     TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
     TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
-+   /* Restore the unconditional whole-LRZ memory write of tu_lrz_clear(): the
-+    * way back from the per-image memo of backlog item 7.
-+    */
 +   TU_DEBUG_NO_LRZ_MEMO               = BITFIELD64_BIT(40),
  };
  

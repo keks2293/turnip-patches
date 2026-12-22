@@ -65,39 +65,24 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
 
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
-@@ -1335,8 +1335,45 @@ struct tu_autotune::rp_history {
+@@ -1310,8 +1310,30 @@ struct tu_autotune::rp_history {
           uint64_t sysmem_bandwidth = static_cast<uint64_t>(pass->sysmem_bandwidth_per_pixel) * pass_pixel_count;
           uint64_t gmem_bandwidth = static_cast<uint64_t>(pass->gmem_bandwidth_per_pixel) * pass_pixel_count;
  
 +         /* The counter's value is the only input this model does not have at record time, so an
-+          * identity's first instances decide with `mean_samples` at 0: the credit C is 0 and the
-+          * pass that repeats a loaded attachment several times per pixel - the case the credit
-+          * exists for - goes to SYSMEM for its first three frames.  That transient is exactly
-+          * three frames per identity, independent of area and of frame length, and the whole
-+          * three-frame run measured against the mode the counter later settles on is
-+          * -119 896 ns (-23.6%) at 1600x900 (results/rp-cold-samples-bound-0092.log).
++          * identity's first instances decide with `mean_samples` at 0: the credit is 0 and a
++          * pass that repeats a loaded attachment goes to SYSMEM for its first three frames.
++          * Until the counter arrives, bound it by the sum of the draws' scissors clipped to the
++          * render area, recorded per draw in tu_cmd_buffer.cc.
 +          *
-+          * What a pass' draws can cover is in hand here: the sum of their scissors clipped to the
-+          * render area, recorded per draw in tu_cmd_buffer.cc.  Against the counter that bound is
-+          * exact for the passes it is used for, in 10 of 10 sampled decisions of eight cells
-+          * spanning full, half, quarter and one-sixteenth coverage
-+          * (results/raw/rp-bench/coverage-census-diag0040/census.txt), because the counter counts
-+          * the samples the rasteriser keeps and the scissor is what clips them.
++          * It is a bound, not a measurement, and two over-credits keep the test narrow:
 +          *
-+          * It is a bound, not a measurement, and two of its over-credits are measured, which is
-+          * why the test is as narrow as it is:
-+          *
-+          *   - a depth or stencil write discards samples: the two p2 cells of
-+          *     results/rp-mode-static-prior.log answer SYSMEM faster by 17 813 and 20 156 ns once
-+          *     the depth test kills the samples, and shape 2 measured at the top pstate is
-+          *     +42.6% gpu when GMEM is forced on it.  `draw_writes_ds` excludes those passes.
-+          *   - geometry smaller than the scissor samples fewer pixels than the bound says: at
-+          *     one-sixteenth coverage the credit built from `pixels * drawcall_count` flips every
-+          *     decision toward GMEM and that mode costs +108.1% gpu
-+          *     (results/rp-coverage-static-prior.log).  The scissor sum does not carry that error,
-+          *     because it reads the clip rather than assuming the area, but the driver cannot see
-+          *     the geometry, so the substitution stays where the counter has nothing to say and
-+          *     TU_DEBUG=no_static_samples takes the previous answer on the same library.
++          *   - a depth or stencil write discards samples, so `draw_writes_ds` excludes those
++          *     passes.
++          *   - geometry smaller than the scissor samples fewer pixels than the bound says; the
++          *     scissor sum reads the clip rather than assuming the area, but the driver cannot
++          *     see the geometry, so the substitution stays where the counter has nothing to say
++          *     and TU_DEBUG=no_static_samples takes the previous answer.
 +          */
 +         uint64_t credited_samples = mean_samples;
 +         if (credited_samples == 0 && !TU_DEBUG(NO_STATIC_SAMPLES) &&
@@ -112,7 +97,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
              /* The total draw call bandwidth is estimated as the average samples (collected via tracking samples passed
               * within the CS) multiplied by the drawcall bandwidth per sample, divided by the amount of draw calls.
               *
-@@ -1344,7 +1381,8 @@ struct tu_autotune::rp_history {
+@@ -1319,7 +1341,8 @@ struct tu_autotune::rp_history {
               * is used to determine whether to use SYSMEM or GMEM.
               */
              total_draw_call_bandwidth =
@@ -122,7 +107,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
           }
  
           /* Drawcalls access the memory in SYSMEM rendering (ignoring CCU). */
-@@ -1401,11 +1439,11 @@ struct tu_autotune::rp_history {
+@@ -1346,11 +1369,11 @@ struct tu_autotune::rp_history {
            */
           uint64_t coalesced_rmw_bandwidth = 0;
           if (credit_rmw) {
@@ -136,7 +121,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
                 coalesced_rmw_bandwidth =
                    MIN2(2 * repeated_samples * rmw_bandwidth_per_sample,
                         total_draw_call_bandwidth);
-@@ -1471,12 +1509,13 @@ struct tu_autotune::rp_history {
+@@ -1391,12 +1414,13 @@ struct tu_autotune::rp_history {
           UNUSED const VkExtent2D &extent = cmd_state->render_areas[0].extent;
           at_log_bandwidth_h(
              "%" PRIu32 " selecting %s\n"
@@ -153,7 +138,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
              extent.width, extent.height, pass->sysmem_bandwidth_per_pixel, pass->gmem_bandwidth_per_pixel,
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -9078,6 +9078,55 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+@@ -9077,6 +9077,55 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
     /* Fill draw stats for autotuner */
     rp->drawcall_count++;
  
@@ -245,15 +230,10 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  
 --- a/src/freedreno/vulkan/tu_util.h
 +++ b/src/freedreno/vulkan/tu_util.h
-@@ -98,6 +98,12 @@ enum tu_debug_flags : uint64_t
-     * 0087 packed it into the pipeline.  The way back from the packed block in tu_cmd_buffer.cc.
-     */
+@@ -81,6 +81,7 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_NO_SAMPLES_SKIP           = BITFIELD64_BIT(43),
+    TU_DEBUG_NO_UNSAMPLED_FAST         = BITFIELD64_BIT(44),
     TU_DEBUG_NO_PIPELINE_DRAW_STATE     = BITFIELD64_BIT(45),
-+   /* Take the render-mode estimator's cold answer from the samples counter alone, as before
-+    * 0092: no substitution of the pass' scissor-area sum for a counter that has not arrived
-+    * yet.  The way back from the bound in tu_autotune.cc, and the arm an A/B needs to compare
-+    * the two on one library.
-+    */
 +   TU_DEBUG_NO_STATIC_SAMPLES          = BITFIELD64_BIT(46),
  };
  

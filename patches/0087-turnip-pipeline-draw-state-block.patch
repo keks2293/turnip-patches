@@ -60,7 +60,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
 +/**
 + * The whole draw-state block for one mask: the packet header, the ten fixed groups and
 + * every dynamic group the mask names.  Both the bind's entry-by-entry path and the
-+ * precomputed block of 0087 go through here, which is what keeps their bytes identical.
++ * precomputed block go through here, which is what keeps their bytes identical.
 + */
 +static void
 +tu_emit_draw_state_block(struct tu_cs *cs, const struct tu_pipeline *pipeline,
@@ -83,7 +83,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
 +}
 +
 +/**
-+ * 0087: build, once, the CP_SET_DRAW_STATE block that binding this pipeline emits, so a
++ * Build, once, the CP_SET_DRAW_STATE block that binding this pipeline emits, so a
 + * bind whose mask is still the pipeline's full set_state_mask copies dwords instead of
 + * running the id-to-enable-mask switch and the packet builder for every entry.
 + *
@@ -145,7 +145,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
 -
 -      u_foreach_bit(i, set_state_mask)
 -         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DYNAMIC + i, pipeline->dynamic_state[i]);
-+      /* 0087: the common bind emits exactly the block the pipeline packed at creation.
++      /* The common bind emits exactly the block the pipeline packed at creation.
 +       * A mask the runtime reduced (depth/stencil test on without the attachment) still
 +       * takes the entry-by-entry path, which produces the same bytes as before.
 +       */
@@ -200,7 +200,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
 +      struct tu_graphics_pipeline *gfx_pipeline =
 +         tu_pipeline_to_graphics(*pipeline);
 +
-+      /* 0087: pack the block the bind emits, once, now that every group is final. */
++      /* Pack the block the bind emits, once, now that every group is final. */
 +      gfx_pipeline->draw_state_dwords =
 +         tu_build_pipeline_draw_state_block(builder->device, *pipeline,
 +                                            builder->alloc,
@@ -217,10 +217,10 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
     VkImageAspectFlags feedback_loops;
     bool feedback_loop_may_involve_textures;
 +
-+   /* The CP_SET_DRAW_STATE block a bind of this pipeline emits, built once at creation
-+    * (0087).  draw_state_dwords counts the packet header and every 3-dword entry, and 0
-+    * means the bind keeps using the entry-by-entry path.  The block caches the pipeline's
-+    * full set_state_mask; a bind that has to drop a bit still builds its own.
++   /* The CP_SET_DRAW_STATE block a bind of this pipeline emits, built once at creation.
++    * draw_state_dwords counts the packet header and every 3-dword entry, and 0 means the
++    * bind keeps using the entry-by-entry path.  The block caches the pipeline's full
++    * set_state_mask; a bind that has to drop a bit still builds its own.
 +    */
 +   uint32_t *draw_state_block;
 +   uint32_t draw_state_dwords;
@@ -239,13 +239,10 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  
 --- a/src/freedreno/vulkan/tu_util.h
 +++ b/src/freedreno/vulkan/tu_util.h
-@@ -94,6 +94,10 @@ enum tu_debug_flags : uint64_t
-     * tu_autotune.cc.
-     */
+@@ -80,6 +80,7 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_NO_ZERO_DRAW_FAST         = BITFIELD64_BIT(42),
+    TU_DEBUG_NO_SAMPLES_SKIP           = BITFIELD64_BIT(43),
     TU_DEBUG_NO_UNSAMPLED_FAST         = BITFIELD64_BIT(44),
-+   /* Emit a graphics pipeline's draw-state block entry by entry, the way the bind did before
-+    * 0087 packed it into the pipeline.  The way back from the packed block in tu_cmd_buffer.cc.
-+    */
 +   TU_DEBUG_NO_PIPELINE_DRAW_STATE     = BITFIELD64_BIT(45),
  };
  

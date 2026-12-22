@@ -57,23 +57,18 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
 
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
-@@ -389,12 +389,26 @@ tu_autotune::get_supported_mod_flags(tu_device *device) const
-  * charge is what keeps a multi-tile pass there once the credit has said the draw
-  * traffic is cheap.  TU_AUTOTUNE_FLAGS=no_rmw_coalesce restores the previous
-  * default.
+@@ -369,12 +369,21 @@ tu_autotune::get_supported_mod_flags(tu_device *device) const
+  * destination reads stay in SYSMEM on its own, and the charge keeps a multi-tile
+  * pass there once the draw traffic is cheap.
+  * TU_AUTOTUNE_FLAGS=no_rmw_coalesce restores the previous default.
 + *
-+ * SMALL_RP_DECIDE is on here too: refusing a render pass of fewer than five draws is a
-+ * rule about the tuner's identity, and the bandwidth estimator keeps no identity, so
-+ * the refusal only guarantees the default answer.  Measured, it holds back 5.5% to
-+ * 22.0% of gpu_ns on a blended pass with a loaded colour attachment and four draws,
-+ * and on the passes whose answer the estimator gives anyway it costs the counter pair the
-+ * model reads: +0.2% to +1.5% gpu_ns on a single pass, +0.5% to +0.8% on a command buffer
-+ * of 32 tiny passes that all stay in SYSMEM either way (results/rp-mode-small-rp.log).  It is inert where the model has nothing to gain: a
-+ * pass that neither survives nor reads is charged its whole draw traffic and answers
-+ * SYSMEM, which is the answer the refusal was giving, so the flip cannot move a
-+ * G-buffer-style pass that the estimator would have refused anyway.
-+ * TU_AUTOTUNE_FLAGS=no_small_rp_decide restores the refusal for the default algorithm;
-+ * tune_small still opens small passes to the algorithms that learn.
++ * SMALL_RP_DECIDE is on here too: the fewer-than-five-draws refusal is a rule about
++ * a tuner that keeps history, while BANDWIDTH keeps none and answers from the pass
++ * itself, so the refusal only forces SYSMEM on passes that could use GMEM.  It is
++ * inert where the model has nothing to gain: a pass that neither survives nor reads
++ * is charged its whole draw traffic and answers SYSMEM.
++ * TU_AUTOTUNE_FLAGS=no_small_rp_decide restores the refusal for the default
++ * algorithm; tune_small still opens small passes to the algorithms that learn.
   */
  uint32_t
  tu_autotune::get_default_mod_flags()

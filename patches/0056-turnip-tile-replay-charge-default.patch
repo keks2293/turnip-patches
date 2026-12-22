@@ -89,32 +89,17 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
           if (TU_DEBUG(STARTUP))
              mesa_logi("TU_AUTOTUNE_FLAGS=0x%x (%s)", mod_flags, flags_env_str);
  
-@@ -342,6 +347,102 @@ tu_autotune::get_supported_mod_flags(tu_device *device) const
+@@ -342,6 +347,87 @@ tu_autotune::get_supported_mod_flags(tu_device *device) const
     return supported_mod_flags;
  }
  
 +/* Modifiers that are on unless the environment says otherwise.
 + *
-+ * GMEM_TILE_REPLAY charges the GMEM side of the mode comparison for replaying every draw
-+ * call once per tile after the first, which is what the hardware does and what the
-+ * comparison left out.  It is on by default because of what it was measured to do:
++ * GMEM_TILE_REPLAY charges the GMEM side of the mode comparison for replaying each draw
++ * call once per tile after the first, matching the hardware.  It moves depth-tested
++ * passes to SYSMEM and keeps blended passes in GMEM.
 + *
-+ *    - over a grid of extents, draw counts and pass kinds, the charge moves the
-+ *      depth-tested passes to SYSMEM, where they measure 23% to 116% faster, and leaves
-+ *      every blended pass in GMEM, where those measure 20% to 37% faster
-+ *      (results/rp-mode-map.log, scripts/rp-mode-map.sh);
-+ *    - on a frame carrying 16 renderpass identities at once, five of the twelve decided
-+ *      cells move to the faster mode, none moves away from it, no cell oscillates, and
-+ *      the frame is 5.29% faster (results/rp-many-hash.log);
-+ *    - a five-pass chain is 24.7% faster with it (audit 12.14).
-+ *
-+ * The coefficient itself is fitted on one a740 inside a 3.0x window, and the same log
-+ * shows the decisions above do not change anywhere inside that window: the closest
-+ * blended cell survives the coefficient being 2.14x too large, so the sign of every
-+ * decision here is not the part that is sensitive to it.
-+ *
-+ * TU_AUTOTUNE_FLAGS=no_tile_replay turns it off, which restores the behaviour of a
-+ * driver without the term.
++ * TU_AUTOTUNE_FLAGS=no_tile_replay turns it off.
 + */
 +uint32_t
 +tu_autotune::get_default_mod_flags()

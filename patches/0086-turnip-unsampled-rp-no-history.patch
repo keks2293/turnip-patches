@@ -82,7 +82,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
 
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
-@@ -1299,6 +1299,26 @@ struct tu_autotune::rp_history {
+@@ -1274,6 +1274,26 @@ struct tu_autotune::rp_history {
                                     uint32_t vsc_tile_count,
                                     bool charge_tile_replay,
                                     bool credit_rmw)
@@ -109,7 +109,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
        {
           uint32_t pass_pixel_count = 0;
           if (cmd_state->per_layer_render_area) {
-@@ -1316,7 +1336,6 @@ struct tu_autotune::rp_history {
+@@ -1291,7 +1311,6 @@ struct tu_autotune::rp_history {
           uint64_t gmem_bandwidth = static_cast<uint64_t>(pass->gmem_bandwidth_per_pixel) * pass_pixel_count;
  
           uint64_t total_draw_call_bandwidth = 0;
@@ -117,7 +117,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
           if (rp_state->drawcall_count && mean_samples > 0.0) {
              /* The total draw call bandwidth is estimated as the average samples (collected via tracking samples passed
               * within the CS) multiplied by the drawcall bandwidth per sample, divided by the amount of draw calls.
-@@ -1457,7 +1476,7 @@ struct tu_autotune::rp_history {
+@@ -1377,7 +1396,7 @@ struct tu_autotune::rp_history {
              ", gmem_bandwidth_per_pixel=%" PRIu32 ", sysmem_bandwidth=%" PRIu64 ", gmem_bandwidth=%" PRIu64
              ", vsc_tile_count=%" PRIu32 ", tile_replay_bandwidth=%" PRIu64
              ", coalesced_rmw_bandwidth=%" PRIu64 ", rmw_bandwidth_per_sample=%" PRIu32,
@@ -126,7 +126,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
              static_cast<float>(rp_state->drawcall_bandwidth_per_sample_sum) / rp_state->drawcall_count,
              total_draw_call_bandwidth,
              extent.width, extent.height, pass->sysmem_bandwidth_per_pixel, pass->gmem_bandwidth_per_pixel,
-@@ -2185,6 +2204,23 @@ tu_autotune::cmd_buf_ctx::generate_rp_key(const struct tu_render_pass *pass,
+@@ -2105,6 +2124,23 @@ tu_autotune::cmd_buf_ctx::generate_rp_key(const struct tu_render_pass *pass,
     return key;
  }
  
@@ -150,7 +150,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  tu_autotune::render_mode
  tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx,
                                rp_key_opt key_opt, uint32_t vsc_tile_count)
-@@ -2394,6 +2430,71 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+@@ -2284,6 +2320,71 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
     else
        key = cb_ctx.generate_rp_key(pass, framebuffer, cmd_buffer);
  
@@ -275,14 +275,10 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  
 --- a/src/freedreno/vulkan/tu_util.h
 +++ b/src/freedreno/vulkan/tu_util.h
-@@ -89,6 +89,11 @@ enum tu_debug_flags : uint64_t
-     * the gate in tu_autotune.cc.
-     */
+@@ -79,6 +79,7 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_NO_EOCB_CLEAN             = BITFIELD64_BIT(41),
+    TU_DEBUG_NO_ZERO_DRAW_FAST         = BITFIELD64_BIT(42),
     TU_DEBUG_NO_SAMPLES_SKIP           = BITFIELD64_BIT(43),
-+   /* Decide the render mode of a render pass that cannot feed the samples counter, without
-+    * looking up its history or attaching an entry to it.  The way back from the fast path in
-+    * tu_autotune.cc.
-+    */
 +   TU_DEBUG_NO_UNSAMPLED_FAST         = BITFIELD64_BIT(44),
  };
  

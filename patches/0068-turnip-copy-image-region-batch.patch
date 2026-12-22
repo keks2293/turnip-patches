@@ -350,7 +350,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
     struct fdl6_view dst, src;
  
     if (use_staging_blit) {
-@@ -3995,23 +4098,288 @@ tu_copy_image_to_image(struct tu_cmd_buffer *cmd,
+@@ -3995,23 +4098,282 @@ tu_copy_image_to_image(struct tu_cmd_buffer *cmd,
           ops->run(cmd, cs);
        }
     } else {
@@ -577,19 +577,13 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
 +/* Batch the direct (non-staging) blits of one vkCmdCopyImage2() behind a single
 + * blit setup and teardown.
 + *
-+ * tu_CmdCopyImage2() chose one pair of images and the format decision of
-+ * tu_copy_image_format_info_init() depends only on the images, the aspects and
-+ * the sample count - not on the offset, extent or layer of a region.  So for a
-+ * command whose regions agree about all three, the setup is invariant and only
-+ * the views, the coordinates and the blits change per region.  Emitting it once
-+ * rather than per region is what the decoded stream shows: for one 16-region
-+ * copy, 48 A2D setup writes become 18 and the submit loses 150 dwords
-+ * (results/region-hoists-p67.log).
++ * The setup from tu_copy_image_format_info_init() depends only on the images,
++ * aspects and sample count, not on a region's offset, extent or layer.  For a
++ * command whose regions agree on all three, emit the setup once and only change
++ * the views, coordinates and blits per region.
 + *
-+ * A region that needs the staging blit is left to the per-region path: it takes
-+ * scratch memory and emits its own clean/invalidate/WFI chain.  The same goes
-+ * for mixed aspects and for the D32S8 aspect split, whose per-aspect setup
-+ * differs.
++ * Regions that need the staging blit, mixed aspects, and the D32S8 aspect split
++ * keep the per-region path.
 + */
 +template <chip CHIP>
 +static bool
@@ -648,7 +642,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  }
  
  template <chip CHIP>
-@@ -4026,20 +4394,34 @@ tu_CmdCopyImage2(VkCommandBuffer commandBuffer,
+@@ -4026,20 +4388,34 @@ tu_CmdCopyImage2(VkCommandBuffer commandBuffer,
     trace_start_copy_image(&cmd->trace, &cmd->cs, cmd, src_image->vk.format,
                            dst_image->vk.format);
  

@@ -128,7 +128,7 @@ that relation is stated in each header's `Relations:` line, and the
 | **0076-turnip-query-wait-sleep** | wait_for_available() polled the availability bit with no delay and no sleep until a five second | yes | `08f2049767a`; — | `results/query-wait-spin-0076.log` `tests/a740-query-wait-spin-probe.c` |
 | **0078-turnip-draw-state-noop-groups** | Draw state entries that cannot change the group table | yes | `9c5eee34b0b`; — | `results/draw-state-noop-0078.log` `results/draw-state-shader-groups-0079.log` |
 | **0079-turnip-draw-state-shader-groups** | Draw state entries for shader stages a pipeline has no shader for | not on this base | `64682bfea6`; — | `results/draw-state-shader-groups-0079.log` |
-| **0088-turnip-rp-identity-hash-memo** | An RP identity hash is memoised per command buffer | after `0087` | `fc650e50e8`; 0073 and 0086 remove whole calls to this path (a draw-free pass and an unsampled pass never build a key), so they bound what this memo can reach; 0083 sits in… | `results/rp-key-memo-0088.log` |
+| **0088-turnip-rp-identity-hash-memo** | An RP identity hash is memoised per command buffer | not on this base | `fc650e50e8`; 0073 and 0086 remove whole calls to this path (a draw-free pass and an unsampled pass never build a key), so they bound what this memo can reach; 0083 sits in… | `results/rp-key-memo-0088.log` |
 
 A candidate that names another line is a file kept as it was measured: that commit is the tree it was written against, so the `applies onto the base` column is the answer to "what has to happen before this can be measured again" - most of them need nothing beyond a prefix of the release set, and the one marked `not on this base` needs its hunks redone.
 

@@ -66,7 +66,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
 
 --- a/src/freedreno/vulkan/tu_lrz.cc
 +++ b/src/freedreno/vulkan/tu_lrz.cc
-@@ -301,13 +301,28 @@ tu_lrz_init_state(struct tu_cmd_buffer *cmd,
+@@ -301,13 +301,23 @@ tu_lrz_init_state(struct tu_cmd_buffer *cmd,
           const VkRect2D *render_area = &cmd->state.render_areas[i];
  
           /* The LRZ clear doesn't take render area into account and clears the whole LRZ image.
@@ -79,16 +79,11 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
 +          * Forfeit fast clear for this pass instead of dropping LRZ for the next one.  Without fast
 +          * clear the clear above marks the whole fast-clear buffer dirty, which is exactly right
 +          * for the tiles outside the render area, while the direction this pass writes inside the
-+          * area means what it says and the next pass may reuse it.  Reusing it is worth 26.5% of
-+          * gpu_ns on the many-tile vehicle (results/rp-lrz-area.log), and what it costs is the fast
-+          * clear of this one pass.
++          * area means what it says and the next pass may reuse it.
 +          *
-+          * The slow LRZ memory clear in tu_lrz_clear() must stay.  Dropping it is tempting on the
-+          * argument that a dirty fast-clear flag makes every load come from depth memory, so LRZ
-+          * memory would only matter to the next pass - but it is read by the pass that writes it,
-+          * in its own binning pass, and on a fresh image that memory holds whatever the allocation
-+          * held: the first pass that clears depth over a sub-rect then culls every fragment of its
-+          * own draw.  tests/a740-depth-sample-probe.c is the gate for that, and it fails.
++          * The slow LRZ memory clear in tu_lrz_clear() must stay: the pass that clears depth over
++          * a sub-rect reads LRZ memory in its own binning pass, and on a fresh image that memory
++          * holds whatever the allocation held, so it would cull every fragment of its own draw.
            */
           if (render_area->offset.x != 0 || render_area->offset.y != 0 ||
               render_area->extent.width != view->vk.extent.width ||

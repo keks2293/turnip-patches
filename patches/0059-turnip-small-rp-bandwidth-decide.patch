@@ -98,7 +98,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
     if (device->physical_device->info->props.max_draw_states > TU_DRAW_STATE_AT_WRITE_RP_HASH &&
         device->physical_device->is_perf_cntr_selectable) {
        supported_mod_flags |= static_cast<uint32_t>(mod_flag::PREEMPT_OPTIMIZE);
-@@ -412,6 +417,7 @@ tu_autotune::parse_mod_flags(const char *str, uint32_t defaults, uint32_t suppor
+@@ -392,6 +397,7 @@ tu_autotune::parse_mod_flags(const char *str, uint32_t defaults, uint32_t suppor
        { "preempt_optimize", static_cast<uint32_t>(mod_flag::PREEMPT_OPTIMIZE) },
        { "tile_replay", static_cast<uint32_t>(mod_flag::GMEM_TILE_REPLAY) },
        { "rmw_coalesce", static_cast<uint32_t>(mod_flag::GMEM_RMW_COALESCE) },
@@ -106,40 +106,23 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
        { NULL, 0 }
     };
  
-@@ -2131,9 +2137,42 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+@@ -2056,9 +2062,25 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
      * edge cases yet, we just disable the autotuner for small RPs entirely for now unless TUNE_SMALL is specified.
      *
      * Note: If we detect a small RP to be latency sensitive, we enable the autotuner for it anyway.
 +    *
-+    * That reason belongs to the tuners that learn.  What the balanced-hash problem
-+    * protects is a history carried from one command buffer to the next, and BANDWIDTH
-+    * keeps no such history: get_optimal_mode answers from the state of the render pass in
-+    * front of it, so a pass of four draws is as decidable as one of forty, and refusing it
-+    * only guarantees the default answer.  Measured on an a740 with the cutoff lifted on one
-+    * .so by TU_AUTOTUNE_FLAGS=tune_small (results/rp-mode-small-rp.log, gpu_ns medians,
-+    * scored against results/rp-mode-map.log, no FPS): a blended pass with a loaded colour
-+    * attachment and four draws is 5.5% to 22.0% faster in GMEM and the estimator answers
-+    * GMEM for it (1280x720: 172 708 -> 134 687 ns, the map's forced-GMEM time there being
-+    * 134 374 ns), while a forward depth-tested pass of four draws is decided and stays in
-+    * SYSMEM, which is what the same map measures 31-56% faster - so the passes the cutoff
-+    * holds in SYSMEM are not being saved from a wrong answer, they are only being kept out
-+    * of the decision.  On a frame of sixteen renderpass identities, four of them below the
-+    * cutoff, lifting it is -40 208 ns (-0.7%) gpu_ns and -36 562 ns (-0.6%) cpu_ns.
++    * That reason belongs to the tuners that learn.  The bandwidth estimator keeps no
++    * history between command buffers: get_optimal_mode answers from the render pass in
++    * front of it, so a pass of four draws is as decidable as one of forty, and refusing
++    * it only guarantees the default answer.  Lifting the cutoff for BANDWIDTH lets small
++    * blended passes choose GMEM while depth-tested passes still stay in SYSMEM.
 +    *
-+    * The cost is bounded by what the estimator cannot change: a pass whose answer is the
-+    * refusal's pays only the decision.  That decision is not free on the GPU either - the
-+    * counter the model reads is emitted per pass, so deciding adds a pair of
-+    * CP_EVENT_WRITE7 to a render pass that would not have carried it (an RD dump of the
-+    * repeated-clear workload goes from 24 to 26 per pass), and a command buffer of 32 such
-+    * tiny passes, every one answered SYSMEM before and after, measures +0.5% to +0.8%
-+    * gpu_ns for it (results/rp-mode-small-rp.log sec. 6).  On single small passes that keep
-+    * SYSMEM the same comparison gives +0.2% to +1.5% (at most +312 ns of a 33.4 us pass).
-+    * The CPU side of the new path is inside the run-to-run spread at seven rounds, where a
-+    * control the flag cannot reach moves by 3%, so the exchange is: two counter events per
-+    * refused pass against the 5% to 22% a wrong mode costs.
++    * The cost is bounded by the decision: the samples counter is emitted per pass,
++    * adding a pair of CP_EVENT_WRITE7, so deciding has a small GPU cost even when the
++    * answer would have been SYSMEM.  That is below the gain when the pass can move.
 +    *
-+    * So the cutoff stays for the algorithms its reasoning describes and goes for the one it
-+    * does not, behind SMALL_RP_DECIDE.  TUNE_SMALL still lifts it for every algorithm.
++    * So the cutoff stays for algorithms that keep history and goes for the one that does
++    * not, behind SMALL_RP_DECIDE.  TUNE_SMALL still lifts it for every algorithm.
      */
 -   bool ignore_small_rp = !config.test(mod_flag::TUNE_SMALL) && rp_state->drawcall_count < 5 &&
 -                          (!latency_info || !latency_info->seen_latency_spike);

@@ -37,7 +37,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
 
 --- a/src/freedreno/vulkan/tu_clear_blit.cc
 +++ b/src/freedreno/vulkan/tu_clear_blit.cc
-@@ -5171,13 +5171,26 @@ clear_image_cp_blit(struct tu_cmd_buffer *cmd,
+@@ -5165,13 +5165,26 @@ clear_image_cp_blit(struct tu_cmd_buffer *cmd,
     ops->teardown(cmd, cs);
  }
  
@@ -65,7 +65,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  {
     uint32_t level_count = vk_image_subresource_level_count(&image->vk, range);
     uint32_t layer_count = vk_image_subresource_layer_count(&image->vk, range);
-@@ -5201,11 +5214,8 @@ clear_image_event_blit(struct tu_cmd_buffer *cmd,
+@@ -5195,11 +5208,8 @@ clear_image_event_blit(struct tu_cmd_buffer *cmd,
  
     struct tu_cs *cs = &cmd->cs;
  
@@ -79,7 +79,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  
     tu_cs_emit_regs(
        cs, A6XX_RB_RESOLVE_OPERATION(
-@@ -5270,10 +5280,12 @@ clear_image(struct tu_cmd_buffer *cmd,
+@@ -5264,10 +5274,12 @@ clear_image(struct tu_cmd_buffer *cmd,
              uint32_t buffer_id,
              const VkClearValue *clear_value,
              const VkImageSubresourceRange *range,
@@ -94,7 +94,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
     } else {
        clear_image_cp_blit<CHIP>(cmd, image, clear_value, range, aspect_mask);
     }
-@@ -5299,6 +5311,11 @@ tu_CmdClearColorImage(VkCommandBuffer commandBuffer,
+@@ -5293,6 +5305,11 @@ tu_CmdClearColorImage(VkCommandBuffer commandBuffer,
        cmd->state.cache.flush_bits |=
           TU_CMD_FLAG_CCU_INVALIDATE_COLOR | TU_CMD_FLAG_WAIT_FOR_IDLE;
        tu_emit_cache_flush<CHIP>(cmd);
@@ -106,7 +106,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
     }
  
     struct tu_resolve_group resolve_group = {};
-@@ -5306,7 +5323,7 @@ tu_CmdClearColorImage(VkCommandBuffer commandBuffer,
+@@ -5300,7 +5317,7 @@ tu_CmdClearColorImage(VkCommandBuffer commandBuffer,
     for (unsigned i = 0; i < rangeCount; i++) {
        uint32_t buffer_id = tu_resolve_group_include_buffer<CHIP>(&resolve_group, image->vk.format);
        clear_image<CHIP>(cmd, image, buffer_id, reinterpret_cast<const VkClearValue*>(pColor),
@@ -115,7 +115,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
     }
  
     tu_emit_resolve_group<CHIP>(cmd, &cmd->cs, &resolve_group);
-@@ -5344,6 +5361,11 @@ tu_CmdClearDepthStencilImage(VkCommandBuffer commandBuffer,
+@@ -5338,6 +5355,11 @@ tu_CmdClearDepthStencilImage(VkCommandBuffer commandBuffer,
                                       TU_CMD_FLAG_CCU_INVALIDATE_DEPTH |
                                       TU_CMD_FLAG_WAIT_FOR_IDLE;
        tu_emit_cache_flush<CHIP>(cmd);
@@ -127,7 +127,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
     }
  
     struct tu_resolve_group resolve_group = {};
-@@ -5361,14 +5383,14 @@ tu_CmdClearDepthStencilImage(VkCommandBuffer commandBuffer,
+@@ -5355,14 +5377,14 @@ tu_CmdClearDepthStencilImage(VkCommandBuffer commandBuffer,
                 buffer_id = tu_resolve_group_include_buffer<CHIP>(&resolve_group, VK_FORMAT_S8_UINT);
  
              clear_image<CHIP>(cmd, image, buffer_id, reinterpret_cast<const VkClearValue*>(pDepthStencil),

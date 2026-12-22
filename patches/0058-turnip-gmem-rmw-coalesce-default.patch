@@ -64,20 +64,15 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
                        flags_env_str);
           }
  
-@@ -374,11 +374,22 @@ tu_autotune::get_supported_mod_flags(tu_device *device) const
+@@ -359,11 +359,17 @@ tu_autotune::get_supported_mod_flags(tu_device *device) const
+  * passes to SYSMEM and keeps blended passes in GMEM.
   *
-  * TU_AUTOTUNE_FLAGS=no_tile_replay turns it off, which restores the behaviour of a
-  * driver without the term.
+  * TU_AUTOTUNE_FLAGS=no_tile_replay turns it off.
 + *
-+ * GMEM_RMW_COALESCE is on here too: charging the tiled path its draw traffic
-+ * except for the destination reads it keeps off memory is right in 57 of the 57
-+ * measured cells whose own run-to-run spread decides which mode is faster, where
-+ * the discount it replaces is wrong in 31 (results/rp-mode-rmw-rule.log).  The
-+ * two terms are complementary rather than redundant: the credit is what makes a
-+ * pass with no repeated destination reads stay in SYSMEM on its own, and the
-+ * charge is what keeps a multi-tile pass there once the credit has said the draw
-+ * traffic is cheap.  TU_AUTOTUNE_FLAGS=no_rmw_coalesce restores the previous
-+ * default.
++ * GMEM_RMW_COALESCE is on here too: the credit lets a pass with no repeated
++ * destination reads stay in SYSMEM on its own, and the charge keeps a multi-tile
++ * pass there once the draw traffic is cheap.
++ * TU_AUTOTUNE_FLAGS=no_rmw_coalesce restores the previous default.
   */
  uint32_t
  tu_autotune::get_default_mod_flags()

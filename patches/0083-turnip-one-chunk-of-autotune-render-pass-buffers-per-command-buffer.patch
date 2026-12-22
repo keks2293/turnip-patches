@@ -42,7 +42,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
 
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
-@@ -660,10 +660,11 @@ struct tu_autotune::rp_history_handle {
+@@ -635,10 +635,11 @@ struct tu_autotune::rp_history_handle {
   * given command buffer. */
  struct tu_autotune::rp_entry {
   private:
@@ -57,7 +57,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  
     static_assert(alignof(rp_gpu_data) == 16);
     static_assert(offsetof(rp_gpu_data, samples_start) == 0);
-@@ -678,18 +679,16 @@ struct tu_autotune::rp_entry {
+@@ -653,18 +654,16 @@ struct tu_autotune::rp_entry {
     uint32_t tile_count;
     uint32_t draw_count;
  
@@ -83,7 +83,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  
     /* Disable the copy/move operators as that shouldn't be done. */
     rp_entry(const rp_entry &) = delete;
-@@ -701,16 +700,15 @@ struct tu_autotune::rp_entry {
+@@ -676,16 +675,15 @@ struct tu_autotune::rp_entry {
     {
        this->sysmem = sysmem;
        this->tile_count = tile_count;
@@ -105,7 +105,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
        memset(map, 0, total_size);
     }
  
-@@ -844,22 +842,22 @@ struct tu_autotune::rp_entry {
+@@ -819,22 +817,22 @@ struct tu_autotune::rp_entry {
  
     void emit_binning_start(struct tu_cs *cs)
     {
@@ -134,7 +134,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
        if (config.test(metric_flag::SAMPLES)) {
           if (samples_per_tile())
              emit_metric_samples_reset(cs, bo_iova + offsetof(rp_gpu_data, samples_accum));
-@@ -873,8 +871,8 @@ struct tu_autotune::rp_entry {
+@@ -848,8 +846,8 @@ struct tu_autotune::rp_entry {
  
     void emit_rp_end(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
     {
@@ -145,7 +145,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
        if (config.test(metric_flag::SAMPLES) && !samples_per_tile())
           emit_metric_samples_end(cmd, cs, bo_iova + offsetof(rp_gpu_data, samples_start),
                                   bo_iova + offsetof(rp_gpu_data, samples_end));
-@@ -885,27 +883,27 @@ struct tu_autotune::rp_entry {
+@@ -860,27 +858,27 @@ struct tu_autotune::rp_entry {
  
     void emit_tile_start(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint32_t tile_index)
     {
@@ -180,7 +180,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
     }
  };
  
-@@ -948,10 +946,71 @@ tu_autotune::rp_batch_preempt_latency::get_gpu_data()
+@@ -923,10 +921,71 @@ tu_autotune::rp_batch_preempt_latency::get_gpu_data()
  }
  
  tu_autotune::rp_entry_batch::rp_entry_batch(struct tu_device *device, bool track_preempt_latency)
@@ -253,7 +253,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  bool
  tu_autotune::rp_entry_batch::requires_processing() const
  {
-@@ -1883,6 +1942,12 @@ tu_autotune::process_entries()
+@@ -1803,6 +1862,12 @@ tu_autotune::process_entries()
        for (auto &entry : batch->entries)
           entry->history->process(*entry, *this);
  
@@ -266,7 +266,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
        batch->mark_inactive();
        active_batches.pop_front();
     }
-@@ -2091,7 +2156,8 @@ tu_autotune::cmd_buf_ctx::attach_rp_entry(struct tu_device *device,
+@@ -2011,7 +2076,8 @@ tu_autotune::cmd_buf_ctx::attach_rp_entry(struct tu_device *device,
                                            uint32_t drawcall_count)
  {
     std::unique_ptr<rp_entry> &new_entry =
@@ -278,16 +278,14 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  
 --- a/src/freedreno/vulkan/tu_autotune.h
 +++ b/src/freedreno/vulkan/tu_autotune.h
-@@ -135,7 +135,30 @@ struct tu_autotune {
+@@ -135,7 +135,27 @@ struct tu_autotune {
  
        rp_batch_preempt_latency preempt_latency;
  
 +      /* Space the GPU writes back for this command buffer's entries.  One reservation from the
 +       * autotune suballocator per chunk, handed out in sequence to the entries, rather than one
-+       * reservation and one lock pair per render pass: 64 bytes each, and a pass is recorded in
-+       * about 700 ns of autotune work of which the reservation is about 200 ns
-+       * (results/autotune-pass-map-p75.log).  The chunk outlives no entry - the batch is what owns
-+       * the entries - so this does not extend how long the BO is held.
++       * reservation and one lock pair per render pass.  The chunk outlives no entry - the batch
++       * is what owns the entries - so this does not extend how long the BO is held.
 +       */
 +      struct tu_device *device;
 +      std::vector<struct tu_suballoc_bo> chunks;
@@ -299,8 +297,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
 +
 +      /* Give the chunks back once the batch's results have been read.  This is the point where the
 +       * per-pass reservations used to be released, one per entry, and releasing them later than here
-+       * keeps the suballocator from starting a new BO every command buffer: measured, a batch held
-+       * until its command buffer is destroyed costs 9.5 MiB over 30 rp-bench cycles.
++       * keeps the suballocator from starting a new BO every command buffer.
 +       */
 +      void release_chunks();
 +
