@@ -63,11 +63,28 @@ OUTDIR=results/raw/ratemeter/47704 \
 Each arm is a `scripts/build-candidate.sh` output directory
 (`freedreno_icd.hostout.json` + `.so`). The driver is handed to the loader the
 same way as every other bench (`VK_DRIVER_FILES`/`VK_ICD_FILENAMES`, the system
-driver untouched). `-freq=680` is passed so `pix`/`prim` report per clock at
-the pinned top frequency.
+driver untouched). `-freq=680` is passed so `pix`/`prim`/`imgbw` report per
+clock at the pinned top frequency.
 
-`scripts/ratemeter-ab-report.py <outdir>` turns the raw logs into a
-per-test delta table; cells at or above `--threshold` percent are flagged.
+Per-test flags go through `EXTRA_ARGS` as `name=arg1+arg2` pairs; the names
+must match the `TESTS` tokens. Two are required in practice on this board:
+
+- `latency` needs `-spacing=64 -maxsize=64M` or it dies on option parsing.
+- `imgbw` defaults to `exec_size=256M` and was OOM-killed on this 7.3 GiB
+  card (2.6 GB VM at ~58% of the run). `-llc-size=16M -exec-size=64M` bounds
+  it to ~190 s per run with no OOM; both arms must carry the same bound.
+
+A test name may carry a subtest regex, as gpu-ratemeter itself takes it
+(`api.test[.regex]`, anchored at the subtest name): `TESTS="imgbw.(copy|blit)"`
+runs one family instead of all 8008 imgbw rows. Wrap alternations in
+parentheses (`(clear|resolve)`, not `clear|resolve`) so the implicit `^`
+anchor covers both branches.
+
+`scripts/ratemeter-ab-report.py <outdir>` turns the raw logs into a per-test
+delta table, one row per subtest family (median delta, spread, flagged count);
+`--detail` prints every row. Cells at or above `--threshold` percent are
+flagged; `n/a` cells are kept as holes rather than dropped, so columns stay
+aligned.
 
 ## Subtest mapping
 
@@ -85,3 +102,22 @@ per-test delta table; cells at or above `--threshold` percent are flagged.
 
 (added per measurement run; each row names the arms, the SHA pair, the pin
 state and the raw log directory)
+
+### 2026-12-22: open-MR matrix (47703-47708)
+
+Arms: `out/mr-base` (`d050e9730a0`) against each MR head; all five branches
+rebased onto that one base. Clock pinned 220 -> 680 MHz for the whole matrix
+(`gpu-clock-pin.sh`), `-freq=680`, 2 measured rounds per test with per-round
+arm rotation, one discarded warmup round. gpu-ratemeter upstream `main` @
+`af00e6353bdd`. Raw logs: `results/raw/ratemeter/<mr>/`.
+
+Subset choice per MR (full `pix` is ~16 min/run and was not run on any arm;
+`vkd.*`/clients/dEQP were not run either):
+
+| MR | concern | ratemeter tests |
+|---|---|---|
+| 47703 CCU clean at CB end | per-batch overhead | `latency` `cs_launch` `bufbw` + `imgbw.clear` |
+| 47704 GMEM store/clear hoists | clears, resolves | fast suite + `imgbw.(clear\|resolve)` |
+| 47705 copy/blit hoists | copy, blit | fast suite + `imgbw.(copy\|blit)` |
+| 47707 pipeline draw-state | host-side only | fast suite (no-GPU-regression check) |
+| 47708 UBWC compat table | rgba16f/rgba32f map to compat classes now | fast suite + full bounded `imgbw` |
