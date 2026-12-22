@@ -135,9 +135,11 @@ rows past the +-5% band):
 
 Caveats recorded with the numbers:
 
-- Measured heads were the pre-amend tips (`99867b60b82`, `391095b8f07`,
-  `7890e9b1504`, `c7ca7caf764`, `bdae1bd6c25`); the pushed tips differ only
-  in commit message (the ratemeter paragraph), trees are identical.
+- Measured heads were the pre-message-edit tips (`99867b60b82`,
+  `391095b8f07`, `7890e9b1504`, `c7ca7caf764`, `bdae1bd6c25`); the pushed
+  tips (`6e0209d11f0`, `9f54c8d32cd`, `92078b14dda`, `b21cdaedc68`,
+  `c82673aae24`) differ only in commit message (price and ratemeter
+  paragraphs, no private-repo log paths), trees are identical.
 - 47703's runner exited rc=2 because the script file was edited while it
   ran (bash reads scripts incrementally); it happened after the last round,
   all logs are complete.
