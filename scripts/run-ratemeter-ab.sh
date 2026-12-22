@@ -17,9 +17,15 @@
 #   TESTS="pix latency" ROUNDS=3 OUTDIR=results/raw/ratemeter/47704 \
 #     scripts/run-ratemeter-ab.sh
 #
+# A test name may carry a subtest regex, as gpu-ratemeter itself takes it
+# ("api.test[.regex]", anchored at the subtest name): TESTS="imgbw.copy
+# pix.noaa" runs the copy family of imgbw and the noaa slice of pix. Log
+# filenames use the test token with dots replaced by underscores.
+#
 # Env:
 #   ARMS    space-separated "name:dir" pairs, first is the baseline (required)
-#   TESTS   gpu-ratemeter test names, default "pix prim imgbw bufbw latency cs_launch"
+#   TESTS   gpu-ratemeter test names, optionally with .regex subsets, default
+#           "pix prim imgbw bufbw latency cs_launch"
 #   EXTRA_ARGS  per-test extra flags, "name=arg1+arg2" pairs, e.g.
 #           "latency=-spacing=64+-maxsize=64M imgbw=-llc-size=16M+-exec-size=64M"
 #   ROUNDS  measured rounds per test (default 2)
@@ -49,7 +55,9 @@ done
 
 names=(); dirs=()
 for spec in $arms_spec; do
-    names+=("${spec%%:*}"); dirs+=("$repo/${spec#*:}")
+    names+=("${spec%%:*}")
+    d="${spec#*:}"
+    case "$d" in /*) dirs+=("$d") ;; *) dirs+=("$repo/$d") ;; esac
 done
 for d in "${dirs[@]}"; do
     [[ -f "$d/freedreno_icd.hostout.json" ]] || { echo "no ICD manifest in $d" >&2; exit 1; }
@@ -70,6 +78,7 @@ for test in $tests; do
     case " $test " in *pix*|*prim*|*imgbw*) freq_args+=("-freq=$freq") ;; esac
     extra_args=()
     read -r -a extra_args <<< "${EXTRA[$test]:-}"
+    label="${test//./_}"   # log-file-safe form of the (possibly regex) name
     # Warmup round, discarded: first run compiles the whole shader set.
     for i in "${!names[@]}"; do
         icd="${dirs[$i]}/freedreno_icd.hostout.json"
@@ -77,14 +86,14 @@ for test in $tests; do
         env -u VK_DRIVER_FILES -u VK_ICD_FILENAMES \
             VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" \
             "$ratemeter" "${freq_args[@]+"${freq_args[@]}"}" ${extra_args[@]+"${extra_args[@]}"} "vk.$test" \
-            > "$outdir/$test.warmup-${names[$i]}.log" 2>&1 || \
+            > "$outdir/$label.warmup-${names[$i]}.log" 2>&1 || \
             echo "   warmup $test ${names[$i]} FAILED (see log)"
     done
     for ((r = 1; r <= rounds; r++)); do
         for ((k = 0; k < ${#names[@]}; k++)); do
             i=$(( (k + r - 1) % ${#names[@]} ))   # rotate order each round
             icd="${dirs[$i]}/freedreno_icd.hostout.json"
-            log="$outdir/$test.r${r}-${names[$i]}.log"
+            log="$outdir/$label.r${r}-${names[$i]}.log"
             echo "-- round $r $test ${names[$i]}"
             env -u VK_DRIVER_FILES -u VK_ICD_FILENAMES \
                 VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" \

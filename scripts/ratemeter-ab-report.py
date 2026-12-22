@@ -10,7 +10,10 @@ within one test; the delta is the median across rounds of the per-column ratio.
 Usage:
   scripts/ratemeter-ab-report.py results/raw/ratemeter/47704 [--threshold 5]
 
-Output is stdout markdown; the script writes nothing.
+Rows are grouped by their first subtest component (vk.imgbw.copy.2d.... ->
+copy) because a full imgbw has thousands of rows; the default table gives one
+row per group (median delta, spread, flagged count). --detail prints every
+row. Output is stdout markdown; the script writes nothing.
 """
 
 import argparse
@@ -23,17 +26,25 @@ ROW = re.compile(r"^(vk\.\S+)\s*,\s*(.*)$")
 
 
 def parse_log(path):
-    """Return {row_name: [float, ...]} from one ratemeter log."""
+    """Return {row_name: [float|None, ...]} from one ratemeter log.
+
+    n/a cells keep their column slot as None so rows stay column-aligned.
+    """
     rows = {}
     for line in path.read_text(errors="replace").splitlines():
         m = ROW.match(line.strip())
         if not m:
             continue
         name, rest = m.group(1), m.group(2)
-        try:
-            vals = [float(v) for v in rest.split(",") if v.strip()]
-        except ValueError:
-            continue
+        vals = []
+        for v in rest.split(","):
+            v = v.strip()
+            if not v:
+                continue
+            try:
+                vals.append(float(v))
+            except ValueError:
+                vals.append(None)
         if vals:
             rows.setdefault(name, []).extend(vals)
     return rows
@@ -53,7 +64,7 @@ def medians_per_arm(outdir, test, arms):
 
 
 def _merge_rows(per_round):
-    """Median across rounds of each column, per row."""
+    """Median across rounds of each column, per row; None where all are n/a."""
     acc = {}
     for rows in per_round:
         for row, vals in rows.items():
@@ -61,10 +72,11 @@ def _merge_rows(per_round):
     merged = {}
     for row, lists in acc.items():
         ncols = max(len(v) for v in lists)
-        merged[row] = [
-            statistics.median(v[i] for v in lists if len(v) > i)
-            for i in range(ncols)
-        ]
+        col = []
+        for i in range(ncols):
+            nums = [v[i] for v in lists if len(v) > i and v[i] is not None]
+            col.append(statistics.median(nums) if nums else None)
+        merged[row] = col
     return merged
 
 
@@ -76,6 +88,8 @@ def main():
     ap.add_argument("--arms", default=None,
                     help="comma-separated arm names in order; default: discover "
                          "from the baseline's log directory layout")
+    ap.add_argument("--detail", action="store_true",
+                    help="print every row instead of the per-group summary")
     args = ap.parse_args()
 
     outdir = Path(args.outdir)
@@ -97,6 +111,24 @@ def main():
         return 1
     base, cands = arms[0], arms[1:]
 
+    def row_deltas(row, data):
+        """Per-candidate delta of one row: median over columns of (cand-base)/base."""
+        bv = data[base].get(row)
+        out = []
+        for cand in cands:
+            cv = data[cand].get(row)
+            if not bv or not cv:
+                continue
+            n = min(len(bv), len(cv))
+            ds = [
+                100.0 * (cv[i] - bv[i]) / bv[i]
+                for i in range(n)
+                if bv[i] is not None and cv[i] is not None and bv[i] != 0
+            ]
+            if ds:
+                out.append((cand, statistics.median(ds)))
+        return out
+
     flagged = 0
     for test in tests:
         data = medians_per_arm(outdir, test, arms)
@@ -104,41 +136,54 @@ def main():
         if not rows:
             print(f"\n## {test}: no comparable rows", file=sys.stdout)
             continue
-        print(f"\n## {test}", file=sys.stdout)
-        print(f"| row | {' | '.join(arms)} | delta vs {base} |", file=sys.stdout)
-        print("|" + "---|" * (len(arms) + 2), file=sys.stdout)
+
+        per_row = {row: row_deltas(row, data) for row in rows}
+        if args.detail:
+            print(f"\n## {test}", file=sys.stdout)
+            print(f"| row | {' | '.join(arms)} | delta vs {base} |", file=sys.stdout)
+            print("|" + "---|" * (len(arms) + 2), file=sys.stdout)
+            for row in rows:
+                deltas = per_row[row]
+                fmt = " | ".join(
+                    f"{statistics.median(v for v in data[a][row] if v is not None):.2f}"
+                    if any(v is not None for v in data.get(a, {}).get(row, []))
+                    else "-"
+                    for a in arms
+                )
+                dtxt = ", ".join(f"{c}: {d:+.1f}%" for c, d in deltas)
+                hit = any(abs(d) >= args.threshold for _, d in deltas)
+                flagged += sum(abs(d) >= args.threshold for _, d in deltas)
+                mark = " **" if hit else ""
+                print(f"| {row} | {fmt} | {dtxt}{mark} |", file=sys.stdout)
+            continue
+
+        # Group summary: first subtest component of the row name.
+        groups = {}
         for row in rows:
-            vals = []
-            deltas = []
-            for arm in arms:
-                v = data[arm].get(row)
-                if not v:
-                    continue
-                vals.extend(v)
-            # delta: median across columns of (cand - base) / base, per candidate
+            parts = row.split(".")
+            groups.setdefault(parts[2] if len(parts) > 2 else parts[1], []).append(row)
+        print(f"\n## {test} ({len(rows)} rows, grouped)", file=sys.stdout)
+        head = "| group | rows | " + " | ".join(
+            f"{c} delta vs {base} med [min..max]" for c in cands
+        ) + " | flagged |"
+        print(head, file=sys.stdout)
+        print("|" + "---|" * (len(cands) + 3), file=sys.stdout)
+        for g in sorted(groups):
+            grows = groups[g]
+            cells = []
+            gflag = 0
             for cand in cands:
-                bv, cv = data[base].get(row), data[cand].get(row)
-                if not bv or not cv:
-                    continue
-                n = min(len(bv), len(cv))
-                ds = [
-                    100.0 * (cv[i] - bv[i]) / bv[i]
-                    for i in range(n)
-                    if bv[i]
-                ]
+                ds = [d for row in grows
+                      for (c, d) in per_row[row] if c == cand]
                 if not ds:
+                    cells.append("-")
                     continue
-                d = statistics.median(ds)
-                deltas.append((cand, d))
-                if abs(d) >= args.threshold:
-                    flagged += 1
-            fmt = " | ".join(
-                f"{statistics.median(data[a][row]):.2f}" if data[a].get(row) else "-"
-                for a in arms
-            )
-            dtxt = ", ".join(f"{c}: {d:+.1f}%" for c, d in deltas)
-            mark = " **" if any(abs(d) >= args.threshold for _, d in deltas) else ""
-            print(f"| {row} | {fmt} | {dtxt}{mark} |", file=sys.stdout)
+                gflag += sum(abs(d) >= args.threshold for d in ds)
+                lo, hi = min(ds), max(ds)
+                cells.append(f"{statistics.median(ds):+.1f} [{lo:+.1f}..{hi:+.1f}]")
+            flagged += gflag
+            print(f"| {g} | {len(grows)} | " + " | ".join(cells) +
+                  f" | {gflag} |", file=sys.stdout)
     print(f"\nflagged cells (|delta| >= {args.threshold}%): {flagged}",
           file=sys.stdout)
     return 0
