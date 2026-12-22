@@ -49,6 +49,21 @@ mesa!47454 (see `docs/mesa-fork-branches.md`, "The sparse residency review").
 - Never edit or post to Mesa merge requests. Draft text in the conversation and
   let the user post it; the user owns MR descriptions and the push.
 
+## Measure with gpu-ratemeter, not only the repo's synthetic
+
+- A performance claim or MR price must not rest on this repo's synthetic
+  benchmarks alone (`tests/a740-*.c`, `scripts/run-bench.sh`, the rp-bench
+  vehicle). Run the matching gpu-ratemeter subtests as an independent check:
+  https://gitlab.freedesktop.org/mesa/gpu-ratemeter - `vk.pix`, `vk.prim`,
+  `vk.imgbw`, `vk.bufbw`, `vk.latency`, `vk.cs_launch`, and `vkd.*` for dynamic
+  state. Pin the GPU clock first (`scripts/gpu-clock-pin.sh`) and pass
+  `-freq=<MHz>` so the numbers are per clock; keep the CSV beside the repo's own
+  log.
+- gpu-ratemeter prices isolated microbenchmarks; it does not replace the
+  shape-specific probes or the conformance gates. Use it to show a change is not
+  a pixel/prim/bandwidth/latency regression, and to make numbers comparable
+  across drivers and API layers.
+
 ## Reuse the repo before improvising
 
 - Before doing a task you do not know how to do, search the repo first:
