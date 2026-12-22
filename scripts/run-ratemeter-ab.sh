@@ -56,13 +56,16 @@ echo "== arms: ${names[*]}"
 echo "== tests: $tests, rounds: $rounds, freq: $freq, outdir: $outdir"
 
 for test in $tests; do
+    # -freq is only accepted by pix and prim (gpu-ratemeter option table).
+    freq_args=()
+    case " $test " in *pix*|*prim*) freq_args+=("-freq=$freq") ;; esac
     # Warmup round, discarded: first run compiles the whole shader set.
     for i in "${!names[@]}"; do
         icd="${dirs[$i]}/freedreno_icd.hostout.json"
         echo "-- warmup $test ${names[$i]}"
         env -u VK_DRIVER_FILES -u VK_ICD_FILENAMES \
             VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" \
-            "$ratemeter" "-freq=$freq" "vk.$test" \
+            "$ratemeter" "${freq_args[@]+"${freq_args[@]}"}" "vk.$test" \
             > "$outdir/$test.warmup-${names[$i]}.log" 2>&1 || \
             echo "   warmup $test ${names[$i]} FAILED (see log)"
     done
@@ -74,7 +77,7 @@ for test in $tests; do
             echo "-- round $r $test ${names[$i]}"
             env -u VK_DRIVER_FILES -u VK_ICD_FILENAMES \
                 VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" \
-                "$ratemeter" "-freq=$freq" "vk.$test" > "$log" 2>&1 || \
+                "$ratemeter" "${freq_args[@]+"${freq_args[@]}"}" "vk.$test" > "$log" 2>&1 || \
                 echo "   $test r$r ${names[$i]} FAILED (see log)"
         done
     done
