@@ -98,14 +98,20 @@ def main():
         print(f"no measured rounds under {outdir}", file=sys.stderr)
         return 1
 
-    # Arm names come from the round log filenames.
+    # Arm names come from the round log filenames; arms.txt (written by the
+    # runner) fixes the order, first line is the baseline.
     armset = set()
     for p in outdir.glob("*.r*-*.log"):
         stem = p.name[: -len(".log")]
         test, rest = stem.split(".r", 1)
         arm = rest.split("-", 1)[1]
         armset.add(arm)
-    arms = args.arms.split(",") if args.arms else sorted(armset)
+    manifest = outdir / "arms.txt"
+    if manifest.exists():
+        ordered = [a for a in manifest.read_text().split() if a in armset]
+        arms = ordered if len(ordered) >= 2 else sorted(armset)
+    else:
+        arms = args.arms.split(",") if args.arms else sorted(armset)
     if len(arms) < 2:
         print(f"need at least two arms, found {arms}", file=sys.stderr)
         return 1

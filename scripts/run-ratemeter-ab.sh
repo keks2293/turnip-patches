@@ -69,6 +69,9 @@ if [[ "$pin" == 1 ]]; then
 fi
 
 mkdir -p "$outdir"
+# Record the arm order: the report takes the first line as the baseline,
+# alphabetical discovery cannot tell base from candidate.
+printf '%s\n' "${names[@]}" > "$outdir/arms.txt"
 echo "== arms: ${names[*]}"
 echo "== tests: $tests, rounds: $rounds, freq: $freq, outdir: $outdir"
 
