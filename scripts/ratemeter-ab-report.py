@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Summarize gpu-ratemeter AB logs: per-test baseline-vs-candidate deltas.
+
+Reads the raw logs written by scripts/run-ratemeter-ab.sh
+(<outdir>/<test>.r<N>-<arm>.log and <test>.warmup-<arm>.log) and prints, for
+every test and every measured row, the per-column values per arm and the
+candidate-vs-baseline percentage delta. A row's numbers are only comparable
+within one test; the delta is the median across rounds of the per-column ratio.
+
+Usage:
+  scripts/ratemeter-ab-report.py results/raw/ratemeter/47704 [--threshold 5]
+
+Output is stdout markdown; the script writes nothing.
+"""
+
+import argparse
+import re
+import statistics
+import sys
+from pathlib import Path
+
+ROW = re.compile(r"^(vk\.\S+)\s*,\s*(.*)$")
+
+
+def parse_log(path):
+    """Return {row_name: [float, ...]} from one ratemeter log."""
+    rows = {}
+    for line in path.read_text(errors="replace").splitlines():
+        m = ROW.match(line.strip())
+        if not m:
+            continue
+        name, rest = m.group(1), m.group(2)
+        try:
+            vals = [float(v) for v in rest.split(",") if v.strip()]
+        except ValueError:
+            continue
+        if vals:
+            rows.setdefault(name, []).extend(vals)
+    return rows
+
+
+def medians_per_arm(outdir, test, arms):
+    """{arm: {row: median-per-column}} using measured rounds only."""
+    out = {}
+    for arm in arms:
+        per_round = []
+        for rlog in sorted(outdir.glob(f"{test}.r*-{arm}.log")):
+            rows = parse_log(rlog)
+            if rows:
+                per_round.append(rows)
+        out[arm] = _merge_rows(per_round)
+    return out
+
+
+def _merge_rows(per_round):
+    """Median across rounds of each column, per row."""
+    acc = {}
+    for rows in per_round:
+        for row, vals in rows.items():
+            acc.setdefault(row, []).append(vals)
+    merged = {}
+    for row, lists in acc.items():
+        ncols = max(len(v) for v in lists)
+        merged[row] = [
+            statistics.median(v[i] for v in lists if len(v) > i)
+            for i in range(ncols)
+        ]
+    return merged
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("outdir")
+    ap.add_argument("--threshold", type=float, default=5.0,
+                    help="percent delta above which a cell is flagged")
+    ap.add_argument("--arms", default=None,
+                    help="comma-separated arm names in order; default: discover "
+                         "from the baseline's log directory layout")
+    args = ap.parse_args()
+
+    outdir = Path(args.outdir)
+    tests = sorted({p.name.split(".")[0] for p in outdir.glob("*.r*-*.log")})
+    if not tests:
+        print(f"no measured rounds under {outdir}", file=sys.stderr)
+        return 1
+
+    # Arm names come from the round log filenames.
+    armset = set()
+    for p in outdir.glob("*.r*-*.log"):
+        stem = p.name[: -len(".log")]
+        test, rest = stem.split(".r", 1)
+        arm = rest.split("-", 1)[1]
+        armset.add(arm)
+    arms = args.arms.split(",") if args.arms else sorted(armset)
+    if len(arms) < 2:
+        print(f"need at least two arms, found {arms}", file=sys.stderr)
+        return 1
+    base, cands = arms[0], arms[1:]
+
+    flagged = 0
+    for test in tests:
+        data = medians_per_arm(outdir, test, arms)
+        rows = sorted(set(data[base]) & set().union(*(set(data[c]) for c in cands)))
+        if not rows:
+            print(f"\n## {test}: no comparable rows", file=sys.stdout)
+            continue
+        print(f"\n## {test}", file=sys.stdout)
+        print(f"| row | {' | '.join(arms)} | delta vs {base} |", file=sys.stdout)
+        print("|" + "---|" * (len(arms) + 2), file=sys.stdout)
+        for row in rows:
+            vals = []
+            deltas = []
+            for arm in arms:
+                v = data[arm].get(row)
+                if not v:
+                    continue
+                vals.extend(v)
+            # delta: median across columns of (cand - base) / base, per candidate
+            for cand in cands:
+                bv, cv = data[base].get(row), data[cand].get(row)
+                if not bv or not cv:
+                    continue
+                n = min(len(bv), len(cv))
+                ds = [
+                    100.0 * (cv[i] - bv[i]) / bv[i]
+                    for i in range(n)
+                    if bv[i]
+                ]
+                if not ds:
+                    continue
+                d = statistics.median(ds)
+                deltas.append((cand, d))
+                if abs(d) >= args.threshold:
+                    flagged += 1
+            fmt = " | ".join(
+                f"{statistics.median(data[a][row]):.2f}" if data[a].get(row) else "-"
+                for a in arms
+            )
+            dtxt = ", ".join(f"{c}: {d:+.1f}%" for c, d in deltas)
+            mark = " **" if any(abs(d) >= args.threshold for _, d in deltas) else ""
+            print(f"| {row} | {fmt} | {dtxt}{mark} |", file=sys.stdout)
+    print(f"\nflagged cells (|delta| >= {args.threshold}%): {flagged}",
+          file=sys.stdout)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
