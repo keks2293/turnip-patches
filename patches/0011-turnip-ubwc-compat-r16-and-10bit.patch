@@ -4,8 +4,10 @@ fd6_ubwc_compat_mode() has no entries for single-channel 16-bit formats
 or R10G10B10A2, so mutable format lists containing them lose UBWC
 compression.  Add rows for the R16 variants (UNORM, SNORM, UINT, SINT and
 FLOAT) and for R10G10B10A2_UNORM and R10G10B10A2_UINT, the two packed-10-bit
-formats with tiled entries.  R8 and 3-component formats remain blocked by
-tu6_ubwc_possible(), not by this table.
+formats with tiled entries.  Gate the new rows on
+ubwc_unorm_snorm_int_compatible so older chips keep them UNKNOWN.  R8 and
+3-component formats remain blocked by tu6_ubwc_possible(), not by this
+table.
 
 Assisted-by: LLM
 
@@ -110,7 +112,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  };
  
  static inline enum fd6_ubwc_compat_type
-@@ -82,6 +84,35 @@ fd6_ubwc_compat_mode(const struct fd_dev_info *info, enum pipe_format format)
+@@ -82,6 +84,19 @@ fd6_ubwc_compat_mode(const struct fd_dev_info *info, enum pipe_format format)
     case PIPE_FORMAT_R16G16B16A16_SINT:
        return FD6_UBWC_R16G16B16A16_INT;
  
@@ -119,29 +121,13 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
 +   case PIPE_FORMAT_R16_UINT:
 +   case PIPE_FORMAT_R16_SINT:
 +   case PIPE_FORMAT_R16_FLOAT:
-+      /* The blob table has no single-channel
-+       * 16-bit row at all, so every vkd3d list containing R16 (R16_TYPELESS and
-+       * three more classes) silently loses UBWC.  Measured on a 740: a lone
-+       * R16_UNORM image with no format list does get UBWC metadata
-+       * (memreq 0x82000 vs 0x80000 linear), so the ceiling exists and the gate
-+       * is what removes it.  All four variants are the same 16 bits read
-+       * differently, and the tiled layout is a function of the block size
-+       * alone (fd6_layout.c: layout->cpp = util_format_get_blocksize()).
-+       */
-+      return FD6_UBWC_R16_INT;
++      return info->props.ubwc_unorm_snorm_int_compatible ?
++         FD6_UBWC_R16_INT : FD6_UBWC_UNKNOWN_COMPAT;
 +
-+   /* NB: vk_to_pipe_format() maps VK_FORMAT_A2B10G10R10_UNORM_PACK32 onto
-+    * PIPE_FORMAT_R10G10B10A2_UNORM, not PIPE_FORMAT_A2B10G10R10_UNORM
-+    * (src/vulkan/util/vk_format.c:114), so the R10G10B10A2 spelling is the
-+    * one that actually reaches this switch. */
 +   case PIPE_FORMAT_R10G10B10A2_UNORM:
 +   case PIPE_FORMAT_R10G10B10A2_UINT:
-+      /* Same argument for the packed 10-bit form, and the same measurement:
-+       * a lone R10G10B10A2_UNORM image gets 0x102000 against 0x100000 linear.
-+       * Only UNORM and UINT are added, and they are exactly the two with a
-+       * tiled entry (VTC) in fd6_format_table.c; SNORM and SINT have none.
-+       */
-+      return FD6_UBWC_A2B10G10R10_INT;
++      return info->props.ubwc_unorm_snorm_int_compatible ?
++         FD6_UBWC_A2B10G10R10_INT : FD6_UBWC_UNKNOWN_COMPAT;
 +
     case PIPE_FORMAT_R32_UINT:
     case PIPE_FORMAT_R32_SINT:

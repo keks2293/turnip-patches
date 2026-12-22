@@ -4,8 +4,8 @@ fd6_ubwc_compat_mode() returned UNKNOWN for every _FLOAT format.  The
 float and integer views of a typeless family have the same bits, swizzle
 and tiled markup, so map the float members to the existing integer compat
 classes: R16G16_FLOAT, R16G16B16A16_FLOAT and R32/R32G32/R32G32B32A32
-FLOAT.  Leave Z32_FLOAT UNKNOWN as it is not part of a colour typeless
-family.
+FLOAT when ubwc_unorm_snorm_int_compatible is set.  Leave Z32_FLOAT
+UNKNOWN as it is not part of a colour typeless family.
 
 Assisted-by: LLM
 
@@ -93,39 +93,33 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
 
 --- a/src/freedreno/common/freedreno_ubwc.h
 +++ b/src/freedreno/common/freedreno_ubwc.h
-@@ -125,9 +125,33 @@ fd6_ubwc_compat_mode(const struct fd_dev_info *info, enum pipe_format format)
+@@ -109,9 +109,27 @@ fd6_ubwc_compat_mode(const struct fd_dev_info *info, enum pipe_format format)
     case PIPE_FORMAT_R32G32B32A32_SINT:
        return FD6_UBWC_R32G32B32A32_INT;
  
 -   case PIPE_FORMAT_Z32_FLOAT:
 +   case PIPE_FORMAT_R16G16_FLOAT:
-+      return FD6_UBWC_R16G16_INT;
++      return info->props.ubwc_unorm_snorm_int_compatible ?
++         FD6_UBWC_R16G16_INT : FD6_UBWC_UNKNOWN_COMPAT;
 +
 +   case PIPE_FORMAT_R16G16B16A16_FLOAT:
-+      return FD6_UBWC_R16G16B16A16_INT;
++      return info->props.ubwc_unorm_snorm_int_compatible ?
++         FD6_UBWC_R16G16B16A16_INT : FD6_UBWC_UNKNOWN_COMPAT;
 +
     case PIPE_FORMAT_R32_FLOAT:
 -      /* TODO: a630 blob allows these, but not a660.  When is it legal? */
-+      /* Stock leaves this UNKNOWN, with the comment "a630 blob allows these,
-+       * but not a660" - and gen2 is the a660 family.  The assumption is that
-+       * the blob's table is about UNORM/SNORM/INT families and simply has no
-+       * float rows to compare against; the layout argument that justifies the
-+       * B8G8R8A8 family applies unchanged here, because a float view of an
-+       * int-written texel is the same bits read differently and the tiled
-+       * layout is identical.  Measured on a 740: the five vkd3d TYPELESS
-+       * classes keep UBWC and still read back byte-exact.
-+       */
-+      return FD6_UBWC_R32_INT;
++      return info->props.ubwc_unorm_snorm_int_compatible ?
++         FD6_UBWC_R32_INT : FD6_UBWC_UNKNOWN_COMPAT;
 +
 +   case PIPE_FORMAT_R32G32_FLOAT:
-+      return FD6_UBWC_R32G32_INT;
++      return info->props.ubwc_unorm_snorm_int_compatible ?
++         FD6_UBWC_R32G32_INT : FD6_UBWC_UNKNOWN_COMPAT;
 +
 +   case PIPE_FORMAT_R32G32B32A32_FLOAT:
-+      return FD6_UBWC_R32G32B32A32_INT;
++      return info->props.ubwc_unorm_snorm_int_compatible ?
++         FD6_UBWC_R32G32B32A32_INT : FD6_UBWC_UNKNOWN_COMPAT;
 +
 +   case PIPE_FORMAT_Z32_FLOAT:
-+      /* Z32_FLOAT stays UNKNOWN on purpose: it is not part of any colour
-+       * typeless family, and depth has its own clear semantics. */
        return FD6_UBWC_UNKNOWN_COMPAT;
  
     case PIPE_FORMAT_B8G8R8A8_UNORM:
