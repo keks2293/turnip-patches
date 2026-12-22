@@ -121,3 +121,25 @@ Subset choice per MR (full `pix` is ~16 min/run and was not run on any arm;
 | 47705 copy/blit hoists | copy, blit | fast suite + `imgbw.(copy\|blit)` |
 | 47707 pipeline draw-state | host-side only | fast suite (no-GPU-regression check) |
 | 47708 UBWC compat table | rgba16f/rgba32f map to compat classes now | fast suite + full bounded `imgbw` |
+
+Results (median delta of the candidate arm vs base, per family; flagged =
+rows past the +-5% band):
+
+| MR | result | flagged rows | wall |
+|---|---|---|---|
+| 47703 | 0.0% medians on all four tests (2126 imgbw.clear rows included); the CCU-clean saving is per-command-buffer and these long subtests do not price it | 6 of 3559, 3 better / 3 worse | 23 min |
+| 47704 | flat fast suite; **resolve family -1.0% median** over 2508 rows, clear families flat -2..0% | 98 of 4634 in imgbw, 57 better / 1 past +5% (best -13.2%) | 26 min |
+| 47705 | flat everywhere: copy/blit families +0.0..+0.2% over 3374 rows; the batching saves host-side setup ratemeter does not time | 0 | 27 min |
+| 47707 | flat, every row within +-2.0%; expected - command streams are byte-identical | 0 | 17 min |
+| 47708 | full imgbw inside noise: family medians -0.3..0.0% over 8008 rows; the compat-table addition is coverage, not speed, on this part | 6 of 8008, 4 better / 2 worse | 36 min |
+
+Caveats recorded with the numbers:
+
+- Measured heads were the pre-amend tips (`99867b60b82`, `391095b8f07`,
+  `7890e9b1504`, `c7ca7caf764`, `bdae1bd6c25`); the pushed tips differ only
+  in commit message (the ratemeter paragraph), trees are identical.
+- 47703's runner exited rc=2 because the script file was edited while it
+  ran (bash reads scripts incrementally); it happened after the last round,
+  all logs are complete.
+- Not measured on any arm: full `vk.pix` (941 s/run) and `vk.prim` (173 s)
+  matrices, `vkd.*` dynamic state, game clients, dEQP.
