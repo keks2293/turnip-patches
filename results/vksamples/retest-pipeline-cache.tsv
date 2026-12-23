@@ -1,0 +1,12 @@
+base	pipeline_cache	0	0	5be40bea7e7db78c3a02f250ec613a1d4b7c821edad4418b5156bddf021a54b0	0.28547433 seconds (ran 40 frames, averaged 140.11768 fps)	1
+base	hpp_pipeline_cache	0	1	5be40bea7e7db78c3a02f250ec613a1d4b7c821edad4418b5156bddf021a54b0	0.290526 seconds (ran 40 frames, averaged 137.6813 fps)	1
+47703	pipeline_cache	0	0	5be40bea7e7db78c3a02f250ec613a1d4b7c821edad4418b5156bddf021a54b0	0.26075298 seconds (ran 40 frames, averaged 153.40189 fps)	1
+47703	hpp_pipeline_cache	0	1	5be40bea7e7db78c3a02f250ec613a1d4b7c821edad4418b5156bddf021a54b0	0.26457372 seconds (ran 40 frames, averaged 151.1866 fps)	1
+47704	pipeline_cache	0	0	5be40bea7e7db78c3a02f250ec613a1d4b7c821edad4418b5156bddf021a54b0	0.27901882 seconds (ran 40 frames, averaged 143.35951 fps)	1
+47704	hpp_pipeline_cache	0	1	5be40bea7e7db78c3a02f250ec613a1d4b7c821edad4418b5156bddf021a54b0	0.2546345 seconds (ran 40 frames, averaged 157.0879 fps)	1
+47705	pipeline_cache	0	0	5be40bea7e7db78c3a02f250ec613a1d4b7c821edad4418b5156bddf021a54b0	0.285407 seconds (ran 40 frames, averaged 140.15073 fps)	1
+47705	hpp_pipeline_cache	0	1	5be40bea7e7db78c3a02f250ec613a1d4b7c821edad4418b5156bddf021a54b0	0.28372863 seconds (ran 40 frames, averaged 140.97978 fps)	1
+47707	pipeline_cache	0	0	5be40bea7e7db78c3a02f250ec613a1d4b7c821edad4418b5156bddf021a54b0	0.26128185 seconds (ran 40 frames, averaged 153.09138 fps)	1
+47707	hpp_pipeline_cache	0	1	5be40bea7e7db78c3a02f250ec613a1d4b7c821edad4418b5156bddf021a54b0	0.27357727 seconds (ran 40 frames, averaged 146.21098 fps)	1
+47708	pipeline_cache	0	0	5be40bea7e7db78c3a02f250ec613a1d4b7c821edad4418b5156bddf021a54b0	0.28393394 seconds (ran 40 frames, averaged 140.87784 fps)	1
+47708	hpp_pipeline_cache	0	1	5be40bea7e7db78c3a02f250ec613a1d4b7c821edad4418b5156bddf021a54b0	0.28097248 seconds (ran 40 frames, averaged 142.3627 fps)	1

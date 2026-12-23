@@ -1,0 +1,44 @@
+diff --git a/samples/api/hello_triangle/hello_triangle.cpp b/samples/api/hello_triangle/hello_triangle.cpp
+--- a/samples/api/hello_triangle/hello_triangle.cpp
++++ b/samples/api/hello_triangle/hello_triangle.cpp
+@@ -149,6 +149,7 @@
+ 	required_instance_extensions.push_back(VK_EXT_METAL_SURFACE_EXTENSION_NAME);
+ #elif defined(VK_USE_PLATFORM_XCB_KHR)
+ 	required_instance_extensions.push_back(VK_KHR_XCB_SURFACE_EXTENSION_NAME);
++	required_instance_extensions.push_back("VK_KHR_wayland_surface");
+ #elif defined(VK_USE_PLATFORM_XLIB_KHR)
+ 	required_instance_extensions.push_back(VK_KHR_XLIB_SURFACE_EXTENSION_NAME);
+ #elif defined(VK_USE_PLATFORM_WAYLAND_KHR)
+diff --git a/samples/api/hello_triangle_1_3/hello_triangle_1_3.cpp b/samples/api/hello_triangle_1_3/hello_triangle_1_3.cpp
+--- a/samples/api/hello_triangle_1_3/hello_triangle_1_3.cpp
++++ b/samples/api/hello_triangle_1_3/hello_triangle_1_3.cpp
+@@ -152,6 +152,7 @@
+ 	required_instance_extensions.push_back(VK_EXT_METAL_SURFACE_EXTENSION_NAME);
+ #elif defined(VK_USE_PLATFORM_XCB_KHR)
+ 	required_instance_extensions.push_back(VK_KHR_XCB_SURFACE_EXTENSION_NAME);
++	required_instance_extensions.push_back("VK_KHR_wayland_surface");
+ #elif defined(VK_USE_PLATFORM_XLIB_KHR)
+ 	required_instance_extensions.push_back(VK_KHR_XLIB_SURFACE_EXTENSION_NAME);
+ #elif defined(VK_USE_PLATFORM_WAYLAND_KHR)
+diff --git a/samples/api/hpp_hello_triangle/hpp_hello_triangle.cpp b/samples/api/hpp_hello_triangle/hpp_hello_triangle.cpp
+--- a/samples/api/hpp_hello_triangle/hpp_hello_triangle.cpp
++++ b/samples/api/hpp_hello_triangle/hpp_hello_triangle.cpp
+@@ -478,6 +478,7 @@
+ 	active_instance_extensions.push_back(VK_EXT_METAL_SURFACE_EXTENSION_NAME);
+ #elif defined(VK_USE_PLATFORM_XCB_KHR)
+ 	active_instance_extensions.push_back(VK_KHR_XCB_SURFACE_EXTENSION_NAME);
++	active_instance_extensions.push_back("VK_KHR_wayland_surface");
+ #elif defined(VK_USE_PLATFORM_XLIB_KHR)
+ 	active_instance_extensions.push_back(VK_KHR_XLIB_SURFACE_EXTENSION_NAME);
+ #elif defined(VK_USE_PLATFORM_WAYLAND_KHR)
+diff --git a/samples/api/hpp_hello_triangle_1_3/hpp_hello_triangle_1_3.cpp b/samples/api/hpp_hello_triangle_1_3/hpp_hello_triangle_1_3.cpp
+--- a/samples/api/hpp_hello_triangle_1_3/hpp_hello_triangle_1_3.cpp
++++ b/samples/api/hpp_hello_triangle_1_3/hpp_hello_triangle_1_3.cpp
+@@ -493,6 +493,7 @@
+ 	required_instance_extensions.push_back(VK_EXT_METAL_SURFACE_EXTENSION_NAME);
+ #elif defined(VK_USE_PLATFORM_XCB_KHR)
+ 	required_instance_extensions.push_back(VK_KHR_XCB_SURFACE_EXTENSION_NAME);
++	required_instance_extensions.push_back("VK_KHR_wayland_surface");
+ #elif defined(VK_USE_PLATFORM_XLIB_KHR)
+ 	required_instance_extensions.push_back(VK_KHR_XLIB_SURFACE_EXTENSION_NAME);
+ #elif defined(VK_USE_PLATFORM_WAYLAND_KHR)
