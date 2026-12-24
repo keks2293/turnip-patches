@@ -20,7 +20,7 @@
 #     detached branch at <base-sha> with plain `git apply` - no --3way, no fuzz - and the
 #     sha256 of `git diff <base-sha>` of that re-applied tree is the number written into
 #     HOW-TO-APPLY.txt. The bench tree is never hashed: it is what the compiler saw, but
-#     nobody else can reproduce it (checklist 7);
+#     nobody else can reproduce it (checklist 6);
 #  3. with --line, additionally checks the re-applied tree is identical to the line the
 #     binary was built from, so the sentence "these patches rebuild this library" is
 #     checked rather than asserted.

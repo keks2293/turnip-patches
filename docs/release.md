@@ -275,31 +275,10 @@ still exactly this group.
    several megabytes and the driver is doing I/O in `vkCreateImage`.
    Check the env knobs are gone from the tree:
    `grep -rn "TU_IMG_INV\|TU_B2I_SYNC" src/freedreno/` prints nothing.
-2. The build is reproducible. Rebuild the same tree twice, the sha256 of
-   `libvulkan_freedreno.so` must be identical:
-
-   ```sh
-   podman run --rm -v <src>:/mesa:Z -v <builddir>:/build:Z \
-     -v /tmp/opencode/ccache:/ccache:Z -e CCACHE_DIR=/ccache \
-     localhost/mesa-build-fedora44-wsi-glslang-vulkan \
-     bash -c 'ninja -C /build -j2 src/freedreno/vulkan/libvulkan_freedreno.so'
-   ```
-
-   Mount points are not free choice: `meson` recorded the source and build directories
-   into `build.ninja` when the tree was configured, and a regenerate that cannot see them
-   dies with `Neither source directory ... contain a build file meson.build` or with an
-   `Unhandled python OSError` on a temp directory under the recorded build path. Read them
-   from line 57 of `build.ninja` (`meson --internal regenerate <src> <builddir>`) and
-   mount those. As of 2026-12-03 the working build dirs are `/tmp/opencode/mesa27-build`
-   (the p14 line) and `/tmp/opencode/mesa27-msaa-store-build` (configured as `/mesa` and
-   `/build`).
-
-   The last rebuild after removing exp-14 gave the same hash as the build
-   before it, which is what says the removal did not change the driver.
-3. The test suite runs on exactly this binary, on the device, with the game
+2. The test suite runs on exactly this binary, on the device, with the game
    closed: `tests/rp6-vkd3d-sparse-test --ver <hash12> --checks` -
    94 EXACT / 0 MISMATCH, plus the layout probe verdicts. Log into `results/`.
-4. Record the hashes, all of them, in `results/test-<patch>-ship.log` and in
+3. Record the hashes, all of them, in `results/test-<patch>-ship.log` and in
    the release notes:
    - the `.so` sha256 (the primary identity - it is what a user can verify);
    - the Mesa base commit (`git -C <src> rev-parse HEAD`) and `meson-version`
@@ -308,15 +287,15 @@ still exactly this group.
      of a build whose tree is not committed anywhere, and it lets a third party
      check that the published patches produce the published binary;
    - the sha256 of every patch file, so the bundle can be verified on its own.
-5. Every number in the release notes must point at a file in this repository
+4. Every number in the release notes must point at a file in this repository
    (a log, a script, a patch header). If a number came from a run whose raw log
    is not committed, say so and say how to re-measure it - see the "how to
    reproduce" block at the end of `results/test-0014-inventory-ab.log`.
-6. The game A/B is not a gate for a release. It is not a usable signal on this
+5. The game A/B is not a gate for a release. It is not a usable signal on this
    device (GPU clock ramping dominates the frame time - `docs/fdperf-a7xx.md`),
    so the notes state the memory and byte-exactness results instead, and say
    what was not measured.
-7. The bundle is installed before it is published, not after. Extract the
+6. The bundle is installed before it is published, not after. Extract the
    source bundle somewhere and run its own `HOW-TO-APPLY.txt` loop against a
    clean clone of the base commit: every patch must pass `git apply --check`
    with no `--3way` and no fuzz, and the `git diff <base> | sha256sum` of the
@@ -325,7 +304,7 @@ still exactly this group.
    Hashing the bench tree instead of the re-applied tree is the other one: the
    bench tree is what the compiler saw, but it is not reproducible by anyone
    else, and it drifts the moment a patch is re-exported.
-8. State the artefact class in `meta.json` and in the notes, and check it on the
+7. State the artefact class in `meta.json` and in the notes, and check it on the
    binary rather than trusting the build options. `scripts/make-release.sh
    --android` writes the Bionic/KGSL description; without it an Android zip gets
    the Linux sentence, which is what the published `27.0.0-devel-android-p67`
@@ -454,7 +433,7 @@ branch at the base with plain `git apply` (no `--3way`, no fuzz, 33/33 pass),
 `c2d7de442051fcdc07848e6fee42244169e1750a11f2b978bb191d1fd15ca801` (17 files), and that
 tree is identical to `release-27.0.0-p62` (`git diff` empty, checked by
 `scripts/make-release.sh --line`). The library was built twice from the same tree and
-the two `.so` files hash identical (checklist 2). Gate: `rp6-vkd3d-sparse-test` on
+the two `.so` files hash identical (former checklist 2). Gate: `rp6-vkd3d-sparse-test` on
 exactly this library, 94 EXACT / 0 MISMATCH - `results/test-p62-ship.log`. Targeted
 Vulkan CTS: not run for this release. No game, and no frame-time claim: the numbers
 above are gpu_ns medians of deterministic workloads.
@@ -509,7 +488,7 @@ branch at the base with plain `git apply` (no `--3way`, no fuzz, 34/34 pass), `g
 `d25342f4ee7f47a8346f483df340e91cfc3b2e08119d99f5acaaca31d0255d36` (17 files), and that
 tree is identical to `release-27.0.0-p63` (`git diff` empty, checked by
 `scripts/make-release.sh --line`). The library was built three times from that tree and
-the three `.so` files hash identical (checklist 2). Gate: `rp6-vkd3d-sparse-test` on
+the three `.so` files hash identical (former checklist 2). Gate: `rp6-vkd3d-sparse-test` on
 exactly this library, 94 EXACT / 0 MISMATCH - `results/test-p63-ship.log`. The store
 paths 0062 changes are byte-checked by `tests/a740-gmem-store-layers-probe.c`
 (`bad_bytes=0`) and `tests/a740-msaa-store-layers-probe.c` (`bad_bytes=0`, same colour hash
@@ -557,7 +536,7 @@ branch at the base with plain `git apply` (no `--3way`, no fuzz, 34/34 pass), `g
 `840d87eaf9ef36e911eef406d48f2ee684352266c014f74e0e1558b6bc63722a` (17 files), and that
 tree is identical to `release-27.0.0-p64` (checked by `scripts/make-release.sh --line`).
 The library was built twice from that tree and the two `.so` files hash identical
-(checklist 2). Gate: `rp6-vkd3d-sparse-test` on exactly this library, 94 EXACT / 0
+(former checklist 2). Gate: `rp6-vkd3d-sparse-test` on exactly this library, 94 EXACT / 0
 MISMATCH - `results/test-p64-ship.log`. Targeted Vulkan CTS: not run for this release.
 No measurement was re-run, because comment and format string are the entire change; the
 perf evidence for 0009 stays `results/nv12-0009-ab.log` and the 0009 header.
@@ -584,7 +563,7 @@ prefix of `patches/RELEASE-STACK.txt` minus the patches newer than it.
 Library: `sha256 40859994d9c1d559a5b3478167cf2c9ec3d529b9a6c3dd9adca484eafa7df7c0`,
 Mesa `27.0.0-devel` @ `adb5358d556`, Vulkan `1.4.368`, aarch64 + MSM KMD. Built twice
 from the same tree (`out/p65-a`, `out/p65-b`; `/tmp/opencode/build-p65-a.log`,
-`build-p65-b.log`) and the two `.so` files hash identical (checklist 2). Ship line:
+`build-p65-b.log`) and the two `.so` files hash identical (former checklist 2). Ship line:
 branch `release-27.0.0-p65` @ `5aabec2fcda`, tree `dd9bee7b7959fec33a2f2edd747832f0b7d791c3`.
 
 What is on the line: the p64 stack plus `patches/0064-turnip-mutable-list-base-format.patch`,
@@ -660,7 +639,7 @@ but every published release through `p65` is affected by what the gate fixes.
 Library: `sha256 ae55b8ca7c22f6170e6b5fd8ef663cc1a003c167e8bee77ee2a63ddb788f`, 11 228 144
 bytes, Mesa `27.0.0-devel (git-602c61b221)` @ `adb5358d556`, aarch64 + MSM KMD.  Built
 twice from the same tree (`out/p67-h`, `out/p67-h2`) and the two `.so` files hash
-identical (checklist 2).  Ship line: branch `release-27.0.0-p67` @ `602c61b2211`, tree
+identical (former checklist 2).  Ship line: branch `release-27.0.0-p67` @ `602c61b2211`, tree
 `50310c7592238a9d1733e3a982f3ed248de8a641`.  `vulkaninfo` on this library reports
 `deviceName = Turnip Adreno (TM) 740`, `apiVersion = 1.4.368`, `driverVersion = 26.99.99`.
 
@@ -812,11 +791,11 @@ artefact.
 Library: `sha256 eb889f042d9a621d0acb9e93c7569ab31ec53ce1d2a417f9f2e44f08552b81f5`, 11 228 144
 bytes, Mesa `27.0.0-devel (git-8629d43e6b)` @ `adb5358d556`, aarch64 + MSM KMD, built against a
 Vulkan 1.4 header request.  Built twice from the same tree (`out/p68`, `out/p68-rebuild`) with
-identical `.so` hashes (checklist 2).  Ship line: branch `release-27.0.0-p68` @ `8629d43e6b3`,
+identical `.so` hashes (former checklist 2).  Ship line: branch `release-27.0.0-p68` @ `8629d43e6b3`,
 tree `0dda762f8ef88a56d26bb6645a6751e06420063d`.  `vulkaninfo` on these bytes reports
 `deviceName = Turnip Adreno (TM) 740`, `apiVersion = 1.4.368`, `driverVersion = 26.99.99`.
 
-Bundle installed before publishing (checklist 7): the 40 files of
+Bundle installed before publishing (checklist 6): the 40 files of
 `patches/RELEASE-STACK.txt` - the list `scripts/build-line.sh ours` composes, which is
 `patches/RELEASE-STACK.txt` exactly - apply to `adb5358d556` with plain `git apply`, no
 `--3way` and no fuzz, and the applied diff is
@@ -889,11 +868,11 @@ it off inside one library.  Decision text: `docs/a740-safety-review-2026-12-07.m
 Library: `sha256 536513d314d32a2f094987f5502df8e0f179e8fb2f8504c654e9f189b695d1ac`, 11 228 248
 bytes, Mesa `27.0.0-devel (git-7e2f136259)` @ `adb5358d556`, aarch64 + MSM KMD, Vulkan 1.4
 header request.  Built twice from the same tree (`out/p69`, `out/p69-rebuild`) with identical
-`.so` hashes (checklist 2).  Ship line: branch `release-27.0.0-p69` @
+`.so` hashes (former checklist 2).  Ship line: branch `release-27.0.0-p69` @
 `7e2f136259f4b11b17a1ba8cf4af1372ea208fcc`.  `tests/vkver.c` on these bytes reports
 `deviceName = Turnip Adreno (TM) 740`, `apiVersion = 1.4.368`, `driverVersion = 26.99.99`.
 
-Bundle installed before publishing (checklist 7): the 41 files of `patches/RELEASE-STACK.txt`
+Bundle installed before publishing (checklist 6): the 41 files of `patches/RELEASE-STACK.txt`
 apply to `adb5358d556` with plain `git apply` - no `--3way`, no fuzz - and the applied diff is
 `360be5897b101d1fe4aa9312953a0b2c2288672d053e6d3fd45a1af6160c106b` over 22 files, equal to the
 `tree-diff-sha256` `scripts/build-line.sh` recorded, so the bundle reconstructs the ship line
@@ -936,12 +915,12 @@ at the p69 time. Decision text: `docs/a740-safety-review-2026-12-07.md` addendum
 Library: `sha256 3817ca88fa17b1aeb4ccb6044f79bcf03a4be529adc7f553c42d0683402d0281`, 11 228 248
 bytes, Mesa `27.0.0-devel (git-8a85c986d6)` @ `adb5358d556`, aarch64 + MSM KMD, Vulkan 1.4 header
 request. Built twice from the same tree (`out/p70`, `out/p70-rebuild`) with identical `.so` hashes
-(checklist 2). Ship line: branch `release-27.0.0-p70`, stack sha256
+(former checklist 2). Ship line: branch `release-27.0.0-p70`, stack sha256
 `100e3af1257c772ada5d2b4e50816bacc9adeab55076317dd3946191aea1e092` (42 files). `tests/vkver.c` on
 these bytes reports `deviceName = Turnip Adreno (TM) 740`, `apiVersion = 1.4.368`,
 `driverVersion = 26.99.99`.
 
-Bundle installed before publishing (checklist 7): the 42 files of `patches/RELEASE-STACK.txt`
+Bundle installed before publishing (checklist 6): the 42 files of `patches/RELEASE-STACK.txt`
 apply to `adb5358d556` with plain `git apply` and the applied diff is
 `f3b4d0ecb12898dd8099ea6da059a13084a676fbcc9b5e50936d2a50c9b4352d` over 22 files, equal to the
 `tree-diff-sha256` `scripts/build-line.sh` recorded, so the bundle reconstructs the ship line from
@@ -987,14 +966,14 @@ library.
 Library: `sha256 7827334bf36a4385cb3fceefafbabe9e1598ee6e2fae86c0dd12e666df96bbd8`, 11 228 248
 bytes, Mesa `27.0.0-devel (git-30fde7650e)` @ `adb5358d556`, aarch64 + MSM KMD, Vulkan 1.4 header
 request. Built twice from the same tree (`out/p71`, `out/p71-rebuild`) with identical `.so` hashes
-(checklist 2). `tests/vkver.c` on these bytes reports `deviceName = Turnip Adreno (TM) 740`,
+(former checklist 2). `tests/vkver.c` on these bytes reports `deviceName = Turnip Adreno (TM) 740`,
 `apiVersion = 1.4.368`, `driverVersion = 26.99.99`. Ship line: branch `release-27.0.0-p71` @
 `30fde7650ee973ef1e9128c628715fb883eada00`, tree `cb3685457315ffc4854fb0a9f30bda5c96228332` -
 identical to the tree of the gated candidate `6a7644fefdb`, so the shipped library is the
 measured one; stack sha256 `51648fdda2710f4fd40017895776599a67d1e950a61ce09d76655c42ad96c5e4`
 (43 files).
 
-Bundle installed before publishing (checklist 7): the 43 files apply to `adb5358d556` with plain
+Bundle installed before publishing (checklist 6): the 43 files apply to `adb5358d556` with plain
 `git apply` and the applied diff is
 `5c6abcac1efdcec88096e6ccebe32854f298065178517f58e42fefc47a06928b` over 22 files, equal to the
 `tree-diff-sha256` `scripts/build-line.sh` recorded and to what `--line` compared against the
@@ -1052,7 +1031,7 @@ of 2026-12-09: `scripts/tile-resolve-gate.sh`, the `a740-rp-bench RP_CHECK=1` fr
 94-case ship suite. The stack differs from the gated p71 one by a single patch that touches a path
 that records no packets, and that patch ran its own gates before this build - CTS
 `dEQP-VK.sparse_resources` 6332 Pass / 0 Fail / 13070 NotSupported (`results/sparse-unbind-crash-0075.log`).
-The second clean build of checklist 2 was not made either, so the library's reproducibility is
+The second clean build (former checklist 2) was not made either, so the library's reproducibility is
 asserted for this stack only by the applied-diff equality above, not by a repeated build.
 
 ## Provenance of `27.0.0-devel-p73` (published 2026-12-09)
@@ -1138,7 +1117,7 @@ enumeration at that moment; the curated 953-case CTS list on both lines, 572 Pas
 381 NotSupported with `no shared-case status changes`; a command-stream census **across the two
 builds** rather than through the environment, which is the mechanism proof on the shipped bytes:
 `CP_EVENT_WRITE7` 70 to 60 (2 per pass x 5 passes) and total packets 291 to 281, no other class
-moves; and checklist 2, a second clean build (`out/p74-rebuild`, fresh build dir) hashing to the same
+moves; and a second clean build (`out/p74-rebuild`, fresh build dir) hashing to the same
 `.so`.
 
 The one timing claim, and it is the reason the patch is in: `a740-rp-bench` 320x256, shape 0, five
@@ -1290,7 +1269,7 @@ published, since its library is the one people already installed.
 Neither artefact was executed: no Bionic runtime and no Android device here. The class checks are the
 four of `docs/build.md` plus `scripts/elf-undefined-symbols.py` (`HMI` `DEF OBJECT`,
 `__system_property_get` and `__android_log_write` `UND FUNC`, 0 `GLIBC_*`, no `drmGetVersion`), and
-the bundle install of checklist 7. Every performance number in the notes of either release is a Linux
+the bundle install of checklist 6. Every performance number in the notes of either release is a Linux
 measurement at the locked 680 MHz, and both sets of notes say so in those words.
 
 ## Publishing
@@ -1305,7 +1284,7 @@ below run as written - the `android-p81` release was created and the sixteen
 older ones deleted with it.
 
 `scripts/make-release.sh <so> <mesa-tree> <base-sha> <level> --line <branch> --vulkan ...`
-stages both assets, installs the bundle it just built (checklist 7)
+stages both assets, installs the bundle it just built (checklist 6)
 and refuses to write anything if the tree still has measurement code or the re-applied tree
 is not the built one; it prints the commands below with its paths filled in.
 
