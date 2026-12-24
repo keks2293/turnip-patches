@@ -9,9 +9,14 @@ was taken out too. These files are **records only**: they are in no stack, no re
 bundle and no build recipe, and `scripts/patch-index.py` does not lint their archived
 headers. Their numbers are not reused.
 
-Kept: the 44 files of `patches/RELEASE-STACK.txt` and the 9 candidates in
-`patches/candidate/` (`0030`, `0033`, `0039`, `0047`, `0069`, `0076`, `0078`, `0079`,
-`0088`).
+Kept: the files of `patches/RELEASE-STACK.txt` and the candidates in
+`patches/candidate/` (the counts in the paragraphs below are as of that audit).
+
+## Dropped after measurement: `0072` (2026-12-23)
+
+| patch | why it was dropped |
+|---|---|
+| `0072-turnip-ccu-clean-only-when-dirtied.patch` | Gated the speculative end-of-command-buffer `CCU_CLEAN_COLOR`/`CCU_CLEAN_DEPTH` pair on a `ccu_dirty` memo. Its synthetic empty-command-buffer win (-303 ns per empty command buffer, -3.70% on 64 and -4.08% on 128) did not translate to real workloads: the instruction-counted census over all 115 Vulkan-Samples (84 driver-running headless samples plus the four standalone `hello_triangle*`) saw 808 clean command buffers of 3 193, saving 1 069 event writes, an upper bound of 0.245 ms over 29.65 s of 40-frame benchmarks (0.0008%), 225 of the 261 full pairs in `multi_draw_indirect` alone. `gpu-ratemeter` reported 0.0% median deltas on all four tests. The change was dropped from the release set; the file is kept here as the record. |
 
 ## Restored on 2026-12-19 (not in this directory)
 

@@ -77,7 +77,7 @@ base minmax; a pinned-clock rp-bench frame pair -104 ns against a 1 927 ns floor
 Source base: fc650e50e8 (release-27.0.0-p78 line, includes 0087).  Built as
 git-3e33565a3.  Evidence: results/pipe-suballoc-cache-0090.log
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc

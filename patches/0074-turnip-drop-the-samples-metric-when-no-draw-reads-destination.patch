@@ -55,7 +55,7 @@ of the gate's coverage needs and that the captured streams do not have.
 
 Generated-by: LLM
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
@@ -170,9 +170,9 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
     if (config.test(mod_flag::PREEMPT_OPTIMIZE) && history.preempt_optimize.is_latency_sensitive()) {
 --- a/src/freedreno/vulkan/tu_util.cc
 +++ b/src/freedreno/vulkan/tu_util.cc
-@@ -60,6 +60,7 @@ static const struct debug_control tu_debug_options[] = {
+@@ -59,6 +59,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
     { "no_lrz_memo", TU_DEBUG_NO_LRZ_MEMO },
-    { "no_eocb_clean", TU_DEBUG_NO_EOCB_CLEAN },
     { "no_zero_draw_fast", TU_DEBUG_NO_ZERO_DRAW_FAST },
 +   { "no_samples_skip", TU_DEBUG_NO_SAMPLES_SKIP },
     { NULL, 0 }
@@ -180,9 +180,9 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  
 --- a/src/freedreno/vulkan/tu_util.h
 +++ b/src/freedreno/vulkan/tu_util.h
-@@ -78,6 +78,7 @@ enum tu_debug_flags : uint64_t
+@@ -77,6 +77,7 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
     TU_DEBUG_NO_LRZ_MEMO               = BITFIELD64_BIT(40),
-    TU_DEBUG_NO_EOCB_CLEAN             = BITFIELD64_BIT(41),
     TU_DEBUG_NO_ZERO_DRAW_FAST         = BITFIELD64_BIT(42),
 +   TU_DEBUG_NO_SAMPLES_SKIP           = BITFIELD64_BIT(43),
  };

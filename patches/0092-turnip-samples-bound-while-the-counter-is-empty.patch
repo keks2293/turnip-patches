@@ -61,7 +61,7 @@ an A/B needs.
 
 Generated-by: LLM
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
@@ -138,7 +138,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
              extent.width, extent.height, pass->sysmem_bandwidth_per_pixel, pass->gmem_bandwidth_per_pixel,
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -9077,6 +9077,55 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+@@ -9048,6 +9048,55 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
     /* Fill draw stats for autotuner */
     rp->drawcall_count++;
  
@@ -220,7 +220,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
      * to:
 --- a/src/freedreno/vulkan/tu_util.cc
 +++ b/src/freedreno/vulkan/tu_util.cc
-@@ -63,6 +63,7 @@ static const struct debug_control tu_debug_options[] = {
+@@ -62,6 +62,7 @@ static const struct debug_control tu_debug_options[] = {
     { "no_samples_skip", TU_DEBUG_NO_SAMPLES_SKIP },
     { "no_unsampled_fast", TU_DEBUG_NO_UNSAMPLED_FAST },
     { "no_pipeline_draw_state", TU_DEBUG_NO_PIPELINE_DRAW_STATE },
@@ -230,7 +230,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  
 --- a/src/freedreno/vulkan/tu_util.h
 +++ b/src/freedreno/vulkan/tu_util.h
-@@ -81,6 +81,7 @@ enum tu_debug_flags : uint64_t
+@@ -80,6 +80,7 @@ enum tu_debug_flags : uint64_t
     TU_DEBUG_NO_SAMPLES_SKIP           = BITFIELD64_BIT(43),
     TU_DEBUG_NO_UNSAMPLED_FAST         = BITFIELD64_BIT(44),
     TU_DEBUG_NO_PIPELINE_DRAW_STATE     = BITFIELD64_BIT(45),

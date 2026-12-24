@@ -17,7 +17,7 @@ hunks that updated the rejected sparse+mutable query refusal and the
 removed tu6_mutable_format_list_forces_linear() predicate; the remaining
 callers are tu_image_init() and the DRM-format-modifier query.
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_formats.cc
 +++ b/src/freedreno/vulkan/tu_formats.cc

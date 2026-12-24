@@ -48,7 +48,7 @@ Generated-by: LLM
 Evidence: results/secondary-cb-autotune-0091.log
 Source base: fc650e50e8 (release-27.0.0-p78).  Built as git-9954a71159.
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
@@ -218,7 +218,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
     uint32_t get_switch_away_amble_size() const;
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -7088,6 +7088,18 @@ tu_CmdExecuteCommands(VkCommandBuffer commandBuffer,
+@@ -7067,6 +7067,18 @@ tu_CmdExecuteCommands(VkCommandBuffer commandBuffer,
  
           cmd->state.total_renderpasses += secondary->state.total_renderpasses;
           cmd->state.total_dispatches += secondary->state.total_dispatches;

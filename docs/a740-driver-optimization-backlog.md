@@ -1540,6 +1540,8 @@ code or measured, so the next reader knows what still has to be priced.
     bits, run the b2i probe's `two-submit-nobarrier` arm) is inside the shipped gates
     (battery, tile-resolve gate, hashes, ship suite). `results/eocb-clean-0072.log`.
 
+    **Dropped from the release stack 2026-12-23.** The end-of-command-buffer clean census over the 115 Vulkan-Samples (`results/vksamples/eocb-census.log`, `patches/dropped/README.md`) saw 808 clean command buffers of 3 193 saving 1 069 event writes, an upper bound of 0.245 ms over 29.65 s of 40-frame benchmarks (0.0008%), so the gate is not carried by `27.0.0-devel-android-p84` and later stacks.
+
 ## Readback after a render pass instance needs a dependency (A740, 2026-12-07)
 
 Status: `[measured]`, probe defect, **no driver change follows**. Evidence:

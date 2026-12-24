@@ -49,11 +49,11 @@ the search.
 
 Generated-by: LLM
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_cmd_buffer.h
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.h
-@@ -779,6 +779,7 @@ struct tu_cmd_buffer
+@@ -771,6 +771,7 @@ struct tu_cmd_buffer
     struct tu_render_pass dynamic_pass;
     struct tu_subpass dynamic_subpasses[2];
     struct tu_framebuffer dynamic_framebuffer;

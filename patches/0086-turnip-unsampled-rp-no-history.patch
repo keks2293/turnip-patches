@@ -78,7 +78,7 @@ Evidence: results/autotune-unsampled-0086.log, results/cts-rp-0086.log
 Source base: d1d3dae9546 (release-27.0.0-p76).  Built as git-7338080d0f; the branch tip 1e840f3ee3
 differs from that commit in comment lines only.
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
@@ -224,7 +224,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
     if (config.test(mod_flag::PREEMPT_OPTIMIZE)) {
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -8987,6 +8987,19 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+@@ -8958,6 +8958,19 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
        cmd->state.bandwidth.color_bandwidth_per_sample;
     rp->drawcall_rmw_bandwidth_per_sample_sum +=
        cmd->state.bandwidth.color_rmw_bandwidth_per_sample;
@@ -265,8 +265,8 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
     uint32_t max_tile_h_constraint_fdm;
 --- a/src/freedreno/vulkan/tu_util.cc
 +++ b/src/freedreno/vulkan/tu_util.cc
-@@ -61,6 +61,7 @@ static const struct debug_control tu_debug_options[] = {
-    { "no_eocb_clean", TU_DEBUG_NO_EOCB_CLEAN },
+@@ -60,6 +60,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "no_lrz_memo", TU_DEBUG_NO_LRZ_MEMO },
     { "no_zero_draw_fast", TU_DEBUG_NO_ZERO_DRAW_FAST },
     { "no_samples_skip", TU_DEBUG_NO_SAMPLES_SKIP },
 +   { "no_unsampled_fast", TU_DEBUG_NO_UNSAMPLED_FAST },
@@ -275,8 +275,8 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  
 --- a/src/freedreno/vulkan/tu_util.h
 +++ b/src/freedreno/vulkan/tu_util.h
-@@ -79,6 +79,7 @@ enum tu_debug_flags : uint64_t
-    TU_DEBUG_NO_EOCB_CLEAN             = BITFIELD64_BIT(41),
+@@ -78,6 +78,7 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_NO_LRZ_MEMO               = BITFIELD64_BIT(40),
     TU_DEBUG_NO_ZERO_DRAW_FAST         = BITFIELD64_BIT(42),
     TU_DEBUG_NO_SAMPLES_SKIP           = BITFIELD64_BIT(43),
 +   TU_DEBUG_NO_UNSAMPLED_FAST         = BITFIELD64_BIT(44),

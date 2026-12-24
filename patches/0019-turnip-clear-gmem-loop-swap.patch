@@ -59,7 +59,7 @@ Rollback:
 Rebased onto Mesa 8be58d950fd on 2026-12-18: upstream made tu_flush_for_access()
 take the device pointer; the added GMEM clear flush passes cmd->device.
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_clear_blit.cc
 +++ b/src/freedreno/vulkan/tu_clear_blit.cc

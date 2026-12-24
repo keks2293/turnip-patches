@@ -17,3 +17,6 @@
 0036-turnip-copy-buffer-region-setup.patch
 0037-turnip-buffer-image-region-setup.patch
 0068-turnip-copy-image-region-batch.patch
+0039-turnip-lrz-clear-setup-hoist.patch
+0047-turnip-clear-range-setup-combined.patch
+0069-turnip-gmem-store-layer-setup.patch

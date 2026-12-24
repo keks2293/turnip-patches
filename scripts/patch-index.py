@@ -276,7 +276,7 @@ DELETED_PATCHES = {"0035", "0043", "0049", "0901", "0903"}
 # they are back in patches/ and out of this set.
 DROPPED_PATCHES = {"0008", "0013", "0015", "0016", "0017", "0023",
                    "0034", "0038", "0040", "0042", "0045", "0046", "0052", "0061",
-                   "0065", "0070", "0075", "0077"}
+                   "0065", "0070", "0072", "0075", "0077"}
 # Moved to patches/waiting-for-mr/ on 2026-12-19 while an upstream MR carries the same
 # change: 0051 is the local port of mesa!47479 (Danil) and left the release set the
 # same day; the number stays reserved until that MR merges.

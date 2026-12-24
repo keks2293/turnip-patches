@@ -1,0 +1,30 @@
+# End-of-command-buffer clean census over the 115 Vulkan-Samples (2026-12-23)
+#
+# Instrumented Turnip build (debug census, not a release tree) counted for every
+# command buffer whether it reached vkEndCommandBuffer with the two speculative
+# CCU clean events skipped (0072): clean = no EC_AUTOTUNE CCU_CLEAN_COLOR and
+# CCU_CLEAN_DEPTH pair was needed; clean secondary buffers are counted separately.
+# Raw logs (one EOCB_CENSUS line per sample, 115 files):
+#   /var/home/armada/opencode/results/vksamples/eocb-census/logs/census/*.log  (84 driver-running headless samples)
+#   and the four standalone hello_triangle* logs (run from
+#   scripts/run-vksamples-standalone.sh after applying scripts/vksamples-wayland-standalone.patch).
+# Per-sample TSV: /var/home/armada/opencode/results/vksamples/eocb-census/summary-census.tsv
+# (raw logs stay outside git, as docs/vulkan-samples-matrix.md says).
+#
+# Aggregate over the 84 headless census lines:
+#   total=3029 dirty=2221 clean=808 clean_primary=808 clean_secondary=0
+#   skip2=261 skip1=547 clean_noflush=261
+# The four standalone samples (41 command buffers each):
+#   total=164 dirty=164 clean=0 clean_primary=0 clean_secondary=0
+#   skip2=0 skip1=0 clean_noflush=0
+# Regional totals: total=3193 dirty=2385 clean=808 clean_primary=808 clean_secondary=0
+#   skip2=261 skip1=547 clean_noflush=261
+# 808 clean command buffers skipped 2*261 + 547 = 1069 CCU clean event writes.
+# At the measured cost of the event sequence (0.245 ms upper bound across the
+# 29.65 s of 40-frame benchmarks = 0.0008% of benchmark time), the effect is
+# not observable in real workloads. The only sample with many clean buffers is
+# multi_draw_indirect: 225 clean command buffers of its 320 (270 clean in the
+# summary count including its 45 one-event buffers).
+#
+# This is the measurement that removed 0072 from the release stack
+# (patches/dropped/README.md).

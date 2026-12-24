@@ -1,6 +1,6 @@
 # The release set, in the order the commits sit in the ship line, onto Mesa
 # 27.0.0-devel 7b0e7e5b942
-# (2026-12-21, line 814ee4d2603). Written by scripts/dump-patch-stack.py; the source bundle
+# (2026-12-23, line 0a0d0a0cca9). Written by scripts/dump-patch-stack.py; the source bundle
 # carries exactly these files. Applying them in sorted file order - the loop in
 # HOW-TO-APPLY.txt - gives the same tree, and that is the order that is checked.
 # Everything else is in a subdirectory: patches/candidate/ (measured, in no
@@ -42,7 +42,6 @@
 0037-turnip-buffer-image-region-setup.patch
 0068-turnip-copy-image-region-batch.patch
 0071-turnip-lrz-memory-initialised-memo.patch
-0072-turnip-ccu-clean-only-when-dirtied.patch
 0073-turnip-answer-a-draw-free-render-pass-without-the-autotuner.patch
 0074-turnip-drop-the-samples-metric-when-no-draw-reads-destination.patch
 0080-turnip-keep-dynamic-framebuffer-tile-search.patch

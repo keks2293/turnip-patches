@@ -6,10 +6,10 @@ itself says about its dependencies. The reasoning and the measured numbers are
 in each patch header, and the record of a measurement is the log in the last
 column: this table is a map, not a summary.
 
-- `patches/*.patch` (48) - the release set, applied in the order of
+- `patches/*.patch` (47) - the release set, applied in the order of
   `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries.
 - `patches/candidate/` (6) - measured, not shipped, in no release.
-- `patches/dropped/` (18) - retired from the release and candidate
+- `patches/dropped/` (19) - retired from the release and candidate
   sets by the 2026-12-19 audit; kept as records, applied by no recipe:
   `patches/dropped/README.md`.
 - `patches/waiting-for-mr/` (1) - waiting on an upstream MR that
@@ -94,7 +94,7 @@ that relation is stated in each header's `Relations:` line, and the
 | **0058-turnip-gmem-rmw-coalesce-default** | tu: enable the RMW credit by default | after `0056` | — | `results/rp-mode-rmw-rule.log` `scripts/rp-mode-rmw-rule.py` |
 | **0059-turnip-small-rp-bandwidth-decide** | tu: let the bandwidth estimator decide passes with fewer than five draws | after `0058` | — | `results/rp-mode-small-rp.log` `scripts/rp-mode-flag-ab-report.py` `scripts/rp-mode-rmw-rule.py` |
 | **0060-turnip-small-rp-decide-default** | tu: enable bandwidth decisions for small render passes by default | after `0058` | — | `results/rp-mode-rmw-rule.log` `results/rp-mode-small-rp.log` `scripts/rp-cs-smallrp-census.sh` `scripts/rp-mode-rmw-rule.py` |
-| **0073-turnip-answer-a-draw-free-render-pass-without-the-autotuner** | tu: answer a draw-free render pass without the autotuner | after `0072` | — | — |
+| **0073-turnip-answer-a-draw-free-render-pass-without-the-autotuner** | tu: answer a draw-free render pass without the autotuner | after `0071` | — | — |
 | **0074-turnip-drop-the-samples-metric-when-no-draw-reads-destination** | tu: drop the samples metric from a pass that cannot earn the credit | after `0073` | — | — |
 | **0083-turnip-one-chunk-of-autotune-render-pass-buffers-per-command-buffer** | tu: share autotune render-pass buffers from one chunk per command buffer | yes | — | `tests/a740-cmd-cost-bench.c` |
 | **0086-turnip-unsampled-rp-no-history** | tu: answer an unsampled render pass from the model without history | after `0074` | — | `results/autotune-unsampled-0086.log` `results/cts-rp-0086.log` `scripts/rp-cs-unsampled-identity.py` `scripts/rp-unsampled-mode-check.sh` |
@@ -106,7 +106,6 @@ that relation is stated in each header's `Relations:` line, and the
 | patch | what it does | applies onto the base | numbers its own header names | evidence |
 |---|---|---|---|---|
 | **0007-turnip-force-props-env** | tu: add TU_FORCE_PROPS to override driver properties | yes | — | — |
-| **0072-turnip-ccu-clean-only-when-dirtied** | tu: only clean the CCU at end of command buffers that dirtied it | after `0071` | — | `results/eocb-clean-0072.log` |
 | **0080-turnip-keep-dynamic-framebuffer-tile-search** | tu: keep the dynamic framebuffer's tile search | yes | — | `tests/a740-cmd-cost-bench.c` `tests/a740-dyn-tiling-memo-probe.c` `tests/a740-rp-bench.c` |
 | **0087-turnip-pipeline-draw-state-block** | tu: pack the pipeline draw-state block at pipeline creation | after `0086` | `0078`, `0079`, `0081`, `0086` | `results/pipeline-draw-state-block-0087.log` |
 | **0089-turnip-pipeline-draw-state-block-no-bo** | tu: build the pipeline draw-state block in a buffer | after `0087` | `0087` | `results/bo-cache-census.log` `results/pipe-create-no-bo-0089.log` `scripts/bo-census.sh` `scripts/cs-identity-check.sh` |

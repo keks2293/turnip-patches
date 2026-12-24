@@ -64,7 +64,6 @@ STACK = [
     ("0037", ["tu: hoist buffer-image copy setup out of the region loops"]),
     ("0068", ["tu: batch multi-region vkCmdCopyImage2 behind one setup"]),
     ("0071", ["tu: remember when an image's LRZ memory has been written"]),
-    ("0072", ["tu: only clean the CCU at end of command buffers that dirtied it"]),
     ("0073", ["tu: answer a draw-free render pass without the autotuner"]),
     ("0074", ["tu: drop the samples metric from a pass that cannot earn the credit"]),
     ("0080", ["tu: keep the dynamic framebuffer's tile search"]),

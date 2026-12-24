@@ -49,7 +49,7 @@ computes the entries, not how many, and it sits under both.
 Evidence: results/pipeline-draw-state-block-0087.log
 Source base: 38f33f321a (ship line through 0086, release-27.0.0-p77).  Built as git-ae726d2831.
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
@@ -127,7 +127,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  template <chip CHIP>
  void
  tu6_emit_msaa(struct tu_cs *cs, VkSampleCountFlagBits vk_samples,
-@@ -5988,20 +6055,19 @@ tu_CmdBindPipeline(VkCommandBuffer commandBuffer,
+@@ -5974,20 +6041,19 @@ tu_CmdBindPipeline(VkCommandBuffer commandBuffer,
     if (!(cmd->state.dirty & TU_CMD_DIRTY_DRAW_STATE)) {
        struct tu_cs *cs = &cmd->draw_cs;
  
@@ -163,7 +163,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
     cmd->state.pipeline_draw_states = set_state_mask;
 --- a/src/freedreno/vulkan/tu_cmd_buffer.h
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.h
-@@ -983,6 +983,12 @@ void tu6_apply_depth_bounds_workaround(struct tu_device *device,
+@@ -975,6 +975,12 @@ void tu6_apply_depth_bounds_workaround(struct tu_device *device,
  void
  tu_cs_emit_draw_state(struct tu_cs *cs, uint32_t id, struct tu_draw_state state);
  
@@ -229,7 +229,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  struct tu_compute_pipeline {
 --- a/src/freedreno/vulkan/tu_util.cc
 +++ b/src/freedreno/vulkan/tu_util.cc
-@@ -62,6 +62,7 @@ static const struct debug_control tu_debug_options[] = {
+@@ -61,6 +61,7 @@ static const struct debug_control tu_debug_options[] = {
     { "no_zero_draw_fast", TU_DEBUG_NO_ZERO_DRAW_FAST },
     { "no_samples_skip", TU_DEBUG_NO_SAMPLES_SKIP },
     { "no_unsampled_fast", TU_DEBUG_NO_UNSAMPLED_FAST },
@@ -239,7 +239,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above 
  
 --- a/src/freedreno/vulkan/tu_util.h
 +++ b/src/freedreno/vulkan/tu_util.h
-@@ -80,6 +80,7 @@ enum tu_debug_flags : uint64_t
+@@ -79,6 +79,7 @@ enum tu_debug_flags : uint64_t
     TU_DEBUG_NO_ZERO_DRAW_FAST         = BITFIELD64_BIT(42),
     TU_DEBUG_NO_SAMPLES_SKIP           = BITFIELD64_BIT(43),
     TU_DEBUG_NO_UNSAMPLED_FAST         = BITFIELD64_BIT(44),

@@ -49,7 +49,7 @@ reads nothing the mode it decides can influence: mean_samples comes from the CP
 samples-passed counter and pixels from the render area, so the decision cannot
 oscillate the way a measurement of the render itself would.
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-21): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
