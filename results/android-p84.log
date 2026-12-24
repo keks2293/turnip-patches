@@ -1,0 +1,72 @@
+# Android/Bionic artefact of the 47-patch line: 27.0.0-devel-android-p84 (2026-12-23)
+#
+# Why: the first Android build after android-p82. Against android-p82 (47 release
+# patches + android/0902 on 7b0e7e5b942), the release stack drops 0072 (the
+# end-of-command-buffer CCU-clean gate; the 115-sample census priced its upper bound at
+# 0.0008% of benchmark time, results/vksamples/eocb-census.log and
+# patches/dropped/README.md), adds 0093 (an idle suballocator rollover reuses its
+# exhausted BO instead of closing it and allocating an identical one), trims internal
+# references and measurement prose from generated code comments (comment text only),
+# and gates the 0011/0012 new UBWC compat rows on ubwc_unorm_snorm_int_compatible so
+# older chips keep them UNKNOWN (no A740 change). 0093 was gated on the Linux p83
+# bytes (results/test-p83-ship.log); the 47-line and this Android artefact itself were
+# not run on a device. The Vulkan-Samples 115-sample matrix on the five MR branches
+# found no regression (results/vksamples/summary-*.tsv, docs/vulkan-samples-matrix.md).
+#
+# Not executed on a device: no Bionic runtime and no Android attached to the build host.
+# The release notes say so. No Linux rebuild or gates were run for p84.
+#
+# Stack: `patches/stacks/android-p84.txt`, 48 entries = the 47 of `patches/RELEASE-STACK.txt` +
+# `patches/stacks/extras/android.txt` (android/0902). Composed by
+# `BASE=7b0e7e5b942 scripts/build-line.sh android 84`; the composed list hashes to
+# b5645292a042ce92a5d7efc6f458cae9df3e0710d49591d6b65391ce5e632bfc, the committed snapshot
+# (comments included) to f4009fd3d0e1ab14b05874788c7d7ffc29f20e1f9d72738d6382e3486d1a3ecc, and
+# both list the same 48 files entry-for-entry.
+#
+# Tree: worktree trees/android-release-27.0.0-p84-android at
+# 1fa77c5ac88e516886e6642620830d0f5337ff5f (branch android-p84), base 7b0e7e5b942; tree-diff
+# sha256 beda6318d574f96a5a39c042e1d5016deaf93763b7cfefcf30d7c90c5e44f080 over 25 files.
+#
+# Build: `BASE=7b0e7e5b942 scripts/build-line.sh android 84 --fresh`, container
+# mesa-build-fedora44-android-cross; container clang 22.1.8 (not the NDK's), Bionic,
+# -Dfreedreno-kmds=kgsl, -Dplatforms=android, -Dandroid-stub=true, not stripped, compile
+# target API 35 = -Dplatform-sdk-version 35. The meson probe never asks for
+# -Werror=gnu-empty-initializer in this build (/tmp/opencode/build-line-android-84.log,
+# zero occurrences): 0902's conditional edit holds on android.
+#
+# Library: out/android-p84/libvulkan_freedreno.so, 10 152 848 bytes, sha256
+# d07eea8d2a5898e8cc86f25ffdc2a1c4c2c726594f20e2bb95dcd631579f8a5d, identity baked as
+# Mesa 27.0.0-devel (git-1fa77c5ac8). Built once; the second reproducibility build was
+# not made (the maintainer removed the rebuild check from the release checklist on
+# 2026-12-24), so no byte-identity claim is made for this artefact.
+#
+# Class checks: the in-container set (the build reported "built: android api 35, kgsl, HMI
+# exported, git-1fa77c5ac8") and host-side with scripts/elf-undefined-symbols.py: HMI
+# DEF OBJECT; __system_property_get and __android_log_write UND FUNC; drmGetVersion and
+# vk_icdGetInstanceProcAddr absent; 0 GLIBC_*; 2 179 dynamic symbols, 2 178 undefined;
+# kgsl-3d0 and the git sha baked in; ELF64 AArch64, for Android 35, NDK r29.
+#
+# Bundle: staged by `scripts/make-release.sh ... android-p84 --stack patches/stacks/android-p84.txt
+# --line android-p84 --android` into /var/home/armada/opencode/release-staging/android-p84: the
+# 48 files re-applied with plain `git apply` onto a detached branch at 7b0e7e5b942, applied-diff
+# sha256 beda6318d574f96a5a39c042e1d5016deaf93763b7cfefcf30d7c90c5e44f080 - the same number as
+# the tree diff above - and --line android-p84 reported the same tree, so "these patches rebuild
+# this library" is checked, not asserted. Assets:
+#   Turnip_27.0.0-devel_android-p84.zip      sha256 55d8a77833295b882a5598fccd78ffd4d882427689e26a5c75948290f46b1a05
+#                                            (2 972 123 bytes; libvulkan_freedreno.so + meta.json,
+#                                            meta says A7xx Android, Bionic/KGSL, Vulkan 1.4,
+#                                            not executed on a device)
+#   turnip-android-p84-source-bundle.tar.gz  sha256 4cc8431490c4ed5d8e717de82df1c4632f6e8ffb114045cc8b98c914ed9dda00
+#                                            (124 068 bytes)
+#
+# Against the published android-p82: same base 7b0e7e5b942, and the stack is that of p82
+# minus 0072 plus 0093, with the code-comment trim and the 0011/0012 UBWC-compat gating that
+# were already on the p83 Linux line. 0093's gates on the Linux p83 bytes
+# (results/test-p83-ship.log): battery 27/30 identical to p82, cs-ID 8/8, 8/8, 9/9 default and
+# 9/9 natural flagged, sparse 94 EXACT / 0 MISMATCH, CTS 1 133 681 Pass / 0 Fail / 452
+# NotSupported with no shared-case status change; no end-to-end speedup claimed
+# (results/vis-pool-rollover-0093.log). Not measured: nothing at all on a device for this
+# artefact, no Linux build of this exact 47-patch line, no fresh timing for 0093 on Android.
+#
+# Published 2026-12-24 as https://github.com/keks2293/turnip-patches/releases/tag/27.0.0-devel-android-p84,
+# both assets uploaded under their staged names and sizes.

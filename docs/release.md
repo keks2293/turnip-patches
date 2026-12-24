@@ -1327,6 +1327,7 @@ that the release points at a commit that exists on the remote.
 | `27.0.0-devel-android-p82` | 20.12.2026 | Android/Bionic build of the 47-patch line: the 47 of `patches/RELEASE-STACK.txt` + `android/0902`, on upstream main `7b0e7e5b942` - the first Android build carrying the three setup hoists that joined the release set the same day (`0d25a44` here; the mesa commits `483091a7752`, `fa1e28ae316`, `8c2da312728` on `rm/release-stack-7b0e7e5b942-hoists`): 0039 (the LRZ slow-clear setup out of the buffer loop), 0047 (the generic clear range setup, the combined 0045+0046) and 0069 (the GMEM store layer setup, in the fixed PITCH-split form - the fused export wrote PITCH into BASE_lo and failed four legal CTS cases). All three re-gated on A740 the same day (`results/regate-hoists4-fixed.log`): CTS 1 133 cases 681/0/452 with verdicts identical to the base, RD store-IB 452 -> 259 at 16 layers and 128 -> 91 at 4 on 0069, battery 27/30 identical, cs-identity 25/25, 0069's timing inside its floor. `.so` `3d494141cc98` (10 152 672 bytes), built twice byte-identical, KGSL, api 35 / platform-sdk 35, tree `1e32c59e123`, applied diff `d4573cc1079a` (25 files), the same tree the bundle re-applies. Against `android-p81`: the stack is that of p81 plus the three hoists only; no fresh timing for 0039 and 0047 on the 47-line, and nothing on a device for this artefact. The Linux side of the same source is the 47-patch branch pushed to the fork the same day; no Linux release at this level, as at p81. Not executed on a device; `results/android-p82.log`. Published the same day; post-publish re-download: the zip comes back byte-identical (`037d43c11305...`), the bundle too, the library inside the zip hashes to `3d494141cc98...`, and `SHA256SUMS-patches` inside the bundle passes on all 48 entries. |
 
 | `27.0.0-devel-p83` | 21.12.2026 | published Linux/glibc release: the 47-patch p82 line + `0093` (an idle suballocator rollover reuses its exhausted BO instead of closing it and allocating an identical one), 48 patches on `7b0e7e5b942`. `.so` `bba660d8ef74` (11 576 736 bytes), built twice byte-identical, line `57734a5dab`, applied diff `5cb3652a5b53`. Gates on the build bytes and on the zip-extracted library: battery 27/30 identical to p82, cs-ID 8/8, 8/8, 9/9 default and 9/9 natural flagged (gmem 6/9, stale tail only), sparse 94 EXACT / 0 MISMATCH, CTS 1 133 681 Pass / 0 Fail / 452 NotSupported with no shared-case status change. No end-to-end speedup claimed: results/vis-pool-rollover-0093.log; `results/test-p83-ship.log`. No Android p83 artefact. |
+| `27.0.0-devel-android-p84` | 24.12.2026 | Android/Bionic build of the 47-patch line: the 47 of `patches/RELEASE-STACK.txt` + `android/0902`, on upstream main `7b0e7e5b942`. Against `android-p82`: `0072` dropped (`patches/dropped/README.md`; the 115-sample census priced its upper bound at 0.0008% of benchmark time, `results/vksamples/eocb-census.log`), `0093` added (an idle suballocator rollover reuses its exhausted BO instead of closing it and allocating an identical one; gated on the Linux p83 bytes, `results/test-p83-ship.log`), internal-reference/measurement prose trimmed from generated code comments (comment text only), and the `0011`/`0012` new UBWC compat rows gated on `ubwc_unorm_snorm_int_compatible` so older chips keep them UNKNOWN (no A740 change); the Vulkan-Samples 115-sample matrix found no regression (`results/vksamples/summary-*.tsv`, `docs/vulkan-samples-matrix.md`). `.so` `d07eea8d2a58` (10 152 848 bytes), built once (the second rebuild check was dropped from the checklist on 2026-12-24, so no byte-identity claim), KGSL, api 35 / platform-sdk 35, tree `1fa77c5ac88`, applied diff `beda6318d574` (25 files), the same tree the bundle re-applies. Not executed on a device; no Linux build or gates of this exact 47-patch line. `results/android-p84.log`. Published the same day. |
 
 ## Provenance of `27.0.0-devel-p76` (published 2026-12-10)
 
@@ -1640,3 +1641,41 @@ Both assets were re-downloaded from the release page after upload and hashed: th
 bundle's own `HOW-TO-APPLY.txt` loop was then run from the downloaded files in a fresh worktree at
 `7b0e7e5b942`: 48 applied, 0 check failures, `git diff 7b0e7e5b942 | sha256sum` =
 `5cb3652a5b53…`, 21 files, and `git diff release-27.0.0-p83` empty - the number the bundle carries.
+
+## Provenance of `27.0.0-devel-android-p84` (published 2026-12-24)
+
+https://github.com/keks2293/turnip-patches/releases/tag/27.0.0-devel-android-p84
+
+Tag `27.0.0-devel-android-p84` points at the commit that records this release; the tag and
+`trim-code-comments` were pushed to GitHub, and both assets were uploaded to that release. This
+is the 47-patch line on `7b0e7e5b942` plus `android/0902`: the 47 files of
+`patches/RELEASE-STACK.txt` (android-p82's 47 minus `0072`, plus `0093` and the 2026-12-23
+comment trim and UBWC gating) and the four Bionic/NDK cross-build edits.
+
+`0072` was dropped after the end-of-command-buffer clean census over the 115 Vulkan-Samples
+(`results/vksamples/eocb-census.log`, `patches/dropped/README.md`): 808 clean command buffers
+of 3 193 skipped 1 069 CCU clean event writes, an upper bound of 0.245 ms over 29.65 s of
+40-frame benchmarks (0.0008%). `0093` was gated on the Linux p83 bytes
+(`results/test-p83-ship.log`): battery 27/30 identical to p82, cs-ID 8/8, 8/8, 9/9 default and
+9/9 natural flagged, sparse 94 EXACT / 0 MISMATCH, CTS 1 133 681 Pass / 0 Fail / 452
+NotSupported with no shared-case status change. No end-to-end speedup is claimed for `0093`
+(`results/vis-pool-rollover-0093.log`). The Vulkan-Samples 115-sample matrix on the five MR
+branches found no regression (`results/vksamples/summary-*.tsv`,
+`docs/vulkan-samples-matrix.md`).
+
+| field | value |
+|---|---|
+| library | `d07eea8d2a5898e8cc86f25ffdc2a1c4c2c726594f20e2bb95dcd631579f8a5d`, 10 152 848 bytes |
+| identity | Mesa `27.0.0-devel (git-1fa77c5ac8)`, base `7b0e7e5b942`, aarch64 + Bionic, KGSL |
+| line | branch `android-p84` @ `1fa77c5ac88e516886e6642620830d0f5337ff5f`, tree-diff sha256 `beda6318d574f96a5a39c042e1d5016deaf93763b7cfefcf30d7c90c5e44f080` (25 files) |
+| stack | 48 files; composed `trees/stacks/release-27.0.0-p84-android.txt` sha256 `b5645292a042ce92a5d7efc6f458cae9df3e0710d49591d6b65391ce5e632bfc`; committed `patches/stacks/android-p84.txt` sha256 `f4009fd3d0e1ab14b05874788c7d7ffc29f20e1f9d72738d6382e3486d1a3ecc` |
+| patch set | the 47 files of `patches/RELEASE-STACK.txt` sha256 `fe2b96ad0425a3fe4c9343927e429f45215623fae10c2dae0953681c902e62a5` + `android/0902` |
+| assets | `Turnip_27.0.0-devel_android-p84.zip` sha256 `55d8a77833295b882a5598fccd78ffd4d882427689e26a5c75948290f46b1a05` (2 972 123 bytes); `turnip-android-p84-source-bundle.tar.gz` sha256 `4cc8431490c4ed5d8e717de82df1c4632f6e8ffb114045cc8b98c914ed9dda00` (124 068 bytes) |
+
+`scripts/make-release.sh` re-applied all 48 staged files at the base with plain `git apply`,
+checked the re-applied tree against `--line android-p84` and printed the applied-diff hash
+above. `results/android-p84.log` records the build, the class checks (AArch64, Bionic, KGSL,
+`HMI` exported, `__system_property_get` and `__android_log_write` imported, no `GLIBC_*`, no
+`drmGetVersion`), and the bundle. The library was built once: the second rebuild check was
+dropped from the checklist on 2026-12-24, so no byte-identity claim is made. Not run: a device
+load, a Linux build of this exact 47-patch line, and fresh timings for `0093` on Android.
