@@ -69,4 +69,13 @@
 # artefact, no Linux build of this exact 47-patch line, no fresh timing for 0093 on Android.
 #
 # Published 2026-12-24 as https://github.com/keks2293/turnip-patches/releases/tag/27.0.0-devel-android-p84,
-# both assets uploaded under their staged names and sizes.
+# both assets uploaded under their staged names and sizes. Post-publish re-download into
+# /tmp/opencode/p84-verify: the zip comes back byte-identical (55d8a7783329...) and the
+# bundle too (4cc8431490c4...); the library inside the zip hashes to
+# d07eea8d2a5898e8cc86f25ffdc2a1c4c2c726594f20e2bb95dcd631579f8a5d (meta.json present, 556
+# bytes); `sha256sum -c SHA256SUMS-patches` passes on all 51 entries (48 patches + PATCHES.md,
+# INDEX.md, android-p84.txt); applying the 48 sorted `patches/0*.patch` files of the
+# downloaded bundle with plain `git apply` onto a clean 7b0e7e5b942 tree gives diff sha256
+# beda6318d574f96a5a39c042e1d5016deaf93763b7cfefcf30d7c90c5e44f080 and tree
+# a2c7aaabd5aa0563f1a93af787a69a85d33e27ee, identical to android-p84's tree - the downloadable
+# bytes reproduce the built tree.
