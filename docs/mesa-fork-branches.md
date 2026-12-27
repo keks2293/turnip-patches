@@ -185,7 +185,10 @@ Three results that are not branch regressions, each pinned down:
   clear-hoists and pipeline-draw-state** - the documented pre-existing
   `pInheritanceInfo=NULL` read behind an `NDEBUG`-removed assert
   (`results/device-2026-12-17-sec-inherit-upstream.log`). Not created and not
-  fixed by any branch.
+  fixed by any branch.  Correction (2026-12-27): NULL `pInheritanceInfo` on a
+  secondary is invalid usage (`VUID-vkBeginCommandBuffer-commandBuffer-00051`),
+  so the guard branch `rm/tu-sec-inherit-null` was deleted in the
+  fiction/overhead cleanup, not kept; record in `patches/dropped/README.md`.
 
 **a740-lrz-tile is the device evidence for the generic-clear MR.** Its three
 documented regression-gate cases (`stale-lrz-tiles`, `clear-load-load`,

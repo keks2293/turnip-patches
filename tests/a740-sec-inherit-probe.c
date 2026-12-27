@@ -1,18 +1,28 @@
-/* Does turnip accept a secondary command buffer begun without pInheritanceInfo?
+/* Robustness, informational: what does turnip do when a secondary command
+ * buffer is begun with pInheritanceInfo = NULL?
  *
- * The spec says pInheritanceInfo is optional, and "ignored" unless the
- * RENDER_PASS_CONTINUE bit is set:
- *   "If pInheritanceInfo is NULL, and flags does not contain
- *   VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT, the implementation MUST
- *   behave as if pInheritanceInfo was a pointer to a valid ... with null/0 values"
+ * CORRECTION (2026-12-27): an earlier revision of this header called the call
+ * legal and quoted a "MUST behave as if zeroed" spec sentence.  That sentence
+ * does not exist in the Specification (checked the VkCommandBufferBeginInfo,
+ * vkBeginCommandBuffer and VkCommandBufferInheritanceInfo pages, Vulkan 1.0
+ * and latest).  The call is INVALID USAGE:
+ * VUID-vkBeginCommandBuffer-commandBuffer-00051 (present since Vulkan 1.0):
+ *   "If commandBuffer is a secondary command buffer, the pInheritanceInfo
+ *    member of pBeginInfo must be a valid VkCommandBufferInheritanceInfo
+ *    structure."
+ * Per the repo rules this probe measures an invalid shape for information
+ * only; its result must never gate anything and is not a conformance verdict.
  *
  * tu_BeginCommandBuffer reads pInheritanceInfo->pipelineStatistics and
  * ->occlusionQueryEnable for every secondary, behind only
- * assert(pBeginInfo->pInheritanceInfo), which NDEBUG compiles out.  This probe
- * calls it with NULL on a device, with a SIGSEGV handler that names the faulting
- * module and symbol (dladdr) so the crash is attributed instead of asserted.
+ * assert(pBeginInfo->pInheritanceInfo), which NDEBUG compiles out, so a
+ * release build takes SIGSEGV on this invalid input.  RADV, ANV and nvk
+ * dereference unconditionally as well; v3dv only reads the pointer under
+ * RENDER_PASS_CONTINUE.  This probe calls it with NULL on a device, with a
+ * SIGSEGV handler that names the faulting module and symbol (dladdr) so the
+ * crash is attributed instead of asserted.
  *
- * rc 0  the call returned (and the probe then finished the secondary legally)
+ * rc 0  the call returned (and the probe then finished the secondary)
  * rc 1  the call returned VK_ERROR_* (a driver that rejects NULL, not a crash)
  * rc 139 the process faulted; the handler's line says where.
  */
