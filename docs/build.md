@@ -144,7 +144,7 @@ The driver ships three ways and they differ only in which extras go on top of th
 |---|---|---|---|
 | `ours` | none | glibc/MSM `.so`, the release line | `scripts/build-line.sh ours 68` |
 | `armada` | `patches/stacks/extras/armada.txt`: the three device-image patches | glibc/MSM `.so` with the image workarounds | `scripts/build-line.sh armada 68` |
-| `android` | `patches/stacks/extras/android.txt`: `android/0902` | Bionic/KGSL library | `scripts/build-line.sh android 68` |
+| `android` | none - `patches/stacks/extras/android.txt` is comments only since 2026-12-27 | Bionic/KGSL library | `scripts/build-line.sh android 68` |
 
 `scripts/stack-compose.sh <path>` prints the list - `patches/RELEASE-STACK.txt`, then the extras -
 and `build-line.sh` lays it onto a worktree of its own under `/var/home/armada/opencode/trees/`,
@@ -218,10 +218,11 @@ unpacked to that path; the container images `localhost/mesa-build-fedora44-wsi-g
 with `podman wait` before committing) and `localhost/mesa-build-fedora44-android-cross`
 (`podman build -f image-build/Containerfile.android-cross`) were rebuilt the same day.
 
-The path has been `patches/RELEASE-STACK.txt` + `android/0902` since 2026-12-07. Before that it
-also carried `0901` (the imported gralloc and AHB-UBWC work of Adreno-Tools-Drivers v40) and `0903`
-(the import checks written against it); no difference was seen on the device with them, so the
-artefact now contains no forked gralloc code, only upstream's AHB path. The files, the branches
+The path has been `patches/RELEASE-STACK.txt` alone since 2026-12-27; from 2026-12-07 to that
+date it was the release set plus `android/0902`, and before that it also carried `0901` (the
+imported gralloc and AHB-UBWC work of Adreno-Tools-Drivers v40) and `0903` (the import checks
+written against it); no difference was seen on the device with them, so the artefact now
+contains no forked gralloc code, only upstream's AHB path. The files, the branches
 `android-both*` and the tag `27.0.0-devel-android-p67` are kept as built, and what the import did
 to safety is recorded in `docs/a740-safety-review-2026-12-07.md`. Two artefacts of this path are
 published, `27.0.0-devel-android-p68` and `27.0.0-devel-android-p71`
@@ -234,10 +235,16 @@ git worktree add --detach ../trees/tp-p68 27.0.0-devel-p68
 cd ../trees/tp-p68 && scripts/build-line.sh android 68 --fresh
 ```
 
-`android/0902` is not part of that import and stays: four edits to upstream files that the Bionic
-cross build needs (`buffer_handle_t` as `void*` in the stub header, two casts, and skipping
-`-Werror=gnu-empty-initializer` on Android for NDK clang r29). It applies onto the base on its own, which
-`scripts/build-line.sh android --apply-only` re-checks.
+`android/0902` was that path's only extra until 2026-12-27: four edits to upstream files
+(`buffer_handle_t` as `void*` in the stub header, two casts, and skipping
+`-Werror=gnu-empty-initializer` on Android for NDK clang r29). It came off on 2026-12-27 after
+the claim was tested against this repo's toolchain and turned out to be a no-op: the warning
+does not exist in the NDK r29 clang 21 or in the container's clang 22 (both answer "unknown
+warning option"), the NDK r29 sysroot does not define `buffer_handle_t` at all, and the two
+cast files compile clean without the casts. A full build of the release stack without it: tree
+`ef1c9b3e8b`, `.so` `out/android-no0902/libvulkan_freedreno.so` (sha256 `f7b99469b832…`),
+2026-12-27. The record is `patches/dropped/README.md`; the file stays in git history for a
+build that uses the NDK's own clang.
 
 The meson edit became conditional on 2026-12-20 (the flag stays in `_trial_msvc` for every
 non-Android platform, matching upstream), and the composed line was rebuilt to prove the

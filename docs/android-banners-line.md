@@ -18,8 +18,8 @@ explicit lists onto that commit, not `patches/RELEASE-STACK.txt` plus extras:
 
 | stack | contents | what it is |
 |---|---|---|
-| [`../patches/stacks/android-banners-standard.txt`](../patches/stacks/android-banners-standard.txt) | `android/0902` | Banners Standard, i.e. upstream Mesa for an A740; the only addition is the NDK r29 cross-build fix this repository already carried |
-| [`../patches/stacks/android-banners-aio.txt`](../patches/stacks/android-banners-aio.txt) | `android/0902`, `android/0904` | the AIO recipe reduced to the one change that reaches an A740: the NIR 32-bit offset wrap |
+| [`../patches/stacks/android-banners-standard.txt`](../patches/stacks/android-banners-standard.txt) | (empty since 2026-12-27) | Banners Standard, i.e. upstream Mesa for an A740; its only addition, the NDK r29 cross-build fix `0902`, came off every stack on 2026-12-27 - a no-op for this repo's toolchain (`patches/dropped/README.md`) - leaving bare upstream at this base |
+| [`../patches/stacks/android-banners-aio.txt`](../patches/stacks/android-banners-aio.txt) | `android/0904` | the AIO recipe reduced to the one change that reaches an A740: the NIR 32-bit offset wrap (`0902` came off on 2026-12-27, as above) |
 
 Build entry point, already able to take any patches-relative list:
 

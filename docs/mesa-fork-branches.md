@@ -631,7 +631,7 @@ candidates; only the sparse fixes above and the NIR wrap are ours.
 | `rm/freedreno-a8xx-gen8` | the 11-commit gen8 stack, then A825/A850 entries, shared-mem and double-threadsize follow-ups | GPL-3.0 distribution / authorship; also carries `HACK:` commits that are not upstream material |
 | `rm/freedreno-winnative` | mesh-shader emulation, wave32 subgroups, three A8xx hang fixes, DD shuffle broadcast | GPL-3.0 |
 | `rm/freedreno-a710-720` | A710/A720/A722 device entries and the UBWC gralloc detection | GPL-3.0; coordinate with Vauzi-17 |
-| `rm/android-ndk-build-fixes` | `0902`, Bionic stub and NDK r29 cross-build fix (two commits: `buffer_handle_t` type, meson warning flag; and `0904` = `rm/nir-offset-wrap` in the Android AIO stack) | Android-only, out of Mesa's scope; keep local. `rm/android-ndk-build-fixes` is cut from `7b0e7e5b942` for the 0902 build fix; 0904 is carried as the Linux-side `rm/nir-offset-wrap` branch (same hunk). |
+| `rm/android-ndk-build-fixes` | `0902`, Bionic stub and NDK r29 cross-build fix (two commits: `buffer_handle_t` type, meson warning flag; and `0904` = `rm/nir-offset-wrap` in the Android AIO stack) | Android-only, out of Mesa's scope. The 0902 part came off the repo's stacks on 2026-12-27 - a no-op for the distro-clang toolchain, record: `patches/dropped/README.md` - the branch is kept as history only. 0904 lives on as the Linux-side `rm/nir-offset-wrap` branch (same hunk), the first item of the MR queue. |
 
 Dependency order inside the A8xx work: `0001 -> 0002`, then `0003`, `0004`, `0005`,
 and the shuffle fix after `0002` (`make_shuffle_mixed` builds on the half-subgroup

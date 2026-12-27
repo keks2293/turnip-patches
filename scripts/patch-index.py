@@ -227,7 +227,7 @@ def apply_facts(targets, prefixes, mesa, base):
     """key -> (applies_standalone, the last patch of `prefixes_for_key` that was needed).
 
     The name, not a count: `prefixes_for_key` is per target, because a file of one stack can
-    need a prefix from another (patches/android/0902 needs patches/android/0901)."""
+    need a prefix from another; the mechanism is per target, not global."""
     def git(*args, **kw):
         return subprocess.run(["git", *args], cwd=mesa, capture_output=True, text=True, **kw)
 
@@ -423,10 +423,11 @@ def build(facts, lint, tested):
                  f"\n- `patches/armada/` ({len(image)}) - device-image patches, substituted into the"
                  "\n  mesa spec by `image-build/build.sh`, and the extras of the `armada` build path."
                  "\n  Not driver work, never in a bundle: `patches/PATCHES.md`."
-                 f"\n- `patches/android/` ({len(android)}) - the cross-build fixes the Bionic artefact"
-                 "\n  needs and a Linux build cannot compile at all: `-Dplatforms=android` is what pulls"
-                 "\n  in the gralloc and AHB code. The extras of the `android` path, never in a Linux"
-                 "\n  release: `docs/build.md`.")
+                 f"\n- `patches/android/` ({len(android)}) - `0904`, the NIR 32-bit offset wrap (the same"
+                 "\n  hunk as the Linux-side `rm/nir-offset-wrap`), carried by the Banners AIO stack."
+                 "\n  The NDK r29 cross-build fix `0902` came off on 2026-12-27 - a no-op for the"
+                 "\n  distro-clang toolchain this repo builds with, record:"
+                 "\n  `patches/dropped/README.md`. Details: `docs/build.md`.")
     lines.append(f"- `patches/external/` ({len(external)} `.patch` files, plus the python editors"
                  "\n  that shipped with them) - verbatim copies of another project's patches, kept so"
                  "\n  an import can be re-diffed against its source. No recipe here applies them:"
@@ -563,7 +564,9 @@ def build(facts, lint, tested):
               "- `0901` and `0903` were the imported Adreno-Tools gralloc/AHB work and its import",
               "  checks. They were built into `27.0.0-devel-android-p67` and withdrawn from the",
               "  recipes on 2026-12-07: no measured difference (docs/a740-safety-review-2026-12-07.md).",
-              "  `patches/android/0902`, which is upstream cross-build fixes only, stays.",
+              "  `patches/android/0902`, the NDK r29 cross-build fix that stayed with them, came off",
+              "  every stack on 2026-12-27: a no-op for the distro-clang toolchain",
+              "  (patches/dropped/README.md).",
               "- The 2026-12-19 audit retired 16 files to `patches/dropped/`: 0011, 0012, 0015, 0016,",
               "  0017, 0023 and 0061 from the release set, and 0034, 0038, 0040, 0042, 0045, 0046,",
               "  0052, 0065 and 0070 from the candidates. A second pass the same day dropped 0008,",
@@ -592,9 +595,11 @@ def build(facts, lint, tested):
               "`patches/android/` is a third series, numbered `09NN`: it belongs to the Android "
               "artefact of `scripts/build-line.sh android`, its order comes from "
               "`patches/stacks/extras/android.txt`, and no Linux release or source bundle contains "
-              "it. `0902` is all that path adds beyond the release set since `0901` (the imported "
-              "gralloc and AHB work) and `0903` (its import checks) were dropped on 2026-12-07; both "
-              "stay in the git history, with the branches and the tag built from them.",
+              "it. The path adds nothing beyond the release set since 2026-12-27, when `0902` came "
+              "off - a no-op for the distro-clang toolchain, record in `patches/dropped/README.md` "
+              "- after `0901` (the imported gralloc and AHB work) and `0903` (its import checks) "
+              "were dropped on 2026-12-07; all three stay in the git history, with the branches and "
+              "the tags built from them.",
               "",
               "## Applying the set", "",
               "Sorted file name order is the release order, and the release order is what a bundle"

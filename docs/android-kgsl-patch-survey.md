@@ -11,7 +11,7 @@ that move did not need a KGSL patch either.
 
 Pin for every comparison below: Mesa `adb5358d556`, the base of the p80 line. Our release set is
 the 54 files of [`../patches/RELEASE-STACK.txt`](../patches/RELEASE-STACK.txt); the Android extras
-are `patches/android/0902` only ([`../patches/stacks/extras/android.txt`](../patches/stacks/extras/android.txt)).
+are `patches/android/0902` only ([`../patches/stacks/extras/android.txt`](../patches/stacks/extras/android.txt)) - 0902 came off that path on 2026-12-27, a no-op for this repo's toolchain (`patches/dropped/README.md`); the survey describes the repo as of its date.
 The external files were read from their repositories on the date above, the Mesa files from
 GitLab at the pin. No local Mesa tree, compiler, or Android device was available, so nothing
 below is a build or a device result.

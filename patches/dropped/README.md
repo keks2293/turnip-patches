@@ -32,6 +32,39 @@ false premise nor an overhead).
 | `0079-turnip-draw-state-shader-groups.patch` - the cheaper form of 0078: a link-time 9-bit mask of the program-owned groups, no deferred header, for the one entry that is a program property. | The premise is only a seventh true: of the four absent-shader-stage entries, `tu_pipeline.cc:2074-2090` installs real state for TCS/TES/GS (`empty_tcs`/`empty_tes`/`empty_gs`), so only GROUP_ID 6 is empty. -0.87%/-0.93% of frame dwords, GPU inside the spread, **+40.3 ns CPU per draw-and-bind** (10/10 rounds). False premise plus CPU cost. Evidence: `results/draw-state-shader-groups-0079.log`. |
 | sec-inherit NULL guard - never a file here; the mesa branch `rm/tu-sec-inherit-null` (`36a3e1f44ae`, deleted 2026-12-27) wrapped `tu_BeginCommandBuffer`'s `pInheritanceInfo->pipelineStatistics`/`->occlusionQueryEnable` reads in `if (pBeginInfo->pInheritanceInfo)` so a release build would not SIGSEGV on a NULL. | The premise was a fabricated spec sentence ("MUST behave as if zeroed") that does not exist in the Specification on any version checked; the real rule is `VUID-vkBeginCommandBuffer-commandBuffer-00051` (present since Vulkan 1.0): a secondary's `pInheritanceInfo` must be a valid structure, so NULL on a secondary is invalid usage. Per the repo rule that is hardening against an invalid shape, never a conformance fix, and dEQP never exercises that input. The guard itself was correct and harmless (CTS `api.command_buffers.*` 131 cases, statuses identical to the baseline); the change is trivial to redo. Probe `tests/a740-sec-inherit-probe.c` stays, relabeled informational. |
 
+## Deleted 2026-12-27: a build fix that is a no-op for this repo's toolchain (1, from git history)
+
+`android/0902-android-ndk-r29-cross-build.patch` - four edits to upstream files that the
+Adreno-Tools v40 recipe's `apply_android_ndk_fixes()` carries for the NDK's own clang:
+`buffer_handle_t` as `void*` in the stub header, two pointer casts (`u_gralloc_fallback.c`,
+`vk_android.c`), and skipping `-Werror=gnu-empty-initializer` on Android in meson. It was the
+only extra of the `android` build path from 2026-12-07, and the banners Standard/AIO stacks
+carried it as well.
+
+Why it is out: this repo does not build with the NDK's clang - the NDK ships it x86_64-only
+and FEX does not work inside podman (image-build/Containerfile.android-cross) - but with the
+container's aarch64 clang 22 against the NDK r29 sysroot, and against that toolchain all four
+edits are no-ops. The `gnu-empty-initializer` warning does not exist in either compiler (NDK
+r29 clang 21 and clang 22 both answer "unknown warning option", and an unknown `-Werror=` flag
+is accepted silently and diagnoses nothing); the NDK r29 sysroot does not define
+`buffer_handle_t` at all, so the stub header has nothing to conflict with; and the two cast
+files compile clean without the casts. The external advice that came with the question ("switch
+to `-Dc_std=c23`") fixes a warning that no compiler here has.
+
+Evidence, 2026-12-27: full Bionic build of `patches/RELEASE-STACK.txt` (47 patches) on
+`7b0e7e5b942` without 0902 - `scripts/build-turnip-android.sh`, tree `ef1c9b3e8b`, all 697
+ninja targets, `.so` `out/android-no0902/libvulkan_freedreno.so` sha256
+`f7b99469b83252a97edf37af3eacbc59abc69b69fe2251fae569cf9588361fbe`, identity checks passed
+(aarch64, no GLIBC symbols, KGSL path). The three source files 0902 edits are byte-identical
+at the Banners base `cad5ef5553b`, so the same argument covers the banners stacks; its meson
+hunk only disables a warning flag neither compiler has. 0902 came off `extras/android.txt`,
+`android-banners-aio.txt` and `android-banners-standard.txt` (the last is now empty: Standard
+at that base is bare upstream).
+
+The file stays recoverable from git history for a build that uses the NDK's own clang; the
+number is not reused. Published artefacts (the p67-p84 android rounds) were built with it and
+are untouched; their per-release stack files still list it and rebuild from their tags.
+
 ## Dropped after measurement: `0072` (2026-12-23)
 
 | patch | why it was dropped |

@@ -20,10 +20,11 @@ column: this table is a map, not a summary.
 - `patches/armada/` (4) - device-image patches, substituted into the
   mesa spec by `image-build/build.sh`, and the extras of the `armada` build path.
   Not driver work, never in a bundle: `patches/PATCHES.md`.
-- `patches/android/` (2) - the cross-build fixes the Bionic artefact
-  needs and a Linux build cannot compile at all: `-Dplatforms=android` is what pulls
-  in the gralloc and AHB code. The extras of the `android` path, never in a Linux
-  release: `docs/build.md`.
+- `patches/android/` (1) - `0904`, the NIR 32-bit offset wrap (the same
+  hunk as the Linux-side `rm/nir-offset-wrap`), carried by the Banners AIO stack.
+  The NDK r29 cross-build fix `0902` came off on 2026-12-27 - a no-op for the
+  distro-clang toolchain this repo builds with, record:
+  `patches/dropped/README.md`. Details: `docs/build.md`.
 - `patches/external/` (11 `.patch` files, plus the python editors
   that shipped with them) - verbatim copies of another project's patches, kept so
   an import can be re-diffed against its source. No recipe here applies them:
@@ -140,7 +141,6 @@ A waiting file is a change an upstream MR carries too; the stack waits for that 
 
 | patch | what it does | applies onto the base | line it was written against | evidence |
 |---|---|---|---|---|
-| **0902-android-ndk-r29-cross-build** | android: build fixes for the NDK r29 cross build | yes | the current line; — | `scripts/build-line.sh` `docs/a740-safety-review-2026-12-07.md` |
 | **0904-nir-keep-32-bit-offset-wrap** | nir/lower_explicit_io: keep the 32-bit offset wrap with offset_shift | yes | the current line; — | — |
 
 One file is all the Android path adds beyond the release set, so it is tabulated here rather than in a document of its own: the recipe, and the checks that decide whether a library is an Android driver, are in `docs/build.md`.
@@ -175,7 +175,9 @@ gap is a decision:
 - `0901` and `0903` were the imported Adreno-Tools gralloc/AHB work and its import
   checks. They were built into `27.0.0-devel-android-p67` and withdrawn from the
   recipes on 2026-12-07: no measured difference (docs/a740-safety-review-2026-12-07.md).
-  `patches/android/0902`, which is upstream cross-build fixes only, stays.
+  `patches/android/0902`, the NDK r29 cross-build fix that stayed with them, came off
+  every stack on 2026-12-27: a no-op for the distro-clang toolchain
+  (patches/dropped/README.md).
 - The 2026-12-19 audit retired 16 files to `patches/dropped/`: 0011, 0012, 0015, 0016,
   0017, 0023 and 0061 from the release set, and 0034, 0038, 0040, 0042, 0045, 0046,
   0052, 0065 and 0070 from the candidates. A second pass the same day dropped 0008,
@@ -201,7 +203,7 @@ gap is a decision:
 `0028-`, `0029-` and `0031-` each name two diagnostic files - because nothing orders
 them and no release contains them.
 
-`patches/android/` is a third series, numbered `09NN`: it belongs to the Android artefact of `scripts/build-line.sh android`, its order comes from `patches/stacks/extras/android.txt`, and no Linux release or source bundle contains it. `0902` is all that path adds beyond the release set since `0901` (the imported gralloc and AHB work) and `0903` (its import checks) were dropped on 2026-12-07; both stay in the git history, with the branches and the tag built from them.
+`patches/android/` is a third series, numbered `09NN`: it belongs to the Android artefact of `scripts/build-line.sh android`, its order comes from `patches/stacks/extras/android.txt`, and no Linux release or source bundle contains it. The path adds nothing beyond the release set since 2026-12-27, when `0902` came off - a no-op for the distro-clang toolchain, record in `patches/dropped/README.md` - after `0901` (the imported gralloc and AHB work) and `0903` (its import checks) were dropped on 2026-12-07; all three stay in the git history, with the branches and the tags built from them.
 
 ## Applying the set
 

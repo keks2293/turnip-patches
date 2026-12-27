@@ -1,7 +1,10 @@
-# The `android` path: the release set plus the cross-build fixes for the Bionic/NDK r29 build.
-# 0902 edits upstream files only and applies onto adb5358d556 on its own (git apply --check,
-# 2026-12-07); without it the cross build does not compile.
+# The `android` path: the release set and nothing else.
+# The NDK r29 cross-build fix (`android/0902`) came off this path on 2026-12-27: all four of
+# its edits are no-ops for the toolchain this repo builds with (the container's aarch64 clang
+# against the NDK r29 sysroot - image-build/Containerfile.android-cross).  Verified by a full
+# build of the release stack without it: tree ef1c9b3e8b, out/android-no0902, 2026-12-27.
+# The record and the evidence are in patches/dropped/README.md; the file stays recoverable
+# from git history for a build that uses the NDK's own clang.
 # The imported gralloc/AHB-UBWC work (0901) and its follow-up checks (0903) are out of this
 # path since 2026-12-07: no difference on the device, and the artefact then carries no forked
 # gralloc code, only upstream's AHB path.  Both files stay in git history.
-android/0902-android-ndk-r29-cross-build.patch

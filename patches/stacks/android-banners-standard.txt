@@ -8,9 +8,11 @@
 #     already in Mesa's 00-turnip-defaults.conf at this commit;
 #   * the two KGSL fixes their README lists (zero-timeout poll, syncobj merge) went upstream in
 #     MR 44838 on 2026-10-08 and are in this base.
-# What remains for this artefact class is the NDK r29 cross-build fix this repository already
-# carries, verified to apply at cad5ef5 on 2026-12-13 (results/android-banners-line.log).
+# What remained for this artefact class was the NDK r29 cross-build fix this repository
+# carried.  That fix came off every stack on 2026-12-27 - a no-op for the distro-clang
+# toolchain this repo builds with, record in patches/dropped/README.md - so this stack is
+# now empty: Banners Standard at cad5ef5553b is bare upstream Mesa, and building it means
+# building the base with no stack entries.
 #
 # Build: BASE=cad5ef5553b scripts/build-turnip-android.sh \
 #          patches/stacks/android-banners-standard.txt banners-standard
-android/0902-android-ndk-r29-cross-build.patch

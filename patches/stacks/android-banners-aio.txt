@@ -19,8 +19,13 @@
 #     2026-12-07 after a device round showed no difference.
 #   * a8xx_gen8.patch, a825_entry.py, a850.py, apply_a710-720.py, a8xx_no_double_threadsize.py,
 #     mr46926, mr46551 - other chips (A8xx, A850, A710/A720/A722, A6xx).
+#   * android/0902 (NDK r29 cross-build fixes) - off every stack on 2026-12-27: all four edits
+#     are no-ops for the distro-clang toolchain this repo builds with (the warning does not
+#     exist in the NDK r29 clang 21 or in clang 22, the r29 sysroot does not define
+#     buffer_handle_t, the two cast files compile clean without them).  The three source files
+#     it edits are byte-identical at this base and at the base the removal was verified on
+#     (7b0e7e5b942), so the argument covers this stack too.  Record: patches/dropped/README.md.
 #
 # Build: BASE=cad5ef5553b scripts/build-turnip-android.sh \
 #          patches/stacks/android-banners-aio.txt banners-aio
-android/0902-android-ndk-r29-cross-build.patch
 android/0904-nir-keep-32-bit-offset-wrap.patch
