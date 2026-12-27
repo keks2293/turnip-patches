@@ -84,7 +84,10 @@ can.
 `patches/candidate/0030-turnip-profiled-small-rp.patch` lets `PROFILED` and
 `PROFILED_IMM` tune small render passes without requiring the separate
 `tune_small` flag. Default bandwidth behaviour is unchanged. This is opt-in for
-users who already select a profiled algorithm.
+users who already select a profiled algorithm.  The patch file was deleted
+2026-12-27 in the fiction/overhead cleanup (+10.46% CPU p5 on its own target
+shape, tuner direction closed); the idea and the rejection are recorded in
+`patches/dropped/README.md`.
 
 Verification (`results/bench-0030-small-rp.log`, four alternating rounds):
 

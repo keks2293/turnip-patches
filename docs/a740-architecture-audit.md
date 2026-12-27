@@ -87,6 +87,8 @@ probe in `docs/a740-small-rp-autotune.md` shows that `profiled` / `profiled_imm`
 plus `tune_small` capture about -4.5% GPU p5 on `cmdbuf` while leaving
 `secondary` and `clear` at sysmem.
 
-No semantic driver change was made by this audit. The follow-up is the narrow
+No semantic driver change was made by this audit. The follow-up was the narrow
 opt-in autotuner change in `patches/candidate/0030-turnip-profiled-small-rp.patch`, with
-CTS and deterministic A/B; no game/Wine run or FPS claim is implied.
+CTS and deterministic A/B; no game/Wine run or FPS claim is implied.  That
+candidate was deleted 2026-12-27 (+10.46% CPU p5 on its own target shape, tuner
+direction closed); record in `patches/dropped/README.md`.

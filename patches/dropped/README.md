@@ -12,6 +12,26 @@ headers. Their numbers are not reused.
 Kept: the files of `patches/RELEASE-STACK.txt` and the candidates in
 `patches/candidate/` (the counts in the paragraphs below are as of that audit).
 
+## Deleted 2026-12-27: false premise or measured overhead (4, no files kept)
+
+A cleanup pass on the user's direction: a patch whose premise turned out to
+be false, or whose measured cost outweighs its benefit, is deleted instead of
+kept as a record file.  The idea and the reason for the rejection are this
+section.  The three patch files remain recoverable from this repository's git
+history (`git log --diff-filter=D -- patches/candidate/`); their numbers are
+not reused, as everywhere here.  Kept in `patches/candidate/`: `0033` (an
+honest packet-side win with no measured cost), `0076` (measured win, in the
+upstream MR queue) and `0088` (zero-cost memo whose effect is consistent but
+under the harness noise floor - not a result by the house rule, but neither a
+false premise nor an overhead).
+
+| idea | why it is bad |
+|---|---|
+| `0030-turnip-profiled-small-rp.patch` - make `PROFILED`/`PROFILED_IMM` imply `tune_small`, so repeated tiny renderpasses get a learned decision without an explicit flag. | Measured on its own target shape: -4.65% GPU p5 but **+10.46% CPU p5** on repeated tiny clears (4/4 rounds), reachable only behind `TU_AUTOTUNE_ALGO=profiled` - the autotuner direction is closed. The estimator-side fix for the same decisions ships as `0059`/`0060`, and the profiled lock was rejected on its own numbers (audit 12.18). Evidence: `results/bench-0030-small-rp.log`; the idea also lives in `docs/a740-small-rp-autotune.md`. |
+| `0078-turnip-draw-state-noop-groups.patch` - skip `CP_SET_DRAW_STATE` entries whose group the table already has disabled (7 of 30 per full reload), -6.10%/-6.53% of frame dwords. | **+108 ns CPU per draw-and-bind** to save dwords on a stream nobody is bottlenecked on; GPU time unchanged inside the same-side spread (+26 ns at 1080p, -521 ns at 4K). The header's own verdict: "it buys a stream nobody is bottlenecked on by spending CPU". Measured overhead. Evidence: `results/draw-state-noop-0078.log`. |
+| `0079-turnip-draw-state-shader-groups.patch` - the cheaper form of 0078: a link-time 9-bit mask of the program-owned groups, no deferred header, for the one entry that is a program property. | The premise is only a seventh true: of the four absent-shader-stage entries, `tu_pipeline.cc:2074-2090` installs real state for TCS/TES/GS (`empty_tcs`/`empty_tes`/`empty_gs`), so only GROUP_ID 6 is empty. -0.87%/-0.93% of frame dwords, GPU inside the spread, **+40.3 ns CPU per draw-and-bind** (10/10 rounds). False premise plus CPU cost. Evidence: `results/draw-state-shader-groups-0079.log`. |
+| sec-inherit NULL guard - never a file here; the mesa branch `rm/tu-sec-inherit-null` (`36a3e1f44ae`, deleted 2026-12-27) wrapped `tu_BeginCommandBuffer`'s `pInheritanceInfo->pipelineStatistics`/`->occlusionQueryEnable` reads in `if (pBeginInfo->pInheritanceInfo)` so a release build would not SIGSEGV on a NULL. | The premise was a fabricated spec sentence ("MUST behave as if zeroed") that does not exist in the Specification on any version checked; the real rule is `VUID-vkBeginCommandBuffer-commandBuffer-00051` (present since Vulkan 1.0): a secondary's `pInheritanceInfo` must be a valid structure, so NULL on a secondary is invalid usage. Per the repo rule that is hardening against an invalid shape, never a conformance fix, and dEQP never exercises that input. The guard itself was correct and harmless (CTS `api.command_buffers.*` 131 cases, statuses identical to the baseline); the change is trivial to redo. Probe `tests/a740-sec-inherit-probe.c` stays, relabeled informational. |
+
 ## Dropped after measurement: `0072` (2026-12-23)
 
 | patch | why it was dropped |
