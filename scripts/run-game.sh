@@ -50,6 +50,16 @@ RUN_LEN="${2:-}"
 # deterministic window is the menu camera, which pans by itself and needs no input.
 # Teardown is DX12-only (D3D12/, amd_ags_x64.dll), i.e. the same vkd3d-proton path as RE4.
 #
+# Teardown trap (2026-12-28): the game rewrites its own options.xml
+# (pfx/drive_c/users/steamuser/AppData/Local/Teardown/options.xml) on every exit,
+# including a D3D12 adapter probe result.  Under memory pressure the probe fails
+# ("Failed to found any suitable GPU adapter" in the game's log.txt) and the file is
+# saved with d3d12support=0 gfxapi=0; every later launch then runs the OpenGL path on
+# the *system* Mesa (VK_DRIVER_FILES does not apply to GL), renders nothing and burns
+# the run in a C0000005 storm while the proton log still shows a healthy vkd3d init.
+# Repair: set both values back to 1, or the series measures a crashed GL session.
+# The game's own log is pfx/.../AppData/Local/Teardown/log.txt ("Graphics API:" line).
+#
 #   GAME=teardown scripts/run-game.sh icd 150   # Teardown on an explicit driver
 #
 # The table is what the menu is built from, so a game is offered only if it can actually be

@@ -1,0 +1,42 @@
+# date: 2026-12-28T10:19:03+08:00
+# VK_DRIVER_FILES=/var/home/armada/opencode/out/p84/freedreno_icd.hostout.json
+# DRIRC_CONFIGDIR=<unset>
+# MANGOHUD=1
+# MANGOHUD_CONFIG=autostart_log,log_interval=100,log_duration=140,output_folder=/tmp/opencode/mangologs,ram,vram
+# devices (name | sparseResidencyImage2D):
+#   Turnip Adreno (TM) 740  | false
+# ---
+ProtonFixes[1916840] INFO: Running protonfixes on "cachyos-11.0-20261005-slr", build at 2026-10-04 20:17:01+00:00.
+ProtonFixes[1916840] INFO: Running checks
+ProtonFixes[1916840] INFO: All checks successful
+ProtonFixes[1916840] INFO: Using early stage global defaults for UNKNOWN (1167630)
+ProtonFixes[1916840] INFO: No early stage global protonfix found for UNKNOWN (1167630)
+[2026-12-28 10:19:03.950] [MANGOHUD] [info] [cpu.cpp:636] hwmon: using input: /sys/class/hwmon/hwmon19/temp1_input
+Proton: Error while copying to "/var/home/armada/Games/Heroic/Prefixes/teardown1167630/pfx/drive_c/windows/system32/DriverStore/FileRepository/igd_faux.inf_1/igdext64.dll": No such file or directory
+ProtonFixes[1916840] INFO: Setting up FSR4 version default.
+ProtonFixes[1916840] INFO: Automatic FSR4 upgrade enabled.
+ProtonFixes[1916840] INFO: Running protonfixes on "cachyos-11.0-20261005-slr", build at 2026-10-04 20:17:01+00:00.
+ProtonFixes[1916840] INFO: Running checks
+ProtonFixes[1916840] INFO: All checks successful
+ProtonFixes[1916840] INFO: Using main stage global defaults for UNKNOWN (1167630)
+ProtonFixes[1916840] INFO: No main stage global protonfix found for UNKNOWN (1167630)
+Traceback (most recent call last):
+  File "/usr/share/steam/compatibilitytools.d/proton-cachyos-11.0-arm64/proton", line 2574, in <module>
+    g_session.run_proc([g_proton.wineserver_bin, "-w"])
+    ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/share/steam/compatibilitytools.d/proton-cachyos-11.0-arm64/proton", line 2464, in run_proc
+    return subprocess.call(args, env=local_env, stderr=self.log_file, stdout=self.log_file)
+           ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib64/python3.14/subprocess.py", line 398, in call
+    return p.wait(timeout=timeout)
+           ~~~~~~^^^^^^^^^^^^^^^^^
+  File "/usr/lib64/python3.14/subprocess.py", line 1279, in wait
+    return self._wait(timeout=timeout)
+           ~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "/usr/lib64/python3.14/subprocess.py", line 2084, in _wait
+    (pid, sts) = self._try_wait(0)
+                 ~~~~~~~~~~~~~~^^^
+  File "/usr/lib64/python3.14/subprocess.py", line 2042, in _try_wait
+    (pid, sts) = os.waitpid(self.pid, wait_flags)
+                 ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^
+KeyboardInterrupt
