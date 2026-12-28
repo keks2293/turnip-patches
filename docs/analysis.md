@@ -3178,3 +3178,107 @@ still decides it, tiles are still kept, `is_mutable` is still set there and UBWC
 is still decided per format by `format_list_ubwc_possible()`. What changes on
 A750 is only which lists arrive there, and they arrive in the direction gen3
 models: one storage description for the whole set, stated in the descriptor.
+
+## 21.14. The armada rule under the Specification (2026-12-28/29): the +47 is not spec-legal without a list, and where it comes back from
+
+### 21.14.1 What was measured
+
+The armada rule (package `0011-tu-z-mutable-ubwc.patch`, `TU_Z_MUTABLE=2`,
+adapted from Vauzi-17/710's `30-tu-z-mutable.py`; in `trees/abl-drop` as the
+PROBE v2 overlay) keeps mutable images tiled with UBWC on. Mario, Cap Kingdom,
+uncapped: 102.8 -> 148-151 FPS (+47), RD `BUF_INFO` UBWC 0 -> 549. The
+drop-one-out campaign (`/tmp/opencode/abl/results.csv`) ran the full stack
+plus the rule at 149.27 FPS median; the four drops that applied all landed at
+150.5-152.1, so the rule carries the win, not any single stack patch.
+
+### 21.14.2 The spec text
+
+- `VUID-VkImageViewCreateInfo-image-01761`: for a mutable image created
+  without `VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT`, every view
+  format must be compatible with the creation format per the Format
+  Compatibility Classes.
+- Format Compatibility Classes (chapters/formats.html, Table 9): uncompressed
+  formats are compatible when they have the same bits per texel block and
+  both or neither are alpha formats; compressed formats when only the numeric
+  format differs; depth/stencil only with themselves. The chapter states the
+  consequence for views: they "have the same mapping between texel coordinates
+  and memory locations ... only the interpretation of the bit pattern
+  changing".
+- A mutable image without a list means "compatible with everything" in its
+  class, and creation cannot be refused (the mesa!47479 model).
+
+### 21.14.3 Why the rule is not spec-legal on A740
+
+The 32-bit class of a no-list R8G8B8A8 image contains B8G8R8A8_* (swap WXYZ)
+next to R8G8B8A8_* (swap WZYX). Tiled storage drops the swap, so a legal BGRA
+view of an RGBA-tiled image reads red as blue - the rule's own comment
+concedes this. The "BGRA-type stays tiled, RGBA-type goes linear" split has no
+spec basis: both views are legal and which one the app uses is not knowable
+at creation time.
+
+UBWC on top: `fd6_ubwc_compat_mode()` gives the class members different
+types (R8G8B8A8_* vs B8G8R8A8_*; A8B8G8R8, B10G11R11, E5B9G9R9 answer
+UNKNOWN_COMPAT; R32 and R16G16 have their own). A740 cannot reinterpret UBWC
+through MUTABLEEN (broken B<->R order, section 2). The spec says nothing about
+UBWC - it is proprietary - so this half is driver-internal correctness rather
+than a VU violation. Both halves together: no-list UBWC must stay off, which
+is what stock does.
+
+The PROBE v2 overlay had two broken remains on top of that:
+`if (false && ubwc_enabled)` meant UBWC was never disabled, and
+`no_list_unswapped` was computed after `fmt_list` had been reassigned to the
+synthesized compatibility class, so it was always false - no demotion for any
+base except the R8G8/R16 one. The +47 numbers above belong to that build, not
+to any legal configuration.
+
+### 21.14.4 The 64-bit and BC question, resolved
+
+Section 21.12 measured no-list R16G16B16A16/R32G32 and BC7 as tiled, while
+`tu6_format_list_swaps_are_uniform()` rejects a mixed channel count - which
+read like a contradiction between the model and the final code. It is not.
+Every member of the synthesized 8-byte and BC7 classes has swap WZYX, whose
+enum value is 0, and `tu6_format_list_has_swaps()` treats 0 as "no swap".
+The class answers "nothing to disagree about", so `swaps_are_uniform()` is
+never consulted. The channel-count and swizzle checks fire only when the
+class contains a non-WZYX member - the 32-bit class through B8G8R8A8 (WXYZ),
+the 16-bit one through A1B5G5R5 (WXYZ) - and those demote, as measured.
+`results/test-0014-ship.log`: NL[R16G16B16A16_FLOAT], NL[R32G32_FLOAT] and
+NL[BC7_UNORM] all `SUCCESS -> tiled OK`, roundtrips 0 bytes differing; the
+suite total is 94 EXACT / 0 MISMATCH. Model and code agree.
+
+### 21.14.5 What changed
+
+- `trees/abl-drop`: `tu_image.cc` reverted to the `release-27.0.0-p84` tip.
+  The working tree is dirty against the campaign HEAD; the rule survives only
+  in the campaign artifacts (`/tmp/opencode/abl/`).
+- `armada/packages/armada-turnip`: `0011`/`0012` removed; the spec track
+  imported as `0029`-`0036` (format-patch of the p84 commits
+  `6957f0a3af6`..`fe4e9a3bd93`, author rusmitkov, `Assisted-by: LLM`; the
+  `FD6_UBWC_B8G8R8A8_INT` commit comes from `rm/tu-ubwc-compat`). Application
+  verified with `git apply` on the package base `3cab3758c7c`: the eight
+  alone, and the full 24-patch package sequence, all OK. Not verified: the
+  package build (not run) and any device re-measurement.
+- `0012`'s copy-format tracking is dead without `0011`: the spec gate keeps
+  UBWC only when the whole list shares one `fd6_ubwc_compat_type`, so every
+  view decodes the same encoding, and the mixed-type lists `0012` was built
+  for (DXVK typeless RGBA16 rendered as FLOAT) lose UBWC at the gate - there
+  is no UBWC copy left to track.
+- The image Mesa package (`packages/mesa`, base 26.3.1) still carries its own
+  copies of `0011`/`0012`; not fixed - the 26.3.1 tarball is not local, so an
+  import was not verified against that base.
+
+### 21.14.6 Where the +47 comes back from
+
+Legally, only through the application declaring its view set: Eden issue
+#826, the PresentManager without `VkImageFormatListCreateInfo`. On the spec
+stack with an honest list on A740:
+
+- a single-format or uniform-swap list keeps tiling (`swaps_are_uniform()`
+  passes) and keeps UBWC when all members share one `fd6_ubwc_compat_type`
+  (`tu6_mutable_format_list_ubwc_compatible()`);
+- the widest legal spelling {R8G8B8A8, B8G8R8A8} demotes to linear with UBWC
+  off - one layout cannot describe both views.
+
+So the win returns to the extent Eden declares what it actually views. Not
+measured: no Eden build with a format list was run against the spec stack;
+the +47 belongs to the non-spec overlay and cannot be quoted for it.

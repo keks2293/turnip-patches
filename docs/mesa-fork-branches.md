@@ -20,6 +20,7 @@ below; do not pursue !47454.
 | `rm/tu-sparse-unbind` | 2: `tu: do not report an address for a NULL buffer binding`, `tu: handle a NULL image binding without swapchain info` | A740 probe `rc=139 -> 0`, both with and without `VK_EXT_device_address_binding_report`; `dEQP-VK.sparse_resources.*` 6332 Pass / 0 Fail / 13070 NotSupported; `dEQP-VK.memory.binding.*` 6444 / 0 / 13294 | **local-only, not an MR**: both calls are invalid usage (`01030` + `memory-parameter` for buffers, `01045` + `01632` for images), and no real client passes a NULL binding; the guards stay in the release/Android stack |
 | `rm/tu-sparse-residency` | 1: `tu: keep sparse residency self-consistent` | `dEQP-VK.sparse_resources.*` 2144 -> 6332 Pass, 0 Fail both arms; curated 953-case list unchanged; A740 probes byte-identical | **superseded**: mesa!47454 (changes requested) is replaced by mesa!47479. The gate lift stands; the layout change, the create refusal and the query refusal were rejected. The branch stays only as the record; the local stack's `0004`/`0051` were rewritten to the !47479 model on 2026-12-16 |
 | `rm/nir-offset-wrap` | 1: `nir/lower_explicit_io: keep the 32-bit offset wrap with offset_shift` | A740 (Turnip, 2026-12-19, Mesa `7b0e7e5b942`): `a740-offset-wrap-probe` landed **0/64** wrapped stores on the 44-line and **64/64** with exact values and no stray writes on the patched build (`out/nir-offset-wrap-v1`, `git-18228c871e`, so sha `0a7654f6`); full probe battery matched the 44-line (format-list red byte-identical to recorded upstream). Original Adreno 840/LOF numbers are K11MCH1's report. | MR-ready candidate (device A/B + battery green, no competing MR found). This restores a de-facto wrapped-offset behaviour the driver had before `offset_shift`; by SPIR-V rules dropping the OOB store was allowed, so frame it as behaviour restoration, not a conformance fix. |
+| `rm/tu-format-list-tiling` | 7: predicate move, uniform-swap tiling, NV12 UBWC-only, single-channel swap, no-list compat class, format-independence naming, base-as-list-member | A740 deterministic suite 94 EXACT / 0 MISMATCH (`results/test-0014-ship.log`); `a740-format-list-base` AGREES/EXACT on the branch vs `layout DIFFERS` + 1536/2048 words on upstream (`results/device-2026-12-17-format-list-base-*.log`); host gate table (`results/fmt-list-base-gate-table.log`); spec audit 2026-12-29 (`docs/analysis.md` 21.14) | No MR yet. The track's eight patches (these seven plus `rm/tu-ubwc-compat`'s `FD6_UBWC_B8G8R8A8_INT`) are imported into `armada/packages/armada-turnip` as `0029`-`0036`; the non-spec `TU_Z_MUTABLE` rule is retired there. The no-list tiled+UBWC win (+47 FPS, Mario) is not spec-reachable on A740; it returns only via application format lists (Eden #826). |
 
 Pushed 2026-12-13; the sparse branches were rewritten on 2026-12-14 to trim
 the commit messages and the authored code comments (functional code unchanged).
@@ -944,3 +945,20 @@ no KGSL changes.
 | `rm/tu-sparse-residency` | `c32170a6c69` | `5374b1ce817` |
 | `rm/tu-sparse-unbind` | `27edf507520` | `27edf507520` |
 | `rm/tu-ubwc-compat` | `3cc3bfeb70d` | `f57172de869` |
+
+## The spec audit of the armada rule and the package import (2026-12-29)
+
+The audit (`docs/analysis.md` 21.14) retired the non-spec `TU_Z_MUTABLE`
+rule from the working trees: `trees/abl-drop`'s `tu_image.cc` is back to the
+`release-27.0.0-p84` tip (working tree dirty against the campaign HEAD), and
+`armada/packages/armada-turnip` dropped `0011`/`0012` in favour of the spec
+track imported as `0029`-`0036` - format-patch of the p84 commits
+`6957f0a3af6`..`fe4e9a3bd93`, the eight patches applied with `git apply` to
+the package base `3cab3758c7c` both alone and inside the full 24-patch
+package sequence, all OK. The package build and a device re-measurement were
+not run; `packages/mesa` (26.3.1) still carries its own `0011`/`0012` copies
+and needs the same treatment once the tarball base is verified. The
+64-bit/BC no-list question is resolved: every member of those synthesized
+classes carries swap WZYX (enum value 0), `tu6_format_list_has_swaps()`
+answers false, and `swaps_are_uniform()` is never consulted - model and code
+agree with the 94 EXACT / 0 MISMATCH suite.
