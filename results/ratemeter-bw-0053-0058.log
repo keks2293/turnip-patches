@@ -109,8 +109,10 @@ Not measured: the vk.imgbw family (needs -llc-size/-exec-size bounds and about
 
 Re-verified after squashing
 ---------------------------
-  The MR branch is one commit now, e1c1ab5f6ba, built as
-  out/minimal-bw-squashed (libvulkan_freedreno.so sha256 796a9bedb98b...); only
+  The MR branch is one commit now, a008cd86b77 (message amended from
+  e1c1ab5f6ba, tree unchanged at 9d15cde2294), built as
+  out/minimal-bw-squashed (libvulkan_freedreno.so sha256 796a9bedb98b..., its
+  identity git-e1c1ab5f6b from before the amend); only
   the code comments and the commit split changed against 356d3907a4e.  A full
   vk.prim sweep on it at 680 MHz reproduces the flagged rows of the four-commit
   build - 0.97 / 0.49 / 0.49 / 0.16 / 0.15 / 0.49 / 0.11 - so the prim numbers

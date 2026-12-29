@@ -86,10 +86,20 @@ Squashed for the MR and re-verified
 -----------------------------------
   2026-12-29 later the same day.  The MR branch is now one commit:
 
-    e1c1ab5f6ba  tu: charge GMEM for tile replay and credit only on-chip reads
+    a008cd86b77  tu: charge GMEM for tile replay and credit only on-chip reads
+                 tree 9d15cde2294dd8e9bb2a6e3486d0a925e51bf714
                  out/minimal-bw-squashed, libvulkan_freedreno.so sha256 796a9bedb98b...
                  diff 6 files, +171/-21 (was +221/-21 over four commits: the long
                  code comments were cut, the reasoning lives in the commit message)
+
+  Amended once since.  The gpu-ratemeter sentence of the commit message now
+  spells the result out - 22 of 180 vk.prim rows with the unit and the values
+  behind the ratio, the other 158 rows and the -2.0% worst of them, and the
+  median of 0 over the flat families.  Only the message changed: tree
+  9d15cde2294 is the one built as out/minimal-bw-squashed under e1c1ab5f6ba, so
+  the binary and its baked identity git-e1c1ab5f6b are what everything here
+  measured, while the branch head is a008cd86b77.  Pushed with
+  --force-with-lease.
 
   The code is byte-for-byte the behaviour of 356d3907a4e (only comments and the
   commit split changed).  Checked, GPU pinned to 680 MHz, alternating order:
