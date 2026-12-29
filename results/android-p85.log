@@ -1,0 +1,78 @@
+# Android/Bionic artefact of the 47-patch line: 27.0.0-devel-android-p85 (2026-12-29)
+#
+# Why: the audit batch after p84. Against android-p84 (the 47 release patches + android/0902
+# on 7b0e7e5b942), the stack drops android/0902 (a no-op for the NDK r29 / container clang
+# toolchain, dropped 2026-12-27, patches/dropped/README.md), exports the single tu_is_r8g8()
+# predicate from tu_formats.cc instead of keeping a second static copy in tu_image.cc (0004),
+# removes measurement numbers and Mesa-version history from code comments in 0007/0089/0090
+# and the fast-path reachability wording in 0073, adds the R32-view paragraph to 0010, and
+# adds or fixes the evidence sections in 0010/0036/0048/0062/0068/0073/0092, 0011's function
+# name, 0012's quotes and the 0022/0066/0074 citations.  The code change is 0004 only; the
+# comment edits in 0007/0073/0089/0090 are comment text only.  The patches were re-exported
+# against the audited line (rm/release-stack-7b0e7e5b942-p84 @ 7c88496a45e).  The Linux build
+# and gates of this exact audited line were not re-run; the audit notes list what was
+# measured and what remains a probe (0014, gpu-ratemeter pricing).  No device run.
+#
+# Not executed on a device: no Bionic runtime and no Android attached to the build host.
+# The release notes say so.
+#
+# Stack: `patches/stacks/android-p85.txt`, 47 entries = the 47 of `patches/RELEASE-STACK.txt`
+# plus patches/stacks/extras/android.txt (comments only since 2026-12-27).  Composed by
+# `BASE=7b0e7e5b942 scripts/build-line.sh android 85`; the composed list hashes to
+# 68706da1c76ad2c9333d465aa2793e2fe83a9bff9373d41a959685eab7d3e9f8, the committed snapshot
+# (comments included) to f1e80c54d925e4c84cdfaf03a1c8ce9e163dce59a98976fdb3631d9167e4e759, and
+# both list the same 47 files entry-for-entry.  The 47-file patch set RELEASE-STACK.txt hashes
+# to 6822a3d0049f721d47e6b36fdb60d3f692e9d4c10cf993861fef5639fd8c5c48.
+#
+# Tree: worktree trees/android-release-27.0.0-p85-android at
+# a56314d457f0737305dd55d96715dad88713d914 (branch android-p85), base 7b0e7e5b942; tree
+# 96ff0446e17711ab48f8be2909ada911ec50ebf2; tree-diff sha256
+# 49b9cf18f679aca439570b068eb218fd9c6d1ddb2c5a81a714bec63f21f7f692 over 21 files.
+#
+# Build: `BASE=7b0e7e5b942 scripts/build-line.sh android 85 --fresh`, container
+# mesa-build-fedora44-android-cross; container clang (not the NDK's), Bionic,
+# -Dfreedreno-kmds=kgsl, -Dplatforms=android, -Dandroid-stub=true, not stripped, compile
+# target API 35 = -Dplatform-sdk-version 35 (/tmp/opencode/build-android-p85.log).
+#
+# Library: out/android-p85/libvulkan_freedreno.so, 10 152 544 bytes, sha256
+# 81c2506022d28097d41338200a2bc51443f81c502f322a230787b702126c2e50, identity baked as
+# Mesa 27.0.0-devel (git-a56314d457).  Built once; no second reproducibility build is made
+# for this artefact (the rebuild check was dropped from the checklist on 2026-12-24), so no
+# byte-identity claim is made.
+#
+# Class checks: the in-container set (the build reported "built: android api 35, kgsl, HMI
+# exported, git-a56314d457") and host-side with scripts/elf-undefined-symbols.py: HMI
+# DEF OBJECT; __system_property_get and __android_log_write UND FUNC; drmGetVersion and
+# vk_icdGetInstanceProcAddr absent; 0 GLIBC_*; 2 179 dynamic symbols, 2 178 undefined (the
+# same symbol set as p84); kgsl-3d0 and the git sha baked in; ELF64 AArch64, Android NDK r29
+# sysroot, NEEDED libhardware/liblog/libnativewindow/libsync/libm/libz/libc++_shared/libdl/libc.
+#
+# Bundle: staged by `scripts/make-release.sh ... android-p85 --stack patches/stacks/android-p85.txt
+# --line android-p85 --android` into /var/home/armada/opencode/release-staging/android-p85: the
+# 47 files re-applied with plain `git apply` onto a detached branch at 7b0e7e5b942, applied-diff
+# sha256 49b9cf18f679aca439570b068eb218fd9c6d1ddb2c5a81a714bec63f21f7f692 - the same number as
+# the tree diff above - and --line reported the same tree, so "these patches rebuild this
+# library" is checked, not asserted.  Assets:
+#   Turnip_27.0.0-devel_android-p85.zip      sha256 504a727a535162e2da2f9b1ceb622be0281481a24c5bbabb09bcd76b126615c6
+#                                            (2 972 029 bytes; libvulkan_freedreno.so + meta.json,
+#                                            meta says A7xx Android, Bionic/KGSL, Vulkan 1.4,
+#                                            not executed on a device)
+#   turnip-android-p85-source-bundle.tar.gz  sha256 395f091e6bcef5cfbf22ca15491233e7739bf684453cc31bb882a1157944367c
+#                                            (124 031 bytes)
+#
+# Against the published android-p84: same base 7b0e7e5b942 and the same 47 patches, without
+# android/0902, with the audit fixes above.  Not measured: nothing at all on a device for this
+# artefact, no Linux build or gates of this exact audited 47-patch line, and the 0014
+# no-list tiled probe is still unwritten.
+#
+# Published 2026-12-29 as https://github.com/keks2293/turnip-patches/releases/tag/27.0.0-devel-android-p85,
+# both assets uploaded under their staged names and sizes.  Post-publish re-download into
+# /tmp/opencode/p85-verify: the zip comes back byte-identical (504a727a5351...) and the
+# bundle too (395f091e6bce...); the library inside the zip hashes to
+# 81c2506022d28097d41338200a2bc51443f81c502f322a230787b702126c2e50 (meta.json present, 556
+# bytes); `sha256sum -c SHA256SUMS-patches` passes on all 50 entries (47 patches + PATCHES.md,
+# INDEX.md, android-p85.txt); applying the 47 sorted `patches/0*.patch` files of the
+# downloaded bundle with plain `git apply` onto a clean 7b0e7e5b942 tree gives diff sha256
+# 49b9cf18f679aca439570b068eb218fd9c6d1ddb2c5a81a714bec63f21f7f692 and tree
+# 96ff0446e17711ab48f8be2909ada911ec50ebf2, identical to android-p85's tree - the downloadable
+# bytes reproduce the built tree.
