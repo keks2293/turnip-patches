@@ -106,3 +106,13 @@ Also recorded while doing this
 
 Not measured: the vk.imgbw family (needs -llc-size/-exec-size bounds and about
 15 min per round) and vk.pix full suite; no device and no other GPU were run.
+
+Re-verified after squashing
+---------------------------
+  The MR branch is one commit now, e1c1ab5f6ba, built as
+  out/minimal-bw-squashed (libvulkan_freedreno.so sha256 796a9bedb98b...); only
+  the code comments and the commit split changed against 356d3907a4e.  A full
+  vk.prim sweep on it at 680 MHz reproduces the flagged rows of the four-commit
+  build - 0.97 / 0.49 / 0.49 / 0.16 / 0.15 / 0.49 / 0.11 - so the prim numbers
+  above are the squashed commit's as well.  Raw log:
+  /tmp/opencode/prim-squashed.log.

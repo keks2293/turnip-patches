@@ -10,7 +10,8 @@ Arms
 ----
   base   upstream/main 44a9ebbe9aaeace0453740a28a2db275d8d0604d (unpatched),
          out/upstream-base, libvulkan_freedreno.so sha256 4fd1c0c3c987...
-  cand   branch minimal-bw-upstream 356d3907a4e (4 commits on 44a9ebbe9aa),
+  cand   branch tu-autotune-gmem-traffic 356d3907a4e (4 commits on 44a9ebbe9aa,
+         renamed from minimal-bw-upstream, squashed to e1c1ab5f6ba below),
          tree a7078e418ff96ff230b3f286a0b1181c21b8dde5 (6 files),
          out/minimal-bw-upstream, libvulkan_freedreno.so sha256 3fe47017c563...
   glmark2  2023.01 (Fedora 44 package glmark2 + glmark2-common), run as
@@ -80,6 +81,28 @@ Full 12-scene suite, 5 interleaved rounds (duration 2.0 s per scene)
   sweeps.  With default flags autotune makes no bandwidth-model decision in
   any of these scenes (see next section); the four patches only feed the
   estimator and add one uint32 accumulation per draw.
+
+Squashed for the MR and re-verified
+-----------------------------------
+  2026-12-29 later the same day.  The MR branch is now one commit:
+
+    e1c1ab5f6ba  tu: charge GMEM for tile replay and credit only on-chip reads
+                 out/minimal-bw-squashed, libvulkan_freedreno.so sha256 796a9bedb98b...
+                 diff 6 files, +171/-21 (was +221/-21 over four commits: the long
+                 code comments were cut, the reasoning lives in the commit message)
+
+  The code is byte-for-byte the behaviour of 356d3907a4e (only comments and the
+  commit split changed).  Checked, GPU pinned to 680 MHz, alternating order:
+
+    glmark2 ideas   base  821 848 843
+                    4-commit  986 1015 957   1014 1035 975
+                    squashed  944 1001 951   1017 1030 962
+    vk.prim (full sweep, squashed): the 22 flagged rows carry the same values as
+    the 4-commit build, 0.97 / 0.49 / 0.49 / 0.16 / 0.15 / 0.49 / 0.11, and the
+    same rows in the base build stay 0.23 / 0.11 / 0.04.
+
+  The release stack keeps the four separate patches; only the MR branch is
+  squashed.  Branch pushed to the fork with --force-with-lease.
 
 Where the estimator actually decides (debug ICD, TU_AUTOTUNE_DEBUG_LOG_*)
 -------------------------------------------------------------------------
