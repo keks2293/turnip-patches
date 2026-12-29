@@ -1,0 +1,55 @@
+glmark2 through Zink: the four-patch bandwidth-model series on upstream main
+===========================================================================
+
+2026-12-29.  Why: on the 47-patch p84 line glmark2's ideas scene ran ~25-30%
+faster with 0056/0058 enabled and the 12-scene score was flat; isolate the
+four-patch bandwidth-model series (0053, 0056, 0057, 0058) on current
+upstream main.  No other patch from the release stack is present.
+
+Arms
+----
+  base   upstream/main 44a9ebbe9aaeace0453740a28a2db275d8d0604d (unpatched),
+         out/upstream-base, libvulkan_freedreno.so sha256 4fd1c0c3c987...
+  cand   branch minimal-bw-upstream 356d3907a4e (4 commits on 44a9ebbe9aa),
+         tree a7078e418ff96ff230b3f286a0b1181c21b8dde5 (6 files),
+         out/minimal-bw-upstream, libvulkan_freedreno.so sha256 3fe47017c563...
+  glmark2  2023.01 (Fedora 44 package glmark2 + glmark2-common), run as
+         `MESA_LOADER_DRIVER_OVERRIDE=zink VK_DRIVER_FILES=<icd>
+          glmark2 --data-path ... -b <scene>:duration=2.0 --off-screen`
+         against Turnip (GL_RENDERER: zink Vulkan 1.4(Turnip Adreno (TM) 740)).
+         GPU clock pinned to 680 MHz (scripts/gpu-clock-pin.sh), gpu-clock-wrap
+         reported below_top_pct=0.00 for the scored runs.  Not a native
+         freedreno gallium run: that driver does not load Turnip.
+
+Focused scene: ideas (4 interleaved rounds, duration 2.0 s each)
+---------------------------------------------------------------
+  arm                                  FPS (4 runs)              median
+  upstream base                        779 777 829 799            789
+  cand default (0056+0058 on)          1005 971 993 981           987   +25.1%
+  cand tile_replay only (no_rmw_coalesce) 899 995 1039 985       990   +25.5%
+  cand rmw_coalesce only (no_tile_replay) 996 1038 1036 967      1016   +28.8%
+  cand both defaults off               857 805 771 817            811   +2.8%
+  (env: TU_AUTOTUNE_FLAGS=no_tile_replay / no_rmw_coalesce; each default
+  alone reaches the same mode choice, both off returns to the base range.)
+
+Full 12-scene suite (3 interleaved rounds, duration 2.0 s per scene)
+-------------------------------------------------------------------
+  scene         base median   cand median   delta
+  buffer           923           919        -0.4%
+  build           6314          5900        -6.6%
+  bump            6330          6646        +5.0%
+  ideas            849          1011       +19.1%
+  jellyfish       4609          4772        +3.5%
+  loop            5533          6077        +9.8%
+  refract          719           719        +0.0%
+  shading         5538          5824        +5.2%
+  shadow          3963          3712        -6.3%
+  terrain          428           420        -1.9%
+  texture         5660          5873        +3.8%
+  conditionals    5844          5763        -1.4%
+  glmark2 Score   3919          3985        +1.7%
+
+  Per-scene spread is a few percent (e.g. build base 5915..6475, cand
+  5576..6601); only ideas is consistently outside the spread in the focused
+  4-round run (+25-29%).  Score is effectively flat (+1.7%).  No device,
+  no Linux-wide gate, no other app was measured for this series.
