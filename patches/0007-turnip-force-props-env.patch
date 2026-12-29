@@ -16,7 +16,7 @@ variable.
 Relations: none - touches only diagnostics, does not affect format
 lists.
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-29): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
@@ -29,7 +29,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above 
  #include "util/cache_ops.h"
  #include "util/disk_cache.h"
  #include "util/driconf.h"
-@@ -1713,6 +1715,100 @@ static const VkQueueFamilyProperties tu_sparse_queue_family_properties = {
+@@ -1713,6 +1715,98 @@ static const VkQueueFamilyProperties tu_sparse_queue_family_properties = {
     .minImageTransferGranularity = { 1, 1, 1 },
  };
  
@@ -84,9 +84,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above 
 +      bool found = false;
 +
 +      /* Quirks are bitfields in info->quirks, their address cannot be
-+       * taken, so they live outside the props table. In Mesa 26 the same
-+       * flags lived in props: cs_lock_unlock_quirk and
-+       * r8g8_faulty_fast_clear_quirk; in Mesa 27 these are QCTDD quirks. */
++       * taken, so they live outside the props table. */
 +      if (!strcmp(item, "QCTDD08407086_cs_lock_unlock")) {
 +         info->quirks.QCTDD08407086_cs_lock_unlock = true;
 +         found = true;
@@ -130,7 +128,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above 
  VkResult
  tu_physical_device_init(struct tu_physical_device *device,
                          struct tu_instance *instance)
-@@ -1727,9 +1823,11 @@ tu_physical_device_init(struct tu_physical_device *device,
+@@ -1727,9 +1821,11 @@ tu_physical_device_init(struct tu_physical_device *device,
                                 device->dev_id.chip_id, device->dev_id.gpu_id);
     }
  

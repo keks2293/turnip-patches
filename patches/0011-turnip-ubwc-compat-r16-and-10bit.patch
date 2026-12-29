@@ -6,7 +6,7 @@ compression.  Add rows for the R16 variants (UNORM, SNORM, UINT, SINT and
 FLOAT) and for R10G10B10A2_UNORM and R10G10B10A2_UINT, the two packed-10-bit
 formats with tiled entries.  Gate the new rows on
 ubwc_unorm_snorm_int_compatible so older chips keep them UNKNOWN.  R8 and
-3-component formats remain blocked by tu6_ubwc_possible(), not by this
+3-component formats remain blocked by ubwc_possible(), not by this
 table.
 
 Assisted-by: LLM
@@ -67,7 +67,7 @@ working around the text corruption bug from 0f770caa232, "Disable
 8bpp_ubwc on a6xx gen2"), and the measurement confirms it - the
 nonmemreq of a lone R8_UNORM equals the linear one. R32G32B32_* as well:
 the blob has no 3-component rows and no ceiling shows in the
-measurements. These groups are blocked by tu6_ubwc_possible(), not by
+measurements. These groups are blocked by ubwc_possible(), not by
 the gate, and editing the rule does not fix them.
 
 The format name in the switch. The obvious name is wrong, and it cost

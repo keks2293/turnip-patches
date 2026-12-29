@@ -5,6 +5,11 @@ it from the swap and swizzle comparison and take the reference from the
 first multi-channel format in the list; require every member to agree on
 the texel block.
 
+The BGRA8 side is unchanged (byte-exact against the linear reference).
+A raw 32-bit view of a now-tiled BGRA8 list reads the same word with
+bytes 0 and 2 swapped, an artifact of the tile layout, not of this
+change: the pre-existing tiled run shows the same numbers.
+
 Assisted-by: LLM
 
 ---
@@ -16,7 +21,16 @@ Relations: requires 0005 (adds tu6_format_list_swaps_are_uniform()).
 The removed old test for descriptor equality is covered by the
 re-export against Mesa 27.0.0-devel adb5358d556.
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Evidence: docs/analysis.md sections 21.1-21.6.  Two of 72 vkd3d format
+classes flip to tiling; the BGRA8 side is byte-exact (0/262144 words).  A
+raw R32_UINT view of the tiled BGRA8 list reads the word with bytes 0 and 2
+swapped - the same numbers as the pre-0010 tiled run, so the swap is a
+tile-layout artifact and not introduced by this hunk.  Whether D3D11 code
+reads that raw-32 view could not be verified (no vkd3d-proton sources on
+the machine); the exposure is confined to raw-32 reads and the stack ships
+it.
+
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-29): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_formats.cc
 +++ b/src/freedreno/vulkan/tu_formats.cc

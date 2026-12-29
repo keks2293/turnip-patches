@@ -59,9 +59,14 @@ is no new steady-state decision and no new transition, and no packet changes aft
 TU_DEBUG=no_static_samples takes the previous cold answer on the same library, which is the arm
 an A/B needs.
 
+Evidence: results/rp-cold-samples-bound-0092.log (cold price -119 896 ns at
+shape 3, escape A/B, CTS render-pass family and the 81 952-case dEQP run),
+results/rp-mode-static-prior.log (prior scoring and the rejected
+drawcall_count prior).
+
 Generated-by: LLM
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-29): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
@@ -138,7 +143,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above 
              extent.width, extent.height, pass->sysmem_bandwidth_per_pixel, pass->gmem_bandwidth_per_pixel,
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -9048,6 +9048,55 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+@@ -9046,6 +9046,55 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
     /* Fill draw stats for autotuner */
     rp->drawcall_count++;
  

@@ -82,14 +82,14 @@ The number 128 came up earlier in the discussion — it is not in the code.
 
 ### Coverage of `TU_FORCE_PROPS`
 
-`tu_force_props()` (`tu_device.cc:1717`) can override 12 flags:
+`tu_force_props()` (`tu_device.cc:1737`) can override 12 flags:
 
 ```
 load_shader_consts_via_preamble, load_inline_uniforms_via_preamble_ldgk,
 has_generic_clear, has_gmem_vpc_attr_buf, ubwc_all_formats_compatible,
 has_compliant_dp4acc, has_persistent_counter, has_abs_bin_mask,
-ubwc_coherency_quirk, cs_lock_unlock_quirk, enable_tp_ubwc_flag_hint,
-r8g8_faulty_fast_clear_quirk
+ubwc_coherency_quirk, QCTDD08407086_cs_lock_unlock, enable_tp_ubwc_flag_hint,
+QCTDD12766770_r8g8_fc_alignment
 ```
 
 plus `TU_MAX_DRAW_STATES` (a number) separately. Every hit writes

@@ -18,6 +18,12 @@ the region loop and once tear down afterwards instead of repeating setup and
 teardown per region.  The unaligned-store flush is still performed before the
 single setup and at most once per command.
 
+One ordering change: handle_buffer_unaligned_store() is evaluated in a pre-pass
+over every region, so when any region is unaligned the cache flush and WFI are
+emitted before the single setup instead of immediately before the first
+unaligned region's copy.  The flush still runs at most once per command, and
+after_buffer_unaligned_buffer_store() still runs once at the end.
+
 In the stream: the five setup register writes go 16->1 per command.
 
 Priced on A740 at the dominant 680 MHz against the p66 release library,

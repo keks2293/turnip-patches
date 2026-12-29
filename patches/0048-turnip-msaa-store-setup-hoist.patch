@@ -20,6 +20,28 @@ layers.  The split is limited to a simple multi-layer single-plane store;
 FDM patchpoints, conditional stores and separate stencil planes keep the
 original per-layer sequence.
 
+Measured: tests/a740-msaa-store-bench (4-layer 4x MSAA R8 array, 13x11
+unaligned render area, TU_DEBUG=gmem,unaligned_store), ABBA under the clock
+rule.  Against its own base (out/gmem-alloc-base): gpu_ns median 20 572 ->
+12 135 ns (-41.01%), 4 of 4 paired clock-clean rounds ahead; 8 of 8 candidate
+rounds in 12 083..12 135 ns.  On the p61 shipping line (out/tile-end-drop-wfi
+vs out/msaa-store-0048): 20 052 -> 11 614 ns (-42.08%), 5 of 5 paired rounds
+ahead.  The first run (2026-11-30) was bimodal at 12 or 26-36 us per round and
+is kept in results/bench-0048-msaa-store.log.  The -42% is the slow unaligned
+multi-layer MSAA store path in isolation, not a frame and not FPS.  Stream:
+CACHE_INVALIDATE7 7->4, CP_WAIT_FOR_IDLE 13->10, CP_REG_TO_SCRATCH 8->2,
+CP_SCRATCH_TO_REG 12->3, RB_CNTL 5->2, GRAS_SC_BIN_CNTL 5->2, RB_BUFFER_CNTL
+6->3, CCU_CLEAN_COLOR 8->5; destination buffer info, LRZ buffer info, source
+texture and CP_DRAW_INDX_OFFSET stay per layer (4/4).  Gates: byte-identical
+MSAA probe hash 7eccacea860c9703 (bad_bytes=0 both arms); curated CTS (953
+cases) 572 Pass / 0 Fail / 381 NotSupported, 0 case differences against
+baseline; MSAA-focused CTS (492 cases) 76 / 0 / 416, 0 differences; many-tile
+store->load gate 12/12 PASS, 0 mismatches; neutral non-MSAA control +260 ns
+inside its 6 718 ns floor.
+
+Evidence: results/bench-0048-reprice.log, results/bench-0048-msaa-store.log,
+results/rd-0048-counts.log, results/cts-0048-targeted.log
+
 Source base: dc235840b19deb87d6a718fe8625c11d6dec86b6 (a740-opt, no 0009).
 
 Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.

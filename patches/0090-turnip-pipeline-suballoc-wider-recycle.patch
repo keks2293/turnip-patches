@@ -77,21 +77,21 @@ base minmax; a pinned-clock rp-bench frame pair -104 ns against a 1 927 ns floor
 Source base: fc650e50e8 (release-27.0.0-p78 line, includes 0087).  Built as
 git-3e33565a3.  Evidence: results/pipe-suballoc-cache-0090.log
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-29): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -3218,6 +3218,23 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+@@ -3216,6 +3216,23 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
                                            TU_BO_ALLOC_ALLOW_DUMP |
                                            TU_BO_ALLOC_INTERNAL_RESOURCE),
        "pipeline_suballoc");
 +   /* Recycle more than one BO in this pool.  Every pipeline's command blob and
-+    * every shader binary is carved out of it - about 3.8 KiB of demand per
-+    * pipeline - so a client that creates and destroys pipelines runs through a
-+    * 128 KiB object roughly every 34 pipelines, and with a single recycled BO it
-+    * pays a new GEM object (24 us of ioctls and mapping for a 128 KiB one) every
-+    * time it does.  The budget bounds what a client that never destroys anything
-+    * can have retained: at most this many objects of this pool's default size.
++    * every shader binary is carved out of it, so a client that creates and
++    * destroys pipelines runs through its default-size objects quickly, and with
++    * a single recycled BO it pays a new GEM object (allocation and mapping)
++    * every time it does.  The budget bounds what a client that never destroys
++    * anything can have retained: at most this many objects of this pool's
++    * default size.
 +    */
 +   {
 +      /* Scoped: the path below has goto statements that jump over this. */

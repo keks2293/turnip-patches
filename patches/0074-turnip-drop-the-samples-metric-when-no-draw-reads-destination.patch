@@ -49,13 +49,18 @@ an identity that blends in only some instances that would move the average a lat
 blended instance reads, which is a claim this does not make.  One instance with a
 destination read puts the counter back for all of them.
 
+The gate's own price is measured and small: shape 0, d8, 5 passes, paired
+median -1198 ns (-1.95% gpu), bootstrap 95% CI [-1406, -1094], against a
+416 ns same-arm spread at a pinned clock (results/samples-skip-rmw.log).
+Whether 1.95% of a 61 us frame means anything in a game is not claimed here.
+
 TU_DEBUG=no_samples_skip programs the counter for these passes as before.  The
 bandwidth log now also prints rmw_per_sample, which is the field the offline score
 of the gate's coverage needs and that the captured streams do not have.
 
 Generated-by: LLM
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-29): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
@@ -132,7 +137,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above 
  
           return mode;
        }
-@@ -2203,6 +2239,35 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+@@ -2206,6 +2242,35 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
           history.preempt_optimize.mark_as_latency_sensitive();
        }
     }

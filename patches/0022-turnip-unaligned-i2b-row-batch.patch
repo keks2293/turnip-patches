@@ -47,7 +47,7 @@ Validation so far:
     514 -> 259 over the whole probe, consistent with the 256-row
     unaligned-VA copy collapsing to one multi-row blit. See
     docs/a740-packet-count-evidence.md.
-  - Targeted CTS: 953-case subset passed with 0 failures; benchmark is -80% GPU / -64% CPU, stable in 4/4 rounds.
+  - Targeted CTS: 953-case subset passed with 0 failures; benchmark is -80% GPU / -64% CPU, stable in 4/4 rounds (results/bench-a740-candidates.log, default-i2b: gpu median -80.19%, cpu median-of-rounds -64.09%, 4/4; arms are the whole out/a740-opt-no0009 tree against out/ship-no0009 - workload-level isolation: the i2b workload only exercises this patch's path).
 
 Validation plan:
 

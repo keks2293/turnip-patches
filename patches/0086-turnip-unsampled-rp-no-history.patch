@@ -78,7 +78,7 @@ Evidence: results/autotune-unsampled-0086.log, results/cts-rp-0086.log
 Source base: d1d3dae9546 (release-27.0.0-p76).  Built as git-7338080d0f; the branch tip 1e840f3ee3
 differs from that commit in comment lines only.
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-29): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
@@ -150,7 +150,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above 
  tu_autotune::render_mode
  tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx,
                                rp_key_opt key_opt, uint32_t vsc_tile_count)
-@@ -2284,6 +2320,71 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+@@ -2287,6 +2323,71 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
     else
        key = cb_ctx.generate_rp_key(pass, framebuffer, cmd_buffer);
  

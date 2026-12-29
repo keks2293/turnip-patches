@@ -70,11 +70,11 @@ this object is created once per pipeline and destroyed with it.
 Evidence: results/pipe-create-no-bo-0089.log
 Source base: fc650e50e8 (release-27.0.0-p78).  Built as git-9f18eab229.
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-29): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -1414,10 +1414,25 @@ tu_build_pipeline_draw_state_block(struct tu_device *device,
+@@ -1414,10 +1414,23 @@ tu_build_pipeline_draw_state_block(struct tu_device *device,
  {
     /* header + 10 fixed entries + one entry per dynamic bit, 3 dwords per entry */
     const uint32_t bound = 1 + 3 * (10 + util_bitcount(pipeline->set_state_mask));
@@ -82,11 +82,9 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above 
 +   /* The block never reaches the GPU from here: it is host memory a bind copies into the
 +    * command stream.  So the builder only needs somewhere to emit into, and a grow-mode
 +    * command stream is the wrong place - it allocates a GEM object and maps it into the GPU
-+    * page table, which costs one GEM_NEW plus one VM_BIND per pipeline (the <=16K object
-+    * class measures 29.6 us here, 24.2 us of it tu_bo_init(), and taking the object away
-+    * takes 50 us off a pipeline creation) for bytes that are memcpy'd out and the object
-+    * finished again.  An external stream over this buffer emits the same dwords and owns
-+    * nothing. */
++    * page table, one GEM_NEW plus one VM_BIND per pipeline, for bytes that are memcpy'd
++    * out and the object finished again.  An external stream over this buffer emits the
++    * same dwords and owns nothing. */
 +   uint32_t buf[1 + 3 * (10 + TU_DYNAMIC_STATE_COUNT)];
 +   if (bound > ARRAY_SIZE(buf))
 +      return 0; /* a mask wider than the dynamic-state enum: keep the entry path */
@@ -101,7 +99,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above 
     tu_emit_draw_state_block(&cs, pipeline, pipeline->set_state_mask);
  
     if (tu_cs_get_status(&cs) == VK_SUCCESS) {
-@@ -1429,13 +1444,14 @@ tu_build_pipeline_draw_state_block(struct tu_device *device,
+@@ -1429,13 +1442,14 @@ tu_build_pipeline_draw_state_block(struct tu_device *device,
                                             dwords * sizeof(uint32_t), 8,
                                             VK_SYSTEM_ALLOCATION_SCOPE_OBJECT));
        if (block) {

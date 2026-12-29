@@ -40,7 +40,7 @@ list stays tiled, this one decides whether UBWC turns on at all (on gen2
 an incompatible list clears ubwc_enabled unconditionally).
 
 Why. The stock code keeps every _FLOAT out of fd6_ubwc_compat_mode(), and
-for R32_FLOAT it says outright «a630 blob allows these, but not a660».
+for R32_FLOAT it says outright "a630 blob allows these, but not a660".
 a660 is our gen2 family, so the decision is deliberate, not an oversight.
 But because of it, any format list in which _SFLOAT is mixed with
 integers fails tu6_mutable_format_list_ubwc_compatible() and loses

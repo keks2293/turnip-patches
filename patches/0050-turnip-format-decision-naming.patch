@@ -19,7 +19,7 @@ a mutable image is always tiled was also dropped: it is false for legal
 linear mutable images on parts where the property is true.  The
 descriptor already gates MUTABLEEN on tile_mode == TILE6_3.
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-29): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_formats.cc
 +++ b/src/freedreno/vulkan/tu_formats.cc
@@ -42,7 +42,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above 
                                       VkFormat vk_format)
 --- a/src/freedreno/vulkan/tu_formats.h
 +++ b/src/freedreno/vulkan/tu_formats.h
-@@ -45,6 +45,8 @@ bool tu6_format_list_swaps_are_uniform(
+@@ -47,6 +47,8 @@ bool tu6_format_list_swaps_are_uniform(
   */
  unsigned tu6_mutable_compat_class(VkFormat format, VkFormat *list, unsigned max);
  
@@ -53,7 +53,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above 
  
 --- a/src/freedreno/vulkan/tu_image.cc
 +++ b/src/freedreno/vulkan/tu_image.cc
-@@ -595,7 +595,8 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -588,7 +588,8 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
        }
        if (!tu6_mutable_format_list_ubwc_compatible(device->physical_device->info,
                                                     ubwc_list)) {
@@ -63,7 +63,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above 
  
           /* NV12's Y plane uses a compression scheme which does not support
            * reinterpretation, so this image must lose UBWC.  Only UBWC: the
-@@ -613,7 +614,7 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -606,7 +607,7 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
                    ubwc_list ? "present" : "missing");
              }
              ubwc_enabled = false;
@@ -72,7 +72,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above 
              if (ubwc_enabled) {
                 if (ubwc_list && ubwc_list->viewFormatCount == 2) {
                    perf_debug(
-@@ -646,6 +647,10 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -639,6 +640,10 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
                 force_linear_tile = true;
              }
           } else {

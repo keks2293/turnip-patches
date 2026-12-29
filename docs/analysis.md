@@ -3053,18 +3053,20 @@ class is genuinely undefined by the layout.
 **The layout detector.** `memreq` separates the layouts only when the image is
 not a multiple of the tile: tiled pads to the tile, linear pads rows. For BC
 at 500x500 both totals are equal (`0x40000`), so the authoritative detector is
-the sparse create: a linear image cannot be sparse (`tu_image_init()` refuses
-it, see 0004), so `SUCCESS` means tiled and `FEATURE_NOT_PRESENT` means
-linear. Both detectors agree with the model on all 8 probes, and all 8
-fill+readback roundtrips are byte-exact (0 bytes differ). The roundtrip needs
-0013: the fill is a `buffer->image` copy, and without the CCU clean its writes
-are not visible to the reader.
+the sparse create: a linear image cannot be sparse (the probe's sparse create
+returns `FEATURE_NOT_PRESENT`, probes E/F in `results/test-0014-ship.log`), so
+`SUCCESS` means tiled and `FEATURE_NOT_PRESENT` means linear. Both detectors
+agree with the model on all 8 probes, and all 8 fill+readback roundtrips are
+byte-exact (0 bytes differ). The roundtrip needs 0013: the fill is a
+`buffer->image` copy, and without the CCU clean its writes are not visible to
+the reader.
 
-**Agreement with the format query.** `tu_get_image_format_properties()`
-refuses sparse+mutable when `tu6_mutable_format_list_forces_linear()` says
-"linear", and it sees the same `NULL`. It now synthesizes the same class:
-8-bit and 64-bit pass, 4- and 2-byte do not. The sparse-create column of the
-probe is that agreement observed from the other side.
+**Format query (earlier export only).** The earlier export also had
+`tu_get_image_format_properties()` synthesize the same class to refuse
+sparse+mutable where the old sparse gate refused linear; that refusal was
+rejected in the mesa!47454 review and is absent from the shipped 0014, which
+only changes `tu_image_init()` (see its patch message). The sparse-create
+column of the probe was that earlier agreement observed from the other side.
 
 **The byte result.** Of the 3801 MiB "deposed" (that is how much of the
 4062 MiB the script could classify by format), **2201 MiB (57.9%) go back to

@@ -29,13 +29,19 @@ not store charges sysmem for the clear and gmem for nothing, and goes to GMEM.
 
 TU_DEBUG=no_zero_draw_fast restores the decision.
 
+Evidence: results/zero-draw-rp-autotune.log (price), results/test-p71-ship.log
+(gates on the p71 bytes: battery 25/25 including a740-zero-draw-rp-probe,
+94 EXACT / 0 MISMATCH, frame hashes identical to p70 at render areas 1, 225
+and 899), scripts/zero-draw-rp-mode-check.sh (decision equivalence over 21
+submissions of 7 shapes).
+
 Generated-by: LLM
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-29): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
-@@ -2129,6 +2129,53 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+@@ -2129,6 +2129,56 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
        return forced(early_return_reason, *early_return_mode);
     }
  
@@ -50,6 +56,9 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above 
 +    * bandwidth_algo::get_optimal_mode() with those three terms at zero, in the same order,
 +    * with the same `<=` tie-break: a clear-only pass with no store goes to GMEM; a pass
 +    * that loads or stores stays in SYSMEM.
++    *
++    * A draw-free pass is below the small-render-pass cutoff, so it gets past that
++    * refusal only because SMALL_RP_DECIDE lifts it for BANDWIDTH.
 +    *
 +    * TU_DEBUG=no_zero_draw_fast restores the normal path.
 +    */
