@@ -388,3 +388,12 @@ Modifier parsing (the eight cases, one short run each):
 
 Census: same, with TU_DBG_RM_HIST=1 and RP_CYCLES=200, grepped as "[RM]" without an
 anchor - the line is printed through mesa_logi and carries the "TU: info: " prefix.
+
+Addendum 2026-12-30: the units of k - what 2 MiB is worth in time on this GPU, and whether a
+chip's spec could supply it - is worked out in results/tile-replay-k-units.log.  Short
+version: at the render path's measured 21-23 GB/s the constant is 96 us per draw per extra
+tile, the cell that sets the upper bound of the window is charged 3.82 ms of it against a
+pass that takes 1.03 ms, and the per-draw cost of the replay it is named after measures 3 us
+at most.  It is a threshold in byte clothes, not a traffic figure, and no per-chip rate that
+a port could read exists in Mesa (the device table has gmem_size and tile limits, no
+bandwidth).

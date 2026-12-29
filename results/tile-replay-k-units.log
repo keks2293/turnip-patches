@@ -1,0 +1,123 @@
+What TILE_REPLAY_BANDWIDTH is worth in time, and whether a chip's spec can supply it
+=====================================================================================
+
+Question.  The charge added by 0053/0056 is 2 MiB per draw call per extra tile, a number in
+the model's own units (bytes) fitted on one a740 inside a 3.0x window (1.22e6 < k < 3.69e6,
+see results/rp-many-hash.log 5).  A byte-denominated constant cannot mean the same thing on
+a chip with a different memory system, so either it follows from something per chip that a
+port can read (a spec, a device table) or it does not.  This log converts the constant into
+time using only measured rates and asks what is left to compute.
+
+All measurements are the a740 at its top clock: /sys/class/devfreq/3d00000.gpu/max_freq is
+680000000 and scripts/gpu-clock-pin.sh pins min_freq to it, so every number below is a
+top-clock number, not a mid-governor one.
+
+--------------------------------------------------------------------------------
+1. Two measured rates, and what k is worth at each
+--------------------------------------------------------------------------------
+  Buffer rate, vk.bufbw at 256 MB allocations, gpu-ratemeter af00e63, medians over the six
+  logs of results/raw/ratemeter/bw-0053-0058/bufbw.*.log (six logs agree to 0.003 GB/s, the
+  units are read+write for copies - src/test_bufbw.c:366-371 doubles the byte count for
+  devmem-to-devmem copies on purpose):
+
+    fill (write traffic only)      30.287 GB/s
+    copy (read + write)            45.49  GB/s   (45.13-45.91 over the six logs)
+
+  Render-path rate, from the estimator's own byte side against the measured time of the same
+  pass.  A blended pass charges the SYSMEM side 8 B/px of attachment traffic (results/rp-
+  many-hash.log 5), and the crossover map's gpu_ns are medians of clock-clean runs of one
+  render pass per cycle (tests/a740-rp-bench.c: record_cycle records a single pass for
+  shapes 2 and 3), so bytes over ns is the rate the render path actually reached:
+
+    shape 3, 8 draws    pixels     bytes    sysmem gpu_ns   implied rate
+     1280x720            921 600    7.37 MB     352 604       20.9 GB/s
+     1600x900          1 440 000   11.52 MB     517 499       22.3 GB/s
+     2560x1440         3 686 400   29.49 MB   1 300 885       22.7 GB/s
+
+  The render path runs at 21-23 GB/s, about half the buffer-copy rate: a render pass pays for
+  rasterising and for the GMEM load/store units, which a linear vkCmdCopyBuffer does not.
+  Converting the constant:
+
+    k = 2 MiB at 22.0 GB/s (render path)     =  95.6 us per draw per extra tile
+    k = 2 MiB at 30.29 GB/s (buffer fill)    =  69.2 us per draw per extra tile
+    k = 2 MiB at 45.49 GB/s (buffer copy)    =  46.1 us per draw per extra tile
+
+  The model's byte space is otherwise time-consistent, which is what makes the constant the
+  odd part rather than the units: 21-23 GB/s is a plausible share of the 30.29 GB/s a buffer
+  write reaches.  The constant is not.
+
+--------------------------------------------------------------------------------
+2. The charge is larger than the pass it sits inside
+--------------------------------------------------------------------------------
+  The cell that sets the upper bound of the fit is the blended pass at 2560x1440 with 8 draws
+  in 6 tiles (results/rp-many-hash.log 5, where it survives k up to 2.14x).  Its charge is
+  (6 - 1) * 8 * 2 MiB = 83.9 MB, which at the render path's own 22 GB/s is 3.82 ms - while
+  the whole pass measures 1.03 ms in GMEM and 1.30 ms in SYSMEM (results/rp-mode-map.log,
+  shape 3, 8 draws).  A traffic figure that exceeds by 3x the time of the pass it is charged
+  inside is not a traffic figure.  It is a threshold: it says a multi-tile pass has to save
+  this many bytes before GMEM is worth considering.
+
+--------------------------------------------------------------------------------
+3. Against the measured cost of the thing the term is named after
+--------------------------------------------------------------------------------
+  results/rp-mode-term-limit.log 2 differences the draw counts of each mapped framebuffer,
+  which leaves ns per draw of each mode.  If replaying the draw list per tile cost anything
+  per emission, the GMEM column should carry (1 + tiles) times the SYSMEM column.  It does
+  not, and the charge is orders of magnitude above the difference that is there:
+
+    area        tiles   measured gmem - sysmem    charge per draw    ratio
+    1280x720      3            +33 ns/draw         191 us            5800x
+    1600x900      5          +3 082 ns/draw         382 us             124x
+    1920x1080     6           +332 ns/draw          478 us            1400x
+    2560x1440    10         -2 231 ns/draw          860 us       GMEM cheaper
+
+  So per extra tile the term prices the emission at 96 us while the largest per-draw excess
+  measured anywhere in the map is 3.08 us, and that is a whole-pass excess not attributable
+  to tiles.  Between two and four orders of magnitude, not a calibration error.
+
+--------------------------------------------------------------------------------
+4. What a port can read and what it cannot
+--------------------------------------------------------------------------------
+  - Nothing per chip exists in the driver.  `grep -rn bandwidth src/freedreno/common/
+    freedreno_devices.py src/freedreno/vulkan/tu_device.cc` returns nothing: the device table
+    carries gmem_size, tile alignment and limits, num_ccu, VSC pipe counts - no rate at which
+    bytes move.  Even a well-founded k has nowhere to come from inside Mesa.
+  - A SoC's datasheet peak is an upper bound, and the two steps between it and what the model
+    needs are both large.  Datasheet peak -> achievable buffer rate: this board moves 30.29
+    GB/s of writes, and the gap is fabric and clock dependent, not in the datasheet.
+    Achievable buffer rate -> render-path rate: measured 21-23 GB/s against 45.49 GB/s of
+    copy traffic, a factor of ~2.  Feeding a datasheet peak into k would inflate it by
+    roughly that much on top of the first gap, and the fit's whole tolerance is 3.0x.
+  - The numerator is not in any public document and is measured at about zero.  A physical k
+    would be k = t_emission * BW, the time of one more draw emission times the rate the model
+    counts in.  Adreno's CP/VSC costs are not published, and section 3 measures t_emission
+    per tile at nothing worth naming (0.84x to 1.05x of the SYSMEM slope at >= 3 tiles), which
+    as a k would be ~0 - a term that never fires.  The fitted 2 MiB is doing a different job.
+
+--------------------------------------------------------------------------------
+5. The rule that follows for another chip
+--------------------------------------------------------------------------------
+  Not a computation, a measurement with a bounded assumption on top:
+
+  1. Run one vk.bufbw pass on the new chip (the 256 MB fill and copy rows; ~80 s per run at
+     the sizes used here) and one blended render pass whose attachment bytes are known, so
+     the render-path rate is bytes over the measured gpu_ns, the way section 1 got 22 GB/s.
+     The render-path rate is the one to scale by, not the buffer rate: they differ 2x here.
+  2. Scale k by the ratio of render-path rates to keep the same time bias, since the term is
+     a fixed amount of byte-traffic that the pass has to save.
+  3. Trust the scaled value only while the ratio sits inside the fitted window 0.58x-1.76x,
+     which on the render-path anchor means a chip between 12.7 and 38.6 GB/s.  Beyond that
+     the constant is not scaled, it is guessed, and the window has to be refitted the way
+     0053 got it: one timed depth-tested pass that must flip to SYSMEM and one timed blended
+     pass that must stay in GMEM, at the chip's own tile counts.
+
+  Step 2 is the assumption, not a result.  It holds if the constant is a fixed duration
+  wearing byte clothes; section 3 leaves that unreadable, because the duration it would be
+  anchored to is measured at zero.  What section 3 does establish is a constraint on the
+  opposite idea (deriving k from hardware at all): any such derivation would have to produce
+  a value 100x larger than every per-emission cost the GPU is observed to pay.
+
+Not measured: any chip other than this a740; the effect of a bandwidth-scaled k on the
+decisions (the 0.58x-1.76x window is about the shipped value on this chip).  The render-path
+rate here is derived from results/rp-mode-map.log and the model's 8 B/px, not measured with a
+bandwidth counter.
