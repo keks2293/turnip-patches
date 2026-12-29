@@ -53,3 +53,47 @@ Full 12-scene suite (3 interleaved rounds, duration 2.0 s per scene)
   5576..6601); only ideas is consistently outside the spread in the focused
   4-round run (+25-29%).  Score is effectively flat (+1.7%).  No device,
   no Linux-wide gate, no other app was measured for this series.
+
+Full 12-scene suite, 5 interleaved rounds (duration 2.0 s per scene)
+-------------------------------------------------------------------
+  Same two ICDs, alternating order per round, GPU pinned to 680 MHz
+  (gpu-clock-wrap below_top_pct=0.00 in all runs).
+
+  scene         base FPS (5)                  cand FPS (5)                  med delta
+  buffer        928 1057 908 919 909           944 956 941 918 922            919->941  +2.4%
+  build         6194 6312 6295 6280 6176      6475 6013 6878 6161 6424       6280->6424 +2.3%
+  bump          6418 6616 6161 6422 6729      6938 6172 7000 6380 6355       6422->6380 -0.7%
+  ideas         793 816 804 823 795           962 970 1027 1002 973          804->973  +21.0%
+  jellyfish     4459 4654 4720 4471 4652      4477 4321 4684 4521 4684       4652->4521 -2.8%
+  loop          5589 5985 5840 5708 6204      5769 6252 5670 5778 6295       5840->5778 -1.1%
+  refract       714 685 731 712 662            768 720 717 724 688            712->720  +1.1%
+  shading       5324 5655 5490 5416 5178      5395 5620 5956 5813 5563       5416->5620 +3.8%
+  shadow        3887 4309 3914 3932 4270      3933 3886 3916 4445 4365       3932->3933 +0.0%
+  terrain       456 428 401 412 419            439 430 446 420 433            419->433  +3.3%
+  texture       6074 6157 4819 5918 5771      5823 5821 6243 6060 5664       5918->5823 -1.6%
+  conditionals  6057 6040 4791 5547 5645      5633 5674 6303 6256 5726       5645->5726 +1.4%
+  glmark2 Score 3906 4058 3738 3879 3949      3962 3901 4147 4038 4006       3906->4006 +2.6%
+
+  The 3-round drops (build -6.6%, shadow -6.3%, terrain -1.9%,
+  conditionals -1.4%, buffer -0.4%) do not reproduce: every scene except
+  ideas is within the run-to-run spread and flips sign between the two
+  sweeps.  With default flags autotune makes no bandwidth-model decision in
+  any of these scenes (see next section); the four patches only feed the
+  estimator and add one uint32 accumulation per draw.
+
+Where the estimator actually decides (debug ICD, TU_AUTOTUNE_DEBUG_LOG_*)
+-------------------------------------------------------------------------
+  Instrumented build out/minimal-bw-debug, default flags, glmark2 Zink,
+  one 0.6 s run per scene, counting autotune-bw log lines (a printed decision
+  means the render pass reached the bandwidth model):
+
+  ideas       3 distinct passes, all 100 draws, 1x1x1024x1024 -> GMEM->SYSMEM
+              (default vs both flags off).  off: gmem=4.66M sys=8.20M -> GMEM;
+              default: gmem=218.47M (tile_replay=209.7M) -> SYSMEM.
+  all other 11 scenes: zero autotune-bw lines with default flags, i.e. the
+              estimator is not consulted there at all.  Their passes are below
+              the `drawcall_count < 5` gate, which returns default_mode
+              (SYSMEM) before the bandwidth model in both arms.  With
+              TU_AUTOTUNE_FLAGS=tune_small (which bypasses that gate) the same
+              scenes log decisions, all SYSMEM; those runs were only done with
+              the defaults on, so no per-scene off/def comparison exists.

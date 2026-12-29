@@ -1,0 +1,108 @@
+gpu-ratemeter: the four-patch bandwidth-model series on upstream main
+=====================================================================
+
+2026-12-29.  Same two arms as results/glmark2-bw-0053-0058.log:
+
+  base   upstream/main 44a9ebbe9aaeace0453740a28a2db275d8d0604d (unpatched),
+         out/upstream-base, libvulkan_freedreno.so sha256 4fd1c0c3c987...
+  cand   branch tu-autotune-gmem-traffic 356d3907a4e (4 commits on
+         44a9ebbe9aa), out/minimal-bw-upstream, sha256 3fe47017c563...
+  gpu-ratemeter upstream af00e6353bdd74468da468883c40c2e952f96780, run natively.
+  GPU clock pinned to 680 MHz, -freq=680 so the units are per clock.
+  scripts/run-ratemeter-ab.sh, warmup round discarded, 2 measured rounds with
+  rotating order.  Raw logs under
+  /var/home/armada/opencode/results/raw/ratemeter/bw-0053-0058 and
+  .../bw-0053-0058-pix (results/raw/ is gitignored); report by
+  scripts/ratemeter-ab-report.py.
+
+Summary (cand vs base, median over 2 rounds)
+--------------------------------------------
+  test              rows    median delta   range        flagged
+  vk.prim           180     +0.0           -2.0..+345.5 22
+  vk.bufbw           90     +0.0           -0.4..+0.6    0
+  vk.latency          6     +0.0           +0.0..+0.0    0
+  vk.cs_launch      720     -0.0           -2.5..+1.7    0
+  vk.pix.noaa.fs_empty  1  +0.1           +0.1..+0.1    0
+
+22 flagged prim rows, all of them speedups, all clip-distance / cull-distance
+variants of the triangle-list tests.  Reproducible and bit-identical in the
+warmup, round 1 and round 2 logs:
+
+  vk.prim.cull_0%.trilist.reuse2.clipdist4          0.23 -> 0.88   +283%
+  vk.prim.cull_0%.trilist.reuse2.clipdist1357       0.11 -> 0.49   +346%
+  vk.prim.cull_0%.trilist.reuse2.culldist4          0.23 -> 0.88   +283%
+  vk.prim.cull_0%.trilist.reuse2.culldist8          0.11 -> 0.49   +346%
+  vk.prim.cull_50%.trilist.reuse2.clipdist4         0.04 -> 0.16   +300%
+  vk.prim.cull_50%.trilist.reuse2.clipdist1357      0.04 -> 0.15   +275%
+  vk.prim.cull_50%.trilist.reuse2.culldist4         0.25 -> 0.94   +276%
+  vk.prim.cull_50%.trilist.reuse2.culldist8         0.12 -> 0.49   +308%
+  vk.prim.cull_75%.trilist.reuse2.clipdist1357      0.03 -> 0.11   +267%
+  vk.prim.cull_75%.trilist.reuse2.culldist8         0.15 -> 0.49   +227%
+  (plus the same variants with output_layer / output_pointsize /
+  output_vrs1x1 suffixes; cull_100% and every mesh/tristrip variant is
+  unchanged, worst row -2.0%.)
+
+Why: the estimator path, instrumented build
+-------------------------------------------
+  out/minimal-bw-debug is cand source with TU_AUTOTUNE_DEBUG_LOG_BASE and
+  ..._BANDWIDTH set to 1, so every bandwidth-model decision is logged with its
+  inputs.  A whole vk.prim run, 1218 decisions, two render-pass hashes:
+
+    no_tile_replay,no_rmw_coalesce   499 GMEM / 719 SYSMEM
+    defaults (tile_replay + rmw)       0 GMEM / 1218 SYSMEM
+
+  prim has 1024x1024 framebuffers with 3 tiles.  Early in the sweep nothing is
+  rasterized (mean_samples=0), so the sysmem side is cheap and both builds pick
+  SYSMEM.  As the sweep reaches tests that do shade pixels the sysmem side grows
+  with the drawn traffic while the upstream gmem side stays near the framebuffer
+  load/store cost, and upstream crosses over:
+
+    15-draw pass, mean_samples=384810
+      base  sysmem 9.93M vs gmem 9.38M          -> GMEM
+      cand  sysmem 9.93M vs gmem 73.68M (tile_replay 62.91M = 2 extra tiles
+            x 15 draws x 2 MiB)                 -> SYSMEM
+    60-draw pass, mean_samples=5293446
+      base  sysmem 21.17M vs gmem 20.57M        -> GMEM
+      cand  sysmem 21.17M vs gmem 291.29M       -> SYSMEM
+
+  Once upstream switches a hash to GMEM it stays there for the rest of the run,
+  and the clip/cull-distance tests that come later - where almost everything is
+  clipped away and GMEM costs the whole tile load/store - run 3-6x slower in
+  GMEM.  The tile-replay charge is what keeps those hashes in SYSMEM.
+
+Not a small-pass effect
+-----------------------
+  The series does not touch the `drawcall_count < 5` gate in
+  tu_autotune.cc::get_optimal_mode; TUNE_SMALL stays off by default.  A pass
+  below the gate never reaches the bandwidth model and takes default_mode
+  (SYSMEM) in both arms, which is why glmark2's other eleven scenes log zero
+  autotune decisions and why they are unchanged (see the glmark2 log).
+  Everything flagged above is a 15- or 60-draw pass.
+
+Order dependence (measured, unresolved)
+---------------------------------------
+  Running only the flip's own subgroup (`vk.prim.cull_0%.trilist`) gives base
+  and cand identical numbers, 0.97 / 0.49 / 0.49 for the three rows above, i.e.
+  base also stays in SYSMEM when the earlier prim groups have not run.  The
+  3-6x rows therefore price the upstream crossover, which needs the accumulated
+  per-history sample counts of a full prim sweep, and they appear only in a full
+  sweep.  They are reproducible per build (three identical full-sweep logs).
+
+Why pix is flat
+---------------
+  A debug-ICD run of vk.pix.noaa.fs_empty logs zero autotune decisions: those
+  render passes never reach the mode estimator, so the series cannot move them,
+  and the measured A/B delta is +0.1%.  Which early return in
+  use_sysmem_rendering() catches them was not verified; the 1024x1024
+  attachments are the obvious candidate (src/test_pix.c scales the framebuffer
+  down only for MSAA and 16-byte formats).  Smaller pix variants were not
+  measured.
+
+Also recorded while doing this
+------------------------------
+  TU_AUTOTUNE_FLAGS="" is treated as unset (os_get_option returns NULL for an
+  empty value), so an empty value gives the built-in defaults, not "no flags".
+  Use no_tile_replay,no_rmw_coalesce or none to turn the defaults off.
+
+Not measured: the vk.imgbw family (needs -llc-size/-exec-size bounds and about
+15 min per round) and vk.pix full suite; no device and no other GPU were run.
