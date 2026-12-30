@@ -1787,3 +1787,13 @@ When this release was published the superseded `27.0.0-devel-android-p85` releas
 deleted from GitHub on the owner's instruction. Its row above and its own provenance section stay,
 the built library remains in `out/android-p85/`, and the line branch `android-p85` remains in the
 Mesa repository.
+
+Post-publish re-download into `/tmp/opencode/p86-verify`: both assets came back byte-identical to
+what was uploaded (`8cc2b6457b1a...` and `28bae3316d63...`); the library inside the downloaded zip
+hashed to `0d0ffcbcd8e1...`; `meta.json` inside it is the Android/Bionic case (KGSL wording,
+`minApi` 28, `libraryName` naming the `.so`); `sha256sum -c SHA256SUMS-patches` passed on all 47
+entries; and the 44 sorted `patches/0*.patch` files of the downloaded bundle re-applied with plain
+`git apply --check` + `git apply` onto a clean `7b0e7e5b942` worktree gave diff sha256
+`5b5b950765a9bb0339376530c097ec4beff43f5d91f24b625201a7bedc1e65a7` over 21 files with
+`git diff 31137cc23fb` empty, identical to the branch the library was built from. This paragraph
+was committed after the tag, so it is not part of the tagged commit.
