@@ -1,0 +1,84 @@
+0091 on upstream arms: the secondary-command-buffer win needs the bandwidth terms
+==================================================================================
+
+Question.  0091 hands a render pass recorded in a secondary command buffer to the autotuner,
+which until then never saw one (`results/secondary-cb-autotune-0091.log`, measured on the p78
+arms: -18.02% and -19.60%).  What was never measured is the patch against upstream alone:
+every arm it was priced on carried the rest of the release stack, and one of those stack
+members - the tile-replay charge - changes what the tuner would answer for exactly the passes
+this patch exposes.  If the gain or a loss depends on that, the order of the two changes
+matters to anyone who takes one and not the other.
+
+Two instruments were considered.  Only one can reach the path:
+
+  - gpu-ratemeter never records a secondary command buffer - `grep -rn vkCmdExecuteCommands
+    src` in its tree hits only the generated glad dispatch table - and Zink has no call to it
+    either (grep over src/gallium/drivers/zink/*.c).  So neither vk.prim nor vk.pix nor
+    glmark2 through Zink exercises 0091 at all: a flat result there would say nothing about
+    the patch.
+  - tests/a740-rp-bench.c has RP_SECONDARY=1, which records the cycle's passes into a
+    secondary and executes it from the primary, and RP_SHAPE=0 (the deferred chain) and
+    RP_SHAPE=5 (16 render-pass identities) both run under it.  That is the vehicle.
+
+Arms
+----
+  pair A   base  upstream/main 44a9ebbe9aa, out/upstream-base, sha256 4fd1c0c3c987...
+           cand  upstream/main + 0091, e9ff3c0b79e, out/cand-0091, sha256 75ccb9218846...
+  pair B   base  branch tu-autotune-gmem-traffic a008cd86b77 (the bandwidth series as one
+                  commit), out/minimal-bw-squashed, sha256 796a9bedb98b...
+           cand  the same + 0091, 0d8fff50151, out/cand-0091-bw, sha256 29a1c73cc19b...
+
+  GPU pinned to 680 MHz (top clock), ROUNDS=4, scripts/run-rp-bench-ab.sh, metric gpu_ns per
+  round, floor = the widest spread between rounds of one arm.  Raw:
+  /var/home/armada/opencode/results/raw/rp-bench/0091-upstream and .../0091-bwbranch.
+
+Result: the same patch, two different signs on the chain
+--------------------------------------------------------
+  shape 5, secondary, 1600x900     pair A (upstream)       pair B (+ bandwidth series)
+    base                       6 869 387 ns            6 837 382 ns
+    cand                       6 101 392 ns            5 755 234 ns
+    delta                       -11.18% (floor 49 610)  -15.83% (floor 149 531)
+
+  shape 5, secondary, 1920x1080
+    base                       6 880 090               6 885 377
+    cand                       6 101 392 -> 6 104 518  5 774 205
+    delta                       -11.27% (floor 292 370) -16.14% (floor 103 828)
+
+  shape 5, RP_SECONDARY=0 (control, the patch is off this path)
+    base                       6 098 085               5 741 888
+    cand                       6 096 380               5 743 788
+    delta                       -0.03% (inside floor)   +0.03% (inside floor)
+
+  shape 0, the deferred chain, secondary
+    base                         655 650                 655 416
+    cand                          879 609                 656 094
+    delta                        **+34.16%** (floor 2 135) +0.10% (inside floor 1 041)
+
+So the patch is worth 11-12% on the many-identity shape against upstream and 16% against the
+bandwidth branch, and on the deferred chain against upstream it is a third slower.  The
+control pairs say the patch leaves the directly-recorded path alone in both bases, which is
+what its own record claims.
+
+Reading
+-------
+  0091 does not choose a mode; it lets the secondary pass receive the mode the tuner believes.
+  What that belief is, is a separate matter: upstream's estimator moves a multi-tile
+  depth-tested pass to GMEM (results/rp-mode-map.log measures those passes 7% to 116% slower
+  in GMEM, and the decision log in results/ratemeter-bw-0053-0058.log shows upstream crossing
+  to GMEM once drawn traffic passes the tile load/store cost).  Handing that answer to a
+  secondary is what costs the 34% on the chain.  The tile-replay charge answers SYSMEM for the
+  same identities, so on pair B the chain does not move and the shape-5 win grows from 11% to
+  16% - the model fix does not shrink this patch, it removes the case where the patch hurts.
+
+  For the order of publication that is a hard dependency: 0091 in front of 0053/0056 would
+  make a title that records render passes into secondaries slower on exactly the passes the
+  bandwidth series exists to fix.  Together, or not at all.
+
+Not measured
+------------
+  The mechanism of the +34% is read from the model's terms and the map, not observed on this
+  arm: a logging ICD over e9ff3c0b79e (what the chain's identities decide in a secondary) is
+  the check, and it has not been run.  Whether any real client records render passes into
+  secondary command buffers is still unestablished - the same gap the patch's record names.
+  No Android device and no other GPU.  gpu-ratemeter and glmark2 were not run against these
+  arms for a reason stated above, not because they were flat.
