@@ -1,0 +1,176 @@
+From 88c739b76d1a783ed9bb92c6347f6c289c3d087d Mon Sep 17 00:00:00 2001
+From: rusmitkov <rusmitkov@gmail.com>
+Date: Wed, 30 Dec 2026 10:14:03 +0800
+Subject: [PATCH] vulkan: add a -secondary option
+
+Record each job into a secondary command buffer and let the primary buffer
+execute it.  The submit, the timeline semaphore and the timestamps stay
+exactly where they are, so the two runs differ only in the structure of the
+recording.
+
+That distinction is worth measuring because drivers have been observed to
+treat the two structures differently: a driver that collects per-pass
+feedback - sample counters feeding a render-mode choice - against the command
+buffer it was handed at submit time never sees the feedback of a pass that
+was recorded in a secondary and merged into the primary, and then answers
+from an empty counter.  Comparing a run with -secondary to the same run
+without it turns that into a number on any workload the test already has.
+
+Generated-by: LLM
+Signed-off-by: rusmitkov <rusmitkov@gmail.com>
+---
+ README.md    |  4 ++++
+ src/api_vk.c | 48 +++++++++++++++++++++++++++++++++++++++++++++---
+ src/common.h |  8 ++++++++
+ src/main.c   |  1 +
+ 4 files changed, 58 insertions(+), 3 deletions(-)
+
+diff --git a/README.md b/README.md
+index 45710a4..8225bf8 100644
+--- a/README.md
++++ b/README.md
+@@ -111,6 +111,10 @@ All numeric options allow `K`, `M`, `G`, `T` suffixes for kilo, mega, giga, tera
+ - `-device=N`: the device index of the device to use (default: 0), Vulkan only
+ - `-general`: all images use `VK_IMAGE_LAYOUT_GENERAL`
+ - `-no-validator`: disable the Vulkan validation layer (the layer is enabled by default)
++- `-secondary`: record each job into a secondary command buffer and have the primary buffer
++  execute it. The submit, the timeline semaphore and the timestamps stay where they are, so the
++  two runs differ only in the structure of the recording, and a driver that collects per-pass
++  feedback (sample counters, render mode) on the submitting command buffer only will disagree.
+ 
+ #### `bufbw` parameters
+ 
+diff --git a/src/api_vk.c b/src/api_vk.c
+index 885918c..08cc34c 100644
+--- a/src/api_vk.c
++++ b/src/api_vk.c
+@@ -1898,11 +1898,32 @@ vk_begin_cmdbuf(api_context *ctx, api_queue_type queue)
+    }
+ 
+    ctx->current_queue = queue;
+-   ctx->current_cmd_buffer = ctx->cmd_buffers[queue][ctx->timeline_point[queue] % MAX_COMMAND_BUFFERS];
+-   vk_check(vkBeginCommandBuffer(ctx->current_cmd_buffer,
++
++   ctx->exec_cmd_buffer = ctx->cmd_buffers[queue][ctx->timeline_point[queue] % MAX_COMMAND_BUFFERS];
++   vk_check(vkBeginCommandBuffer(ctx->exec_cmd_buffer,
+                                  &(VkCommandBufferBeginInfo) {
+                                     .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                                  }));
++
++   ctx->current_cmd_buffer = ctx->exec_cmd_buffer;
++
++   /* With -secondary, the commands of the job are recorded into a secondary
++    * buffer and the primary buffer only executes it.
++    */
++   if (ctx->options.secondary) {
++      VkCommandBuffer sec =
++         ctx->sec_buffers[queue][ctx->timeline_point[queue] % MAX_COMMAND_BUFFERS];
++
++      vk_check(vkBeginCommandBuffer(sec, &(VkCommandBufferBeginInfo) {
++         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++         .pInheritanceInfo = &(VkCommandBufferInheritanceInfo) {
++            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO,
++            .queryFlags = VK_QUERY_CONTROL_PRECISE_BIT,
++         },
++      }));
++
++      ctx->current_cmd_buffer = sec;
++   }
+ }
+ 
+ static void
+@@ -1910,9 +1931,18 @@ vk_end_cmdbuf_and_submit(api_context *ctx, unsigned wait_queue_mask, api_fence *
+                          api_fence **signal_fence)
+ {
+    api_queue_type queue = ctx->current_queue;
++   VkCommandBuffer submitted = ctx->current_cmd_buffer;
+ 
+    vk_check(vkEndCommandBuffer(ctx->current_cmd_buffer));
+ 
++   if (ctx->options.secondary) {
++      VkCommandBuffer sec = ctx->current_cmd_buffer;
++
++      vkCmdExecuteCommands(ctx->exec_cmd_buffer, 1, &sec);
++      vk_check(vkEndCommandBuffer(ctx->exec_cmd_buffer));
++      submitted = ctx->exec_cmd_buffer;
++   }
++
+    /* Gather wait semaphores. */
+    unsigned num_wait_semaphores = 0;
+    VkSemaphoreSubmitInfo wait_semaphores[api_num_queues + 1];
+@@ -1949,7 +1979,7 @@ vk_end_cmdbuf_and_submit(api_context *ctx, unsigned wait_queue_mask, api_fence *
+          .commandBufferInfoCount = 1,
+          .pCommandBufferInfos = &(VkCommandBufferSubmitInfo){
+             .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
+-            .commandBuffer = ctx->current_cmd_buffer,
++            .commandBuffer = submitted,
+          },
+          .signalSemaphoreInfoCount = 1,
+          .pSignalSemaphoreInfos = &(VkSemaphoreSubmitInfo){
+@@ -1961,6 +1991,7 @@ vk_end_cmdbuf_and_submit(api_context *ctx, unsigned wait_queue_mask, api_fence *
+       }, NULL));
+ 
+    ctx->current_cmd_buffer = NULL;
++   ctx->exec_cmd_buffer = NULL;
+    ctx->current_gfx_pipeline = NULL;
+ 
+    if (signal_fence)
+@@ -3194,6 +3225,17 @@ vk_create_context(const program_options *options)
+                                               .commandBufferCount = MAX_COMMAND_BUFFERS,
+                                            },
+                                            ctx->cmd_buffers[i]));
++
++         if (ctx->options.secondary) {
++            vk_check(vkAllocateCommandBuffers(ctx->device,
++                                              &(VkCommandBufferAllocateInfo) {
++                                                 .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
++                                                 .commandPool = ctx->cmd_pool[i],
++                                                 .level = VK_COMMAND_BUFFER_LEVEL_SECONDARY,
++                                                 .commandBufferCount = MAX_COMMAND_BUFFERS,
++                                              },
++                                              ctx->sec_buffers[i]));
++         }
+       }
+ 
+       vk_check(vkCreateSemaphore(ctx->device,
+diff --git a/src/common.h b/src/common.h
+index 6c732ba..308c1b7 100644
+--- a/src/common.h
++++ b/src/common.h
+@@ -441,6 +441,7 @@ typedef struct {
+    bool pix;
+    bool rdna4_timestamp_wa;
+    bool report_time;
++   bool secondary;
+    bool samplerate;
+    bool sparse_bound;
+    bool sparse_unbound;
+@@ -710,6 +711,13 @@ typedef struct api_context {
+ 
+    /* Command buffers. */
+    VkCommandBuffer cmd_buffers[api_num_queues][MAX_COMMAND_BUFFERS];
++   /* With -secondary, the commands of a job are recorded into one of these and
++    * the matching primary buffer only carries the vkCmdExecuteCommands() that
++    * runs it, so the submit, the timeline semaphore and the timestamps stay
++    * where they are and only the recording target moves.
++    */
++   VkCommandBuffer sec_buffers[api_num_queues][MAX_COMMAND_BUFFERS];
++   VkCommandBuffer exec_cmd_buffer;
+    VkSemaphore semaphore[api_num_queues];
+    uint64_t timeline_point[api_num_queues];
+    api_queue_type current_queue;
+diff --git a/src/main.c b/src/main.c
+index be81f98..ac60a43 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -136,6 +136,7 @@ static const option_desc common_options[] = {
+    /* Vulkan only */
+    {OPTION_BOOL, "-general", offsetof(program_options, general)},
+    {OPTION_BOOL, "-no-validator", offsetof(program_options, no_validator)},
++   {OPTION_BOOL, "-secondary", offsetof(program_options, secondary)},
+    {OPTION_BOOL, "-top", offsetof(program_options, top_of_pipe_timestamps)},
+    {OPTION_UINT64, "-device=", offsetof(program_options, device)},
+    {OPTION_STRING, "-concurrent=", offsetof(program_options, concurrent)},
+-- 
+2.56.0
+

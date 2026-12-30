@@ -86,6 +86,31 @@ delta table, one row per subtest family (median delta, spread, flagged count);
 flagged; `n/a` cells are kept as holes rather than dropped, so columns stay
 aligned.
 
+## Recording structures: `-secondary`
+
+Upstream gpu-ratemeter records every job directly into a primary command buffer, so it cannot
+express the shape where tilers have been seen to answer differently: a render pass recorded into
+an executed secondary. `patches/outgoing/0001-vulkan-add-a-secondary-option.patch` (kept beside
+its base commit and its measurement in `patches/outgoing/README.md`) adds `-secondary`, which
+records the job into a secondary buffer and lets the primary carry only the
+`vkCmdExecuteCommands()`; the submit, the timeline semaphore and the timestamps do not move.
+
+Build it like the upstream binary, with the output directory changed so the stock tool stays
+intact:
+
+```sh
+mkdir -p out/ratemeter-sec
+podman run --rm -v /tmp/opencode/gpu-ratemeter:/src:Z -v /tmp/opencode/ratemeter-build:/out:Z \
+    -v "$PWD/out/ratemeter-sec":/hostout:Z localhost/mesa-build-fedora44-ratemeter \
+    bash -c 'ninja -C /out/build && cp /out/build/gpu-ratemeter /hostout/'
+```
+
+`scripts/run-ratemeter-sec-matrix.sh` runs a test in both recording structures across the arms of
+`ARMS` (default: the bandwidth branch without 0091, the same branch with it, and the release) and
+prints both halves of the matrix: each driver's secondary-versus-primary pair, which is what a
+secondary-buffer behaviour would show, and each recording structure's driver-versus-driver pair,
+which is the control.
+
 ## Subtest mapping
 
 | concern | subtests |
@@ -145,3 +170,21 @@ Caveats recorded with the numbers:
   all logs are complete.
 - Not measured on any arm: full `vk.pix` (941 s/run) and `vk.prim` (173 s)
   matrices, `vkd.*` dynamic state, game clients, dEQP.
+### 2026-12-30: secondary command buffers (0091)
+
+Vehicle: gpu-ratemeter patched with
+`patches/outgoing/0001-vulkan-add-a-secondary-option.patch` (`af00e6353bdd` + `88c739b`),
+binary `out/ratemeter-sec/gpu-ratemeter`. Clock pinned 220 -> 680 MHz, `-freq=680`, arms
+`out/minimal-bw-squashed`, `out/cand-0091-bw`, `out/p85`, each run in both recording
+structures (`scripts/run-ratemeter-sec-matrix.sh`, raw `results/raw/ratemeter/sec-full{,2}`,
+609 comparable cells per run).
+
+`vk.prim` performance is flat: the cells over 5% differ between the two runs and land on
+different arms, and the largest one is flat in the next run. The instrument's value here is not
+the frame time but the counter: with the logging ICD (`out/minimal-bw-debug`) the same
+`vk.prim` run logs 1218 render-mode decisions with 648 of them warmed when recorded directly
+and 0 warmed when recorded into an executed secondary. Written up in
+`results/ratemeter-secondary-cmdbufs.log`.
+
+- Not measured: `-secondary` on `pix`/`imgbw`/`bufbw`/`latency`/`cs_launch`, and on any driver
+  but Turnip on A740.

@@ -1,0 +1,76 @@
+# gpu-ratemeter -secondary: a driver that drops a secondary command buffer's autotune batch
+
+Date: 2026-12-30
+Device: Adreno 740, GPU pinned to 680 MHz (scripts/gpu-clock-pin.sh) for every run
+
+## The question
+
+0091 (patches/0091-turnip-secondary-cb-autotune-batch.patch) exists because Turnip read the
+autotune batch - the sample counters that feed the render-mode choice - only from the command
+buffer passed to vkQueueSubmit.  A render pass recorded into an executed secondary therefore
+answered from an empty counter.  Until this change gpu-ratemeter could not express that shape:
+`grep -rn vkCmdExecuteCommands src` in the base hits only the generated glad dispatch table.
+
+patches/outgoing/0001-vulkan-add-a-secondary-option.patch adds it: with `-secondary` the job is
+recorded into a secondary buffer and the primary one only carries vkCmdExecuteCommands(); the
+submit, the timeline semaphore and the timestamps do not move, so the two runs differ only in
+the structure of the recording.  Vehicle: /tmp/opencode/gpu-ratemeter branch secondary-cmdbufs,
+commit 88c739b on upstream main af00e6353bdd; binary out/ratemeter-sec/gpu-ratemeter, sha256
+8881e0d1fabc30d9 (built by docs/gpu-ratemeter.md "Build", output directory out/ratemeter-sec).
+
+## 1. Mechanism: the counter really is empty
+
+Run the whole `vk.prim` with the instrumented ICD (out/minimal-bw-debug, the candidate source
+with the autotune bandwidth log enabled) and count the logged decisions by counter value
+(raw: results/raw/ratemeter/sec-debug/prim-{primary,secondary}.log):
+
+    recording   logged decisions   with mean_samples > 0
+    primary     1218               648
+    secondary   1218               0
+
+Same test, same number of render passes reaching the estimator, and in the secondary structure
+not one of them sees a sample.  That is the bug 0091 fixes, shown in an upstream tool that
+contains none of this repo's patches.  It also explains the flat performance below: with an
+empty counter the estimator picks the same answer as the warmed one does in this workload, so
+the wrong counter costs nothing here.
+
+## 2. Price: no performance effect on this workload
+
+`scripts/run-ratemeter-sec-matrix.sh` runs `vk.prim` four times per pass - two drivers (with and
+without 0091: out/minimal-bw-squashed, out/cand-0091-bw, plus the release out/p85) x two
+recording structures.  The comparison that would price 0091 is a driver's own pair across the
+modes; the pair of drivers inside one mode is the control.  The run was made twice
+(raw: results/raw/ratemeter/sec-full, sec-full2), 609 comparable cells each:
+
+    run 1  no0091:    3 cells |delta| >= 5% (cull_view_xy 0.92 -> 0.99, cull_back 1.70 -> 1.81,
+                                cull_view_xy 0.93 -> 0.99); 541 of 609 cells identical
+    run 1  with0091:  0 cells;                                      547 of 609 cells identical
+    run 2  no0091:    0 cells
+    run 2  with0091:  1 cell (culldist4 col3 0.90 -> 0.96)
+    run 2  p85:       0 cells
+
+    run 2 control, drivers inside one recording structure: p85 vs no0091 0 cells in both modes;
+           with0091 vs no0091 1 cell in primary (the same culldist4 cell, -6.2%) and 0 in
+           secondary
+
+The cells over 5% are different in each run and in each arm, and the largest cell of the
+previous run is flat in the next one: they are run noise, not an effect.  The cull_* rows of
+that test are the noisiest cells of the sweep for other series too.
+
+So `-secondary` costs nothing measurable on `vk.prim` and 0091 changes nothing measurable there
+either, in either recording structure.  Section 1 says why: the estimator's answer in this
+workload does not depend on the counter being filled.
+
+## What this vehicle is for
+
+A tool that cannot record a secondary command buffer cannot see this class of bug in any driver.
+`-secondary` makes it one flag: run a test twice, compare, and the diff is the driver's handling
+of executed secondaries; run it with the instrumented ICD and the same run shows whether the
+driver reads the pass feedback from the right buffer.  Nothing here is a claim about other
+drivers - only Turnip on A740 was run.
+
+Not measured: `-secondary` on the other tests (pix, imgbw, bufbw, latency, cs_launch) and on
+radv or the ANV driver; whether the same counters matter in a workload whose render passes shade
+many samples per pixel, which is the case where an empty counter should change the chosen mode
+and therefore the frame time - rp-bench covers that shape and is where 0091's price is
+(results/secondary-cb-0091-upstream.log).
