@@ -23,7 +23,11 @@
 # filenames use the test token with dots replaced by underscores.
 #
 # Env:
-#   ARMS    space-separated "name:dir" pairs, first is the baseline (required)
+#   ARMS    space-separated "name:dir" pairs, first is the baseline (required).  A
+#           third field, "name:dir:VAR=val;VAR2=val2", sets that environment on the
+#           arm; with one directory on both sides that is a same-binary A/B of a
+#           TU_DEBUG or TU_AUTOTUNE_FLAGS kill switch, which is the cleanest pair
+#           available - identical code, only the guarded path differs.
 #   TESTS   gpu-ratemeter test names, optionally with .regex subsets, default
 #           "pix prim imgbw bufbw latency cs_launch"
 #   EXTRA_ARGS  per-test extra flags, "name=arg1+arg2" pairs, e.g.
@@ -53,11 +57,17 @@ done
 
 [[ -x "$ratemeter" ]] || { echo "gpu-ratemeter binary not found: $ratemeter" >&2; exit 1; }
 
-names=(); dirs=()
+names=(); dirs=(); arm_envs=()
 for spec in $arms_spec; do
     names+=("${spec%%:*}")
-    d="${spec#*:}"
+    rest="${spec#*:}"
+    d="${rest%%:*}"
+    # A third field, "name:dir:VAR=val;VAR2=val2", puts that environment on the arm.  It is
+    # what lets one .so be its own baseline when the change it carries has a TU_DEBUG kill
+    # switch: the two arms are then the same binary and only the code path differs.
+    if [[ "$rest" == *:* ]]; then e="${rest#*:}"; else e=""; fi
     case "$d" in /*) dirs+=("$d") ;; *) dirs+=("$repo/$d") ;; esac
+    arm_envs+=("${e//;/ }")
 done
 for d in "${dirs[@]}"; do
     [[ -f "$d/freedreno_icd.hostout.json" ]] || { echo "no ICD manifest in $d" >&2; exit 1; }
@@ -85,8 +95,9 @@ for test in $tests; do
     # Warmup round, discarded: first run compiles the whole shader set.
     for i in "${!names[@]}"; do
         icd="${dirs[$i]}/freedreno_icd.hostout.json"
+        read -r -a ae <<< "${arm_envs[$i]}"
         echo "-- warmup $test ${names[$i]}"
-        env -u VK_DRIVER_FILES -u VK_ICD_FILENAMES \
+        env -u VK_DRIVER_FILES -u VK_ICD_FILENAMES ${ae[@]+"${ae[@]}"} \
             VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" \
             "$ratemeter" "${freq_args[@]+"${freq_args[@]}"}" ${extra_args[@]+"${extra_args[@]}"} "vk.$test" \
             > "$outdir/$label.warmup-${names[$i]}.log" 2>&1 || \
@@ -96,9 +107,10 @@ for test in $tests; do
         for ((k = 0; k < ${#names[@]}; k++)); do
             i=$(( (k + r - 1) % ${#names[@]} ))   # rotate order each round
             icd="${dirs[$i]}/freedreno_icd.hostout.json"
+            read -r -a ae <<< "${arm_envs[$i]}"
             log="$outdir/$label.r${r}-${names[$i]}.log"
             echo "-- round $r $test ${names[$i]}"
-            env -u VK_DRIVER_FILES -u VK_ICD_FILENAMES \
+            env -u VK_DRIVER_FILES -u VK_ICD_FILENAMES ${ae[@]+"${ae[@]}"} \
                 VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" \
                 "$ratemeter" "${freq_args[@]+"${freq_args[@]}"}" ${extra_args[@]+"${extra_args[@]}"} "vk.$test" > "$log" 2>&1 || \
                 echo "   $test r$r ${names[$i]} FAILED (see log)"

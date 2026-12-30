@@ -1,0 +1,235 @@
+The four candidates without a benchmark number, priced on one library through their own switches
+===============================================================================================
+
+Question.  Four shipped patches carry no measurement that an instrument outside this repo could
+reproduce: 0059+0060 (lift the fewer-than-five-draws refusal for the bandwidth estimator), 0074
+(drop the samples metric where no draw reads the destination), 0086 (answer an unsampled render
+pass from the model without history) and 0092 (bound estimator samples while the counter is
+empty).  Their records price them on probe cells built for them, which is the right kind of
+evidence for a mechanism and the wrong kind for "what does this cost a workload".  This log is
+that other number.
+
+Why a switch and not a rebuilt arm.  Each of the four ships a kill switch
+(`TU_AUTOTUNE_FLAGS=no_small_rp_decide`, `TU_DEBUG=no_samples_skip`, `TU_DEBUG=no_unsampled_fast`,
+`TU_DEBUG=no_static_samples`), so the pair is one `.so` and one environment variable: identical
+code, only the guarded path differs.  It is also the only pair available for 0074 and 0086 -
+taking their patch files out of the stack breaks 0087, whose `tu_util` hunks take their lines as
+context (`results/raw/arms-stack-minus.log`: "PATCH 0087 does not apply", after 37 patches, with
+0086 removed; "PATCH 0086 does not apply", after 36, with 0074 removed).  Two arms did build
+(`out/p85-no0092`, `out/p85-no059-060`) and were not needed after that, because the switch arms
+are the cleaner comparison.
+
+Arms
+----
+  both sides   out/p85, host build of the 47-patch line at `7b0e7e5b942`, stack composed
+               sha256 68706da1c76ad2c9333d465aa2793e2fe83a9bff9373d41a959685eab7d3e9f8 and
+               tree-diff sha256 49b9cf18f679aca439570b068eb218fd9c6d1ddb2c5a81a714bec63f21f7f692 -
+               the same two hashes the published `27.0.0-devel-android-p85` records
+               (docs/release.md "Provenance"), so the arms carry the shipped stack;
+               libvulkan_freedreno.so sha256 c21f1fa1b5afb43288412a9139b90435ad9757177c17ab7a0e53a3457534955b
+  baseline arm the switch ON, i.e. the patch is off;  candidate arm the default, i.e. the patch
+               is on, so every delta below is what the patch contributes
+  clock        pinned to 680 MHz (top), below_top 0.0% in every table
+  floor        the widest spread between rounds of one arm; a delta inside it is not an effect
+
+1. tests/a740-rp-bench.c, gpu_ns per cycle (scripts/run-p85-switch-matrix.sh, ROUNDS=4,
+   raw results/raw/rp-bench/p85-switches/)
+--------------------------------------------------------------------------------------------
+  pair                     what the switch touches                  off -> on                delta
+  smallrp-s3-d4            blended pass, 4 draws, 1280x720          157 044 -> 145 507       -11 484 (-7.3%) *
+  smallrp-s5-d4            16 identities, cells d=4/8/16/32         5 724 635 -> 5 700 676    -23 958 (-0.4%) *
+  smallrp-s5-d8            the same command stream, repeated        5 732 447 -> 5 700 533    -31 914 (-0.6%) *
+  unsampled-s5             16 identities                            5 717 838 -> 5 718 358       +520 (+0.0%)
+  unsampled-s0             deferred chain                           653 541 -> 653 410           -130 (-0.0%)
+  samplesskip-s3           blended, 8 draws                         403 671 -> 403 671             +0 (+0.0%)
+  samplesskip-s2           depth-tested, 8 draws                    157 864 -> 158 007           +143 (+0.1%)
+  staticsamples-s3         blended, 8 draws                         403 645 -> 403 645             +0 (+0.0%)
+  staticsamples-s5         16 identities                            5 717 616 -> 5 718 840      +1 224 (+0.0%)
+  samplesskip-s0-320x256   5-pass chain 320x256, 8 and 10 rounds: see the 0074 paragraph
+
+  RP_DRAWS is ignored by shape 5 - its cells come from `many_cell()`, whose draw counts are
+  4/8/16/32 - so s5-d4 and s5-d8 are two runs of one command stream, which is worth what a
+  repeat is worth: the shape-5 win reproduced at -0.4% and -0.6%, both outside their floors.
+  Shape 2 and 3 do read RP_DRAWS: every shape-2/3 row here was measured at d=8, above the
+  gate, and none of them moves, except through the 0059 switch at d=4.
+
+  Cost of the 0059 switch, same runs: `end_ns` +223.6% in the s3-d4 cell and +42.9% in shape 5
+  (1280x720 d=4: 1 328 -> 4 297 ns), `record_ns` +42.0% there.  That is the pair of
+  `CP_EVENT_WRITE7` per pass the patch adds, measured as a cost for the first time on the
+  shipped line: the GPU win is 11.5 us per cycle in one cell and the CPU-side charge is about
+  3 us per pass, and in the many-identity shape 5 the same charge buys 24-32 us per cycle.
+
+2. gpu-ratemeter, vk.prim, one library and four switches
+---------------------------------------------------------
+  The independent cross-driver instrument of AGENTS.md, run against the shipped stack:
+  `vk.prim`, full sweep, 180 rows, clock pinned to 680 MHz and `-freq=680`, one measured round
+  per arm after a discarded warmup, arms rotating (raw
+  results/raw/ratemeter/p85-switches-prim, read with scripts/ratemeter-ab-report.py).  The
+  baseline arm is the default build and the four candidate arms are the same build with one
+  switch each, so a delta here is what taking that patch out of the line would cost.
+
+    group             rows   no_small_rp_decide  no_samples_skip  no_unsampled_fast  no_static_samples
+    32_small_tris_pp     5                 +0.0             +0.0               +0.0               +0.0
+    8_small_tris_pp      5                 +0.0             +0.0               +0.0               +0.0
+    98_small_tris_pp     5                 +0.0             +0.0               +0.0               +0.0
+    cull_0%             55                 +0.0             +0.0               +0.0               +0.0
+    cull_100%           65                 +0.0             +0.0               +0.0               +0.0
+    cull_50%            23                 +0.0             +0.0               +0.0               +0.0
+    cull_75%            22                 +0.0             +0.0               +0.0               +0.0
+
+  0 of 180 rows at or above 5%, and the largest single cell in the whole table is 1.0%, one unit
+  of the last printed digit.  Every group's median is 0 in every arm.
+
+  That is the expected shape given what each switch guards, so it prices nothing by itself:
+  `no_small_rp_decide` only changes passes with fewer than five draws and prim's passes carry
+  their primitives in one or a few draws; `no_unsampled_fast` and `no_samples_skip` touch passes
+  that never read a destination, and what they save is host-side work and two counter packets on
+  a stream whose timed region is 60 iterations deep.  What the table does establish is the
+  negative that matters for the claims below: none of the four switches is a throughput change
+  for a tool this repo did not write, so where a number appears in section 1 or 4 it is not an
+  instrument reading its own units back.
+
+3. glmark2 through Zink, four scenes x 5 rounds
+------------------------------------------------
+  One library, each switch measured against the same library without it, through a GL frontend
+  (MESA_LOADER_DRIVER_OVERRIDE=zink, VK_DRIVER_FILES=out/p85, GL_RENDERER "zink Vulkan 1.4
+  (Turnip Adreno (TM) 740)"; a native glmark2 cannot carry Turnip, the freedreno gallium driver
+  does not load it).  Scenes `ideas build shadow terrain`, `duration=2.0`, --off-screen, arms
+  alternating per round, clock pinned to 680 MHz (raw
+  results/raw/glmark2/p85-switches/<switch>/fps.tsv).  `floor` is the widest same-arm spread
+  across the five rounds, so nothing in this table is outside its own noise:
+
+  switch          scene     off -> on          delta        floor
+  small-rp        ideas     1000 -> 1040       +40 (+4.0%)    64
+                  build     6317 -> 6409       +92 (+1.5%)   846
+                  shadow    4004 -> 3847     -157 (-3.9%)   693
+                  terrain    411 ->  438       +27 (+6.6%)    29
+  unsampled       ideas     1000 -> 1019       +19 (+1.9%)    91
+                  build     6185 -> 6083     -102 (-1.6%)   703
+                  shadow    3821 -> 3952     +131 (+3.4%)   711
+                  terrain    430 ->  412       -18 (-4.2%)    37
+  samples-skip    ideas     1054 -> 1043       -11 (-1.0%)   122
+                  build     6424 -> 6234     -190 (-3.0%)  1268
+                  shadow    3972 -> 4156     +184 (+4.6%)   791
+                  terrain    431 ->  421       -10 (-2.3%)    36
+  static-samples  ideas     1045 ->  993       -52 (-5.0%)    90
+                  build     6554 -> 6368     -186 (-2.8%)  1094
+                  shadow    3744 -> 4138     +394 (+10.5%)  626
+                  terrain    435 ->  433        -2 (-0.5%)    30
+
+  The signs flip from switch to switch on the same scene (build: +1.5, -1.6, -3.0, -2.8; shadow:
+  -3.9, +3.4, +4.6, +10.5), which is what a table of noise looks like.  Two things make this
+  instrument weak here rather than informative: a `duration=2.0` run of glmark2 has a same-arm
+  spread of 6% to 20% on these scenes, and the estimator is not consulted at all in eleven of
+  the twelve scenes - the debug-ICD census in results/glmark2-bw-0053-0058.log counts zero
+  autotune decisions outside `ideas`, whose passes carry 100 draws and so are above the gate the
+  0059 switch moves.  So this section is a control, not a price: no switch is a regression under
+  a GL frontend, and the frontend cannot see the shapes the switches are about.
+
+4. tests/a740-cmd-cost-bench.c, ns per recorded command (scripts/run-p85-switch-cmdcost.sh,
+  ROUNDS=8, CCB_ITERS=600, pinned to core 3, ABBA interleaved; raw results/raw/cmd-cost/)
+  --------------------------------------------------------------------------------------------
+  This bench never submits: it is the instrument for a saving that is host-side, where a GPU
+  timer has nothing to read and the rp-bench `record_ns` is inside its own spread.  The rows
+  are the medians of the per-round differences; `floor` is the base arm's own min-to-max
+  across rounds.
+
+  pair                        kind                off -> on              delta          floor
+  renderpass-smallrp          renderpass          644.5 -> 645.9          +1.4 (+0.2%)   72.9
+  renderpass_draws-smallrp    renderpass_draws   1565.1 -> 1623.7        +58.6 (+3.7%)  130.1
+  renderpass-unsampled        renderpass          657.6 -> 657.6           0.0 (+0.0%)    15.7
+  renderpass_draws-unsampled  renderpass_draws   2257.8 -> 1614.6      -643.2 (-28.5%)   135.5 *
+  renderpass-skip             renderpass          656.2 -> 654.9          -1.4 (-0.2%)    15.7
+  renderpass_big-skip         renderpass_big      662.8 -> 664.0          +1.2 (+0.2%)   117.1
+  renderpass-static           renderpass          657.5 -> 661.5          +3.9 (+0.6%)    41.7
+
+  The 0086 row was confirmed three ways: repeated in the same orientation (2278.7 -> 1642.0,
+  -636.7 ns, -27.9%, 8 of 8 rounds down, raw cmd-cost/p85-switches-renderpass_draws-unsampled),
+  and with the arms swapped so the fast path is the candidate's absence rather than its
+  presence (BASE_ENV empty, CAND_ENV=TU_DEBUG=no_unsampled_fast: 1634.1 -> 2263.0, +628.9 ns,
+  +38.5%, 8 of 8 rounds up, raw cmd-cost/p85-switches-swapped-renderpass_draws).  The same
+  swapped pair on the pass with no draws reads +10.4 ns (+1.6%, floor 20.9): inside the arm's
+  own spread, which is where the four rows of the other switches stay in both orientations.
+
+  So on the shipped line: 0086 makes recording a render pass that carries draws about 640 ns
+  cheaper, a quarter of the pass' host cost, and that is the patch's own recorded price
+  reproduced on p85 (its header: 2061.2 -> 1552.0 ns, -513.0 ns, -24.9%, one library with the
+  knob alone).  The saving appears only in the kind that records draws, matching where the
+  gate looks - it needs the pass' per-draw destination-read sum, so a pass with no draws
+  never reaches it.  For 0059/0060, 0074 and 0092 this instrument is flat: their cost is not
+  in the host-side recording of a pass (for 0059 the two CP_EVENT_WRITE7 it adds show up in
+  `end_ns` of the rp-bench above, +223.6% in the cell that the switch turns on), and 0074's
+  claim is a GPU number, not a host one.
+
+Reading
+-------
+  0059/0060 is the only one of the four that moves the GPU on a workload, and it moves it in the
+  direction the patch exists for: -7.3% on the blended 4-draw cell, where the estimator is
+  refused today and answers SYSMEM instead of GMEM.  The earlier pricing of the same cell on the
+  0058 line (results/rp-mode-small-rp.log, `srpdecide-s3-1280x720-d4`) read -20.2% at 168 854 ->
+  134 687; on p85 the same cell reads 157 044 -> 145 507.  The baseline got cheaper and the
+  candidate did not, so the recovery the patch makes on the shipped line is smaller than it was
+  on 0058 - something between 0058 and p85 took part of that win.  Which patch, was not
+  established here: no decision log exists for the p85 arms, and the mechanism claim in the
+  0059 record rests on the diag build of that older line.
+
+  0086 is CPU-side and section 4 shows it: recording a pass that carries draws gets 643 ns
+  cheaper, 8 of 8 rounds, reproduced in both orientations, while GPU time stays at +0.0% in
+  shape 5 and shape 0 here.  Its `record_ns` in this harness is useless for it (-8.0% in shape 5
+  against a same-arm spread of 20 989 against a delta of 12 031) and `cpu_ns` is not a CPU
+  measure at all here, because sync happens inside it.
+
+  0074 is the one candidate whose own number does not survive the line moving under it.  Its
+  claim is a GPU number, not a host one: shape 0 (a five-pass deferred chain that reads no
+  destination), d8, 320x256, paired median -1198 ns (-1.95% of a 61 us frame), 8 of 8 rounds
+  faster, bootstrap CI [-1406, -1094] against a 416 ns spread (results/samples-skip-rmw.log [4],
+  measured on the p71 line through this same switch).  The two shape rows above could not test
+  it - shape 3 blends, which is exactly what the gate excludes, so its +0.00% is the control the
+  record already has - and shape 2 at 1280x720 is the gate's shape but not its cell.  So the
+  cell was run on p85, one library, the switch alone, 320x256 d8, clock pinned, read with
+  scripts/clock-matched-ab.py (raw results/raw/rp-bench/p85-switches/samplesskip-s0-320x256-d8):
+
+      8 rounds   paired median  +52 ns (+0.09% of 55 677 ns)  CI [-52, +157]  3 of 8 rounds
+      10 rounds  paired median  -52 ns (-0.09% of 55 781 ns)                 5 of 10 rounds
+
+  Two runs, both inside the same-side spread of 287 ns, sign test p = 0.73 and p = 1.0.  The
+  -1.95% is not there on the shipped line, and something between p71 and p85 is why - the
+  candidate frames are the same 55.7 us the baseline gives with the switch on, so it is not that
+  the cell got slower across the board, it is that removing the counter pair stopped changing
+  the frame.  Which patch took it over was not established: no decision log was captured for
+  these arms.  What is not contradicted is the mechanism - the CS census still counts two fewer
+  `CP_EVENT_WRITE7` for such a pass - so the honest statement is that 0074 ships a command-stream
+  reduction whose frame-time price cannot be measured on the current line.
+
+  0092 was measured in steady state here, where it must be flat - its whole claim is the first
+  frames of a render-pass identity (results/rp-cold-samples-bound-0092.log: -26.3% over three
+  frames at 1600x900 shape 3, -24.1% in the cell, four independent measurements between -22.2%
+  and -26.9%).  A steady-state instrument cannot see it and a flat steady-state number is not
+  evidence against it.
+
+Not measured
+------------
+  What the p85 estimator answers for the s3-d4 cell with and without the switch (needs a
+  logging build of the p85 tree; the decision table quoted above is from the 0058 line), and the
+  same for the 0074 cell, which is what would say whether the counter pair stopped mattering
+  because the passes involved moved to a mode where it cannot.  A real client with sub-five-draw
+  render passes: the shape that wins is a probe cell.  Any other GPU, and no Android device.
+
+Verdict after this run
+----------------------
+  0059/0060 keep their claim and now have a cost attached: -7.3% GPU on the blended four-draw
+  cell on the shipped line, against +223.6% `end_ns` and +42.0% `record_ns` in that cell, which
+  is the pair of `CP_EVENT_WRITE7` per pass the patch buys.  The 0058-line price of the same
+  cell was -20.2%, so the patch is worth less on the line it ships on than it was where it was
+  written; which later patch took the difference is not established here.
+  0086 is confirmed, and its price is host-side, where its record said it would be: -643 ns per
+  recorded pass that carries draws (28.5%), reproduced in both orientations.
+  0074 loses its number.  The -1.95% on a five-pass 320x256 frame, measured twice on the p71 and
+  p74 lines, is not present on p85: +52 ns in 8 rounds and -52 ns in 10, both inside a 287 ns
+  same-side spread.  Its mechanism is untouched - two fewer counter packets per pass, as its CS
+  census says - and the shape-3 control agrees with the record; what is gone is the claim that
+  dropping them makes a frame faster on the current line.
+  0092 is untested here by construction (its claim is a cold three-frame transient and this
+  harness is steady state) and stays as results/rp-cold-samples-bound-0092.log left it.
+  None of the four is a GPU regression in gpu-ratemeter's `vk.prim` (180 rows, 0 flagged) or in
+  glmark2 through Zink (16 cells, none outside its own five-round spread).

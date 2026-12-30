@@ -29,7 +29,7 @@ build_arm() {
    git -C "$mesa" worktree remove "$tree" --force >/dev/null 2>&1
    rm -rf "$tree"
    git -C "$mesa" worktree add -B "$name" "$tree" "$base" >/dev/null 2>&1 || { echo "FAIL worktree $name"; return 1; }
-   if ! scripts/apply-patch-stack.sh "$tree" patches "${nums[@]}" > /tmp/opencode/apply-$name.log 2>&1; then
+   if ! scripts/apply-patch-stack.sh "$tree" "$repo/patches" "${nums[@]}" > /tmp/opencode/apply-$name.log 2>&1; then
       echo "FAIL apply $name:"; tail -8 /tmp/opencode/apply-$name.log; return 1
    fi
    if ! SRC=$tree OUT=out/$name BUILD_DIR=/tmp/opencode/$name-build bash scripts/build-candidate.sh > /tmp/opencode/build-$name.log 2>&1; then

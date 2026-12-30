@@ -86,14 +86,14 @@ the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 | **0056-turnip-tile-replay-charge-default** | tu: enable the tile-replay bandwidth charge by default | n/a | — | `results/rp-many-hash.log` `results/rp-mode-map.log` |
 | **0057-turnip-gmem-rmw-coalesce-cost** | tu: credit GMEM only for destination reads kept on-chip | n/a | — | `results/rp-mode-feature.log` `scripts/rp-mode-flag-ab-report.py` `scripts/rp-mode-rmw-rule.py` |
 | **0058-turnip-gmem-rmw-coalesce-default** | tu: enable the RMW credit by default | n/a | — | `results/rp-mode-rmw-rule.log` `scripts/rp-mode-rmw-rule.py` |
-| **0059-turnip-small-rp-bandwidth-decide** | tu: let the bandwidth estimator decide passes with fewer than five draws | n/a | — | `results/rp-mode-small-rp.log` `scripts/rp-mode-flag-ab-report.py` `scripts/rp-mode-rmw-rule.py` |
-| **0060-turnip-small-rp-decide-default** | tu: enable bandwidth decisions for small render passes by default | n/a | — | `results/rp-mode-rmw-rule.log` `results/rp-mode-small-rp.log` `scripts/rp-cs-smallrp-census.sh` `scripts/rp-mode-rmw-rule.py` |
+| **0059-turnip-small-rp-bandwidth-decide** | tu: let the bandwidth estimator decide passes with fewer than five draws | n/a | — | `results/rp-mode-small-rp.log` `scripts/rp-mode-flag-ab-report.py` `scripts/rp-mode-rmw-rule.py `results/p85-switch-matrix.log` |
+| **0060-turnip-small-rp-decide-default** | tu: enable bandwidth decisions for small render passes by default | n/a | — | `results/rp-mode-rmw-rule.log` `results/rp-mode-small-rp.log` `scripts/rp-cs-smallrp-census.sh` `scripts/rp-mode-rmw-rule.py `results/p85-switch-matrix.log` |
 | **0073-turnip-answer-a-draw-free-render-pass-without-the-autotuner** | tu: answer a draw-free render pass without the autotuner | n/a | — | `results/test-p71-ship.log` `results/zero-draw-rp-autotune.log` `scripts/zero-draw-rp-mode-check.sh` |
-| **0074-turnip-drop-the-samples-metric-when-no-draw-reads-destination** | tu: drop the samples metric from a pass that cannot earn the credit | n/a | — | `results/samples-skip-rmw.log` |
+| **0074-turnip-drop-the-samples-metric-when-no-draw-reads-destination** | tu: drop the samples metric from a pass that cannot earn the credit | n/a | — | `results/samples-skip-rmw.log `results/p85-switch-matrix.log` |
 | **0083-turnip-one-chunk-of-autotune-render-pass-buffers-per-command-buffer** | tu: share autotune render-pass buffers from one chunk per command buffer | n/a | — | `tests/a740-cmd-cost-bench.c` |
-| **0086-turnip-unsampled-rp-no-history** | tu: answer an unsampled render pass from the model without history | n/a | — | `results/autotune-unsampled-0086.log` `results/cts-rp-0086.log` `scripts/rp-cs-unsampled-identity.py` `scripts/rp-unsampled-mode-check.sh` |
-| **0091-turnip-secondary-cb-autotune-batch** | tu: hand secondary command-buffer autotune batches to the queue | n/a | — | `results/secondary-cb-autotune-0091.log` `results/secondary-cb-autotune-p78.log` |
-| **0092-turnip-samples-bound-while-the-counter-is-empty** | tu: bound estimator samples while the samples counter is empty | n/a | — | `results/rp-cold-samples-bound-0092.log` `results/rp-mode-static-prior.log` |
+| **0086-turnip-unsampled-rp-no-history** | tu: answer an unsampled render pass from the model without history | n/a | — | `results/autotune-unsampled-0086.log` `results/cts-rp-0086.log` `scripts/rp-cs-unsampled-identity.py` `scripts/rp-unsampled-mode-check.sh `results/p85-switch-matrix.log` |
+| **0091-turnip-secondary-cb-autotune-batch** | tu: hand secondary command-buffer autotune batches to the queue | n/a | — | `results/secondary-cb-autotune-0091.log` `results/secondary-cb-autotune-p78.log` `results/secondary-cb-0091-upstream.log` `results/ratemeter-secondary-cmdbufs.log` |
+| **0092-turnip-samples-bound-while-the-counter-is-empty** | tu: bound estimator samples while the samples counter is empty | n/a | — | `results/rp-cold-samples-bound-0092.log` `results/rp-mode-static-prior.log `results/p85-switch-matrix.log` |
 
 ### Release set - Device init, state and the debug environment
 
