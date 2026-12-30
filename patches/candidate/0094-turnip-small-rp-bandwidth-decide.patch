@@ -1,0 +1,240 @@
+tu: let the bandwidth estimator decide small render passes
+
+Three changes at one place in get_optimal_mode, carried as one patch because
+each one is reachable only through the others.
+
+The upstream refusal returns SYSMEM for any pass of fewer than five draws
+before an algorithm runs, on the ground that a small pass is hard to identify
+across command buffers. That is a property of a tuner that learns; the
+bandwidth estimator keeps no history between command buffers, so a pass of four
+draws is as decidable as one of forty. Lift the refusal for that algorithm, on
+by default, with TU_AUTOTUNE_FLAGS=no_small_rp_decide to restore it.
+
+Answer a draw-free pass from the traffic the pass itself declares, in the
+estimator's own order and tie-break, without the key, the history entry or the
+samples counter: all three draw-dependent terms are zero there. It is not
+always SYSMEM - a pass that clears and does not store goes to GMEM - and
+TU_DEBUG=no_zero_draw_fast restores the decision.
+
+Answer an unsampled pass from the model without waiting for history.
+
+Verified as a set: applied on the 44-patch line, the tree is byte for byte the
+published p85 tree.
+
+Generated-by: LLM
+---
+
+mode: the bandwidth estimator decides a render pass of fewer than five draws, and a
+draw-free one is answered without it.
+
+The estimator keeps no history between command buffers, so the upstream reason for the
+refusal - a small pass is hard to identify across CBs - does not apply to it, and refusing
+only guarantees the default answer.  The fast path for a draw-free pass lives below that
+refusal and is reachable only while the lift is on, which is why the two ship together.
+
+Evidence: results/rp-mode-small-rp.log and results/rp-mode-rmw-rule.log (the answers the
+lift produces against the measured mode map), results/zero-draw-rp-autotune.log (the
+draw-free fast path: 21/21 identical answers over 7 shapes and -1 286 ns of recorded
+render pass, 5/5 rounds, with no GPU cost: +26 ns on a 2 031 ns floor),
+results/smallrp-cutoff-0059.log (what one decision is worth per draw count on the shipped
+line, measured with patches/diag/0041-small-rp-decide-min-knob.patch),
+results/p85-switch-matrix.log (the kill switch priced on one library),
+results/cts-rp-0086.log and results/test-p71-ship.log (gates as the patches shipped).
+
+Relations: 0074, 0086 and 0092 sit in the same estimator region and were gated with these
+three in p85; dropping the three rebases 0074's tu_util context only, no content.  0088
+memoises the identity hash this patch's decisions call.
+
+Why it is in candidate and not in the release.  Priced per draw count on the shipped line,
+the estimator answers a blended pass SYSMEM at one and two draws and GMEM from three, at
+640x360, 1280x720 and 1920x1080 alike, so below three draws the lift returns the refusal's
+own answer and costs vkCmdEndRendering alone (+729 ns and +1 068 ns per pass, 10/10 rounds
+worse in both cells); the wins it exists for are real (-3.09% at three draws and -11.06% at
+four, 10 of 10 paired rounds) but they are smaller on this line than where the patch was
+written (-7.3% to -11.1% at four draws against the -20.2% of the 0058 line), and the host
+cost is +2.7 us per decided pass above the crossover.  Nobody has yet measured the same
+patch with the refusal stopping at three draws, which is what results/smallrp-cutoff-0059.log
+recommends; until that is done and gated, this is a measured candidate, in no release.
+
+Source base: Mesa 27.0.0-devel 7b0e7e5b942 plus the 44 patches of
+patches/RELEASE-STACK.txt (the p85 line without 0059, 0060 and 0073), i.e. the line at
+3113d8b9e34.  Tree trees/smallrp-cand @ 136acb75198.  With this patch applied the tree is
+byte for byte the published 27.0.0-devel-android-p85 tree.
+
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -106,6 +106,9 @@ enum class tu_autotune::mod_flag : uint8_t {
+    GMEM_RMW_COALESCE = BIT(5), /* Credit GMEM only for the destination reads it keeps
+                                 * off memory, instead of discounting all draw traffic.
+                                 */
++   SMALL_RP_DECIDE = BIT(6),   /* Decide a render pass of fewer than five draws with the
++                                * bandwidth estimator instead of refusing it.
++                                */
+ };
+ 
+ /* Metric flags, for internal tracking of enabled metrics. */
+@@ -226,6 +229,7 @@ struct PACKED tu_autotune::config_t {
+       MODF_STR(PREEMPT_OPTIMIZE);
+       MODF_STR(GMEM_TILE_REPLAY);
+       MODF_STR(GMEM_RMW_COALESCE);
++      MODF_STR(SMALL_RP_DECIDE);
+       str += ")";
+ 
+       str += ", Metric Flags: 0x" + std::to_string(metric_flags) + " (";
+@@ -324,8 +328,8 @@ tu_autotune::get_env_config()
+          mod_flags = parse_mod_flags(flags_env_str, mod_flags, supported_mod_flags, &unknown);
+          if (unknown) {
+             mesa_logw("Unrecognized name in TU_AUTOTUNE_FLAGS='%s'; supported: big_gmem, "
+-                      "tune_small, preempt_optimize, tile_replay, rmw_coalesce, each also "
+-                      "as no_<name>, plus all and none",
++                      "tune_small, preempt_optimize, tile_replay, rmw_coalesce, "
++                      "small_rp_decide, each also as no_<name>, plus all and none",
+                       flags_env_str);
+          }
+ 
+@@ -354,7 +358,8 @@ tu_autotune::get_supported_mod_flags(tu_device *device) const
+    uint32_t supported_mod_flags =
+       static_cast<uint32_t>(mod_flag::BIG_GMEM) | static_cast<uint32_t>(mod_flag::TUNE_SMALL) |
+       static_cast<uint32_t>(mod_flag::GMEM_TILE_REPLAY) |
+-      static_cast<uint32_t>(mod_flag::GMEM_RMW_COALESCE);
++      static_cast<uint32_t>(mod_flag::GMEM_RMW_COALESCE) |
++      static_cast<uint32_t>(mod_flag::SMALL_RP_DECIDE);
+    if (device->physical_device->info->props.max_draw_states > TU_DRAW_STATE_AT_WRITE_RP_HASH &&
+        device->physical_device->is_perf_cntr_selectable) {
+       supported_mod_flags |= static_cast<uint32_t>(mod_flag::PREEMPT_OPTIMIZE);
+@@ -374,12 +379,21 @@ tu_autotune::get_supported_mod_flags(tu_device *device) const
+  * destination reads stay in SYSMEM on its own, and the charge keeps a multi-tile
+  * pass there once the draw traffic is cheap.
+  * TU_AUTOTUNE_FLAGS=no_rmw_coalesce restores the previous default.
++ *
++ * SMALL_RP_DECIDE is on here too: the fewer-than-five-draws refusal is a rule about
++ * a tuner that keeps history, while BANDWIDTH keeps none and answers from the pass
++ * itself, so the refusal only forces SYSMEM on passes that could use GMEM.  It is
++ * inert where the model has nothing to gain: a pass that neither survives nor reads
++ * is charged its whole draw traffic and answers SYSMEM.
++ * TU_AUTOTUNE_FLAGS=no_small_rp_decide restores the refusal for the default
++ * algorithm; tune_small still opens small passes to the algorithms that learn.
+  */
+ uint32_t
+ tu_autotune::get_default_mod_flags()
+ {
+    return static_cast<uint32_t>(mod_flag::GMEM_TILE_REPLAY) |
+-          static_cast<uint32_t>(mod_flag::GMEM_RMW_COALESCE);
++          static_cast<uint32_t>(mod_flag::GMEM_RMW_COALESCE) |
++          static_cast<uint32_t>(mod_flag::SMALL_RP_DECIDE);
+ }
+ 
+ /* Parse a modifier list against the modifier table, starting from `defaults`.
+@@ -402,6 +416,7 @@ tu_autotune::parse_mod_flags(const char *str, uint32_t defaults, uint32_t suppor
+       { "preempt_optimize", static_cast<uint32_t>(mod_flag::PREEMPT_OPTIMIZE) },
+       { "tile_replay", static_cast<uint32_t>(mod_flag::GMEM_TILE_REPLAY) },
+       { "rmw_coalesce", static_cast<uint32_t>(mod_flag::GMEM_RMW_COALESCE) },
++      { "small_rp_decide", static_cast<uint32_t>(mod_flag::SMALL_RP_DECIDE) },
+       { NULL, 0 }
+    };
+ 
+@@ -2282,9 +2297,25 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+     * edge cases yet, we just disable the autotuner for small RPs entirely for now unless TUNE_SMALL is specified.
+     *
+     * Note: If we detect a small RP to be latency sensitive, we enable the autotuner for it anyway.
++    *
++    * That reason belongs to the tuners that learn.  The bandwidth estimator keeps no
++    * history between command buffers: get_optimal_mode answers from the render pass in
++    * front of it, so a pass of four draws is as decidable as one of forty, and refusing
++    * it only guarantees the default answer.  Lifting the cutoff for BANDWIDTH lets small
++    * blended passes choose GMEM while depth-tested passes still stay in SYSMEM.
++    *
++    * The cost is bounded by the decision: the samples counter is emitted per pass,
++    * adding a pair of CP_EVENT_WRITE7, so deciding has a small GPU cost even when the
++    * answer would have been SYSMEM.  That is below the gain when the pass can move.
++    *
++    * So the cutoff stays for algorithms that keep history and goes for the one that does
++    * not, behind SMALL_RP_DECIDE.  TUNE_SMALL still lifts it for every algorithm.
+     */
+-   bool ignore_small_rp = !config.test(mod_flag::TUNE_SMALL) && rp_state->drawcall_count < 5 &&
+-                          (!latency_info || !latency_info->seen_latency_spike);
++   bool small_rp = rp_state->drawcall_count < 5 &&
++                   (!latency_info || !latency_info->seen_latency_spike);
++   bool ignore_small_rp = !config.test(mod_flag::TUNE_SMALL) && small_rp &&
++                          !(config.test(mod_flag::SMALL_RP_DECIDE) &&
++                            config.is_enabled(algorithm::BANDWIDTH));
+ 
+    if (!enabled)
+       return forced("Autotuner is disabled", default_mode);
+@@ -2324,6 +2355,56 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+       return forced(early_return_reason, *early_return_mode);
+    }
+ 
++   /* A render pass with no draws has no draw traffic, so every term of the bandwidth model
++    * that is not a property of the render pass itself is zero: total_draw_call_bandwidth,
++    * coalesced_rmw_bandwidth and tile_replay_bandwidth all depend on the draw count.  What
++    * is left is the traffic the pass declares in tu_render_pass_bandwidth_config(), known
++    * when the render pass is created.
++    *
++    * Answer from that traffic without generating the key, looking up or creating history,
++    * or emitting the samples counter the history would use.  The arithmetic matches
++    * bandwidth_algo::get_optimal_mode() with those three terms at zero, in the same order,
++    * with the same `<=` tie-break: a clear-only pass with no store goes to GMEM; a pass
++    * that loads or stores stays in SYSMEM.
++    *
++    * A draw-free pass is below the small-render-pass cutoff, so it gets past that
++    * refusal only because SMALL_RP_DECIDE lifts it for BANDWIDTH.
++    *
++    * TU_DEBUG=no_zero_draw_fast restores the normal path.
++    */
++   if (can_early_return && rp_state->drawcall_count == 0 &&
++       !TU_DEBUG(NO_ZERO_DRAW_FAST) &&
++       !config.is_enabled(algorithm::PROFILED) &&
++       !config.is_enabled(algorithm::PROFILED_IMM) &&
++       config.is_enabled(algorithm::BANDWIDTH)) {
++      uint32_t pass_pixel_count = 0;
++      if (cmd_state->per_layer_render_area) {
++         for (unsigned i = 0; i < pass->num_views; i++) {
++            const VkExtent2D &extent = cmd_state->render_areas[i].extent;
++            pass_pixel_count += extent.width * extent.height;
++         }
++      } else {
++         const VkExtent2D &extent = cmd_state->render_areas[0].extent;
++         pass_pixel_count = extent.width * extent.height *
++                            MAX2(pass->num_views, framebuffer->layers);
++      }
++
++      const uint64_t sysmem_bandwidth =
++         static_cast<uint64_t>(pass->sysmem_bandwidth_per_pixel) * pass_pixel_count;
++      const uint64_t gmem_bandwidth =
++         static_cast<uint64_t>(pass->gmem_bandwidth_per_pixel) * pass_pixel_count * 11 / 10;
++
++      const render_mode mode =
++         sysmem_bandwidth <= gmem_bandwidth ? render_mode::SYSMEM : render_mode::GMEM;
++
++      at_log_base("no draws: using %s, sysmem_bandwidth=%" PRIu64
++                  " gmem_bandwidth=%" PRIu64 " pass_pixel_count=%" PRIu32,
++                  render_mode_str(mode), sysmem_bandwidth, gmem_bandwidth,
++                  pass_pixel_count);
++
++      return forced("No draws to tune: the render pass answers for itself", mode);
++   }
++
+    rp_key key(0);
+    if (key_opt)
+       key = *key_opt;
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -58,6 +58,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
+    { "no_lrz_memo", TU_DEBUG_NO_LRZ_MEMO },
++   { "no_zero_draw_fast", TU_DEBUG_NO_ZERO_DRAW_FAST },
+    { "no_samples_skip", TU_DEBUG_NO_SAMPLES_SKIP },
+    { "no_unsampled_fast", TU_DEBUG_NO_UNSAMPLED_FAST },
+    { "no_pipeline_draw_state", TU_DEBUG_NO_PIPELINE_DRAW_STATE },
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -76,6 +76,7 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
+    TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
+    TU_DEBUG_NO_LRZ_MEMO               = BITFIELD64_BIT(40),
++   TU_DEBUG_NO_ZERO_DRAW_FAST         = BITFIELD64_BIT(42),
+    TU_DEBUG_NO_SAMPLES_SKIP           = BITFIELD64_BIT(43),
+    TU_DEBUG_NO_UNSAMPLED_FAST         = BITFIELD64_BIT(44),
+    TU_DEBUG_NO_PIPELINE_DRAW_STATE     = BITFIELD64_BIT(45),

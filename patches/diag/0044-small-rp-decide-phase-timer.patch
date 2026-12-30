@@ -1,0 +1,145 @@
+Time each phase of a small-render-pass decision inside the driver.
+
+Applies on top of 0043.  TU_DEBUG=probe_decide_timing accumulates the
+nanoseconds spent in key generation, the history lookup, the rp_entry attach and
+the rest of get_optimal_mode, and prints the averages every 256 calls together
+with what one os_time_get_nano() costs, so the phases are read net of the clock.
+The arm sweep (0043) differences end_ns, whose floor on this host is larger than
+most of the pieces; this reads them directly on one library.
+
+No core is pinned: the device's cores do not share a clock under
+simple_ondemand (0.4-1.5 GHz big, ~0.6 GHz little) and pinning to core 0
+measured 3x slower end_ns than an unpinned run.  Read the shares between phases
+from the run whose total is lowest, not the absolute nanoseconds.
+
+Source base: 7b0e7e5b942 plus the 44 patches of patches/RELEASE-STACK.txt, then
+0043; tree trees/smallrp-cost at 1a8201410d4.  Built as git-1a8201410d,
+out/smallrp-cost2.  Verdict and numbers: results/smallrp-decide-cost.log.
+
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index af4779c7163..b6f6db754c1 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -12,6 +12,7 @@
+ #include <string>
+ #include <string_view>
+ 
++#include "util/os_time.h"
+ #include "util/rand_xor.h"
+ 
+ #define XXH_INLINE_ALL
+@@ -2229,10 +2230,66 @@ rp_attachments_draw_reads_dst(const struct tu_cmd_state *cmd_state, const struct
+    return false;
+ }
+ 
++/* diag 0044: where a decision's host time goes.  Accumulated over every call while
++ * TU_DEBUG=probe_decide_timing is set, printed and reset every 2048 calls, so each phase is
++ * averaged over a run instead of differenced out of end_ns.
++ */
++static struct {
++   uint64_t calls, refused;
++   uint64_t total_ns, key_ns, hist_ns, entry_ns;
++   uint64_t clock_ns, clock_calls;
++} tu_diag;
++
+ tu_autotune::render_mode
+ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx,
+                               rp_key_opt key_opt, uint32_t vsc_tile_count)
+ {
++   const bool diag_on = TU_DEBUG(PROBE_DECIDE_TIMING);
++   int64_t diag_t = diag_on ? os_time_get_nano() : 0;
++   if (diag_on) {
++      /* what one read of the clock costs, so the phases can be read net of it */
++      const int64_t c1 = os_time_get_nano();
++      const int64_t c2 = os_time_get_nano();
++      tu_diag.clock_ns += (uint64_t) (c2 - c1);
++      tu_diag.clock_calls++;
++   }
++   int diag_stage = 0;
++   auto diag_mark = [&](int stage, uint64_t *acc) {
++      if (diag_on) {
++         const int64_t n = os_time_get_nano();
++         if (acc)
++            *acc += (uint64_t) (n - diag_t);
++         diag_t = n;
++      }
++      diag_stage = stage;
++   };
++   struct diag_scope_t {
++      int64_t t0;
++      bool on;
++      int *stage;
++      ~diag_scope_t()
++      {
++         if (!on)
++            return;
++         const int64_t now = os_time_get_nano();
++         tu_diag.total_ns += (uint64_t) (now - t0);
++         if (*stage < 1)
++            tu_diag.refused++;
++         if (++tu_diag.calls % 256 == 0) {
++            const uint64_t c = tu_diag.calls;
++            const uint64_t rest =
++               tu_diag.total_ns - tu_diag.key_ns - tu_diag.hist_ns - tu_diag.entry_ns;
++            mesa_logi("decide-diag: calls=%" PRIu64 " refused=%" PRIu64 " avg_ns total=%" PRIu64
++                      " key=%" PRIu64 " hist=%" PRIu64 " entry=%" PRIu64 " rest=%" PRIu64,
++                      c, tu_diag.refused, tu_diag.total_ns / c, tu_diag.key_ns / c,
++                      tu_diag.hist_ns / c, tu_diag.entry_ns / c, rest / c);
++            mesa_logi("decide-diag: clock=%" PRIu64 " ns per read",
++                      tu_diag.clock_ns / MAX2(tu_diag.clock_calls, (uint64_t) 1));
++            memset(&tu_diag, 0, sizeof(tu_diag));
++         }
++      }
++   } diag_scope{diag_t, diag_on, &diag_stage};
++
+    const struct tu_cmd_state *cmd_state = &cmd_buffer->state;
+    const struct tu_render_pass *pass = cmd_state->pass;
+    const struct tu_framebuffer *framebuffer = cmd_state->framebuffer;
+@@ -2418,6 +2475,7 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+       key = rp_key(pass, framebuffer, cmd_buffer); /* diag 0043: no per-CB salt map */
+    else
+       key = cb_ctx.generate_rp_key(pass, framebuffer, cmd_buffer);
++   diag_mark(1, &tu_diag.key_ns);
+ 
+    /* diag 0043: the model on its own, without the history or the entry.  The mode is not the
+     * shipped one for a pass that has been sampled; the arm is for host cost only.
+@@ -2499,6 +2557,7 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+    }
+ 
+    rp_history_handle history_handle = find_or_create_rp_history(key);
++   diag_mark(2, &tu_diag.hist_ns);
+    rp_history &history = *history_handle;
+    if (config.test(mod_flag::PREEMPT_OPTIMIZE)) {
+       if (!latency_info && !key_opt)
+@@ -2562,6 +2621,7 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+    }
+ 
+    *rp_ctx = cb_ctx.attach_rp_entry(device, std::move(history_handle), config, rp_state->drawcall_count);
++   diag_mark(3, &tu_diag.entry_ns);
+ 
+    /* diag 0043: everything but the arithmetic, so the model is the remainder. */
+    if (TU_DEBUG(PROBE_DECIDE_NO_MODEL))
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 5049c94251b..831670be9ed 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -68,6 +68,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "probe_decide_no_hist", TU_DEBUG_PROBE_DECIDE_NO_HIST },
+    { "probe_decide_no_entry", TU_DEBUG_PROBE_DECIDE_NO_ENTRY },
+    { "probe_decide_no_model", TU_DEBUG_PROBE_DECIDE_NO_MODEL },
++   { "probe_decide_timing", TU_DEBUG_PROBE_DECIDE_TIMING },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index 6ff833a021c..db7819bb9c5 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -86,6 +86,7 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_PROBE_DECIDE_NO_HIST       = BITFIELD64_BIT(49),
+    TU_DEBUG_PROBE_DECIDE_NO_ENTRY      = BITFIELD64_BIT(50),
+    TU_DEBUG_PROBE_DECIDE_NO_MODEL      = BITFIELD64_BIT(51),
++   TU_DEBUG_PROBE_DECIDE_TIMING        = BITFIELD64_BIT(52),
+ };
+ 
+ struct tu_env {

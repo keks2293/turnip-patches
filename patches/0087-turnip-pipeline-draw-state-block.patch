@@ -51,6 +51,8 @@ Source base: 38f33f321a (ship line through 0086, release-27.0.0-p77).  Built as 
 
 Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
+Re-exported against Mesa 27.0.0-devel at 3113d8b9e34 (2026-12-30): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
 @@ -1373,6 +1373,73 @@ tu_cs_emit_draw_state(struct tu_cs *cs, uint32_t id, struct tu_draw_state state)
@@ -229,8 +231,8 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above 
  struct tu_compute_pipeline {
 --- a/src/freedreno/vulkan/tu_util.cc
 +++ b/src/freedreno/vulkan/tu_util.cc
-@@ -61,6 +61,7 @@ static const struct debug_control tu_debug_options[] = {
-    { "no_zero_draw_fast", TU_DEBUG_NO_ZERO_DRAW_FAST },
+@@ -60,6 +60,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "no_lrz_memo", TU_DEBUG_NO_LRZ_MEMO },
     { "no_samples_skip", TU_DEBUG_NO_SAMPLES_SKIP },
     { "no_unsampled_fast", TU_DEBUG_NO_UNSAMPLED_FAST },
 +   { "no_pipeline_draw_state", TU_DEBUG_NO_PIPELINE_DRAW_STATE },
@@ -239,8 +241,8 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above 
  
 --- a/src/freedreno/vulkan/tu_util.h
 +++ b/src/freedreno/vulkan/tu_util.h
-@@ -79,6 +79,7 @@ enum tu_debug_flags : uint64_t
-    TU_DEBUG_NO_ZERO_DRAW_FAST         = BITFIELD64_BIT(42),
+@@ -78,6 +78,7 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_NO_LRZ_MEMO               = BITFIELD64_BIT(40),
     TU_DEBUG_NO_SAMPLES_SKIP           = BITFIELD64_BIT(43),
     TU_DEBUG_NO_UNSAMPLED_FAST         = BITFIELD64_BIT(44),
 +   TU_DEBUG_NO_PIPELINE_DRAW_STATE     = BITFIELD64_BIT(45),

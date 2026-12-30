@@ -1,0 +1,78 @@
+# MR !47708 (rm/tu-ubwc-compat) R16_FLOAT / TYPELESS + SFLOAT classes on A740, 2026-12-30
+# probe: tests/a740-ubwc-list-clearval-probe.c (extended: vkd3d R16_TYPELESS list,
+# DXVK R16_TYPELESS family, R16_SFLOAT list, uint clear + R16_SFLOAT view sample,
+# plus R32G32_SFLOAT and R16G16B16A16_SFLOAT lists; plain = non-mutable no-list reference)
+# MR build: out/mr47708-c826 (c82673aae24 = 0006+0011+0012 on d050e9730a0)
+# baseline: out/upstream-base (44a9ebbe9aa; freedreno_ubwc.h identical to d050e9730a0)
+
+=== c82673aae24 (MR) ===
+R32G32B32A32_SFLOAT+int list   memreq list=0x9000 control=0x8000 plain=0x9000  list keeps UBWC metadata (= plain)
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R32_SFLOAT+int list            memreq list=0x3000 control=0x2000 plain=0x3000  list keeps UBWC metadata (= plain)
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R32G32_SFLOAT+int list         memreq list=0x5000 control=0x4000 plain=0x5000  list keeps UBWC metadata (= plain)
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R16G16_SFLOAT+int list         memreq list=0x3000 control=0x2000 plain=0x3000  list keeps UBWC metadata (= plain)
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R16G16B16A16_SFLOAT+int list   memreq list=0x5000 control=0x4000 plain=0x5000  list keeps UBWC metadata (= plain)
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R16_UNORM+int list             memreq list=0x3000 control=0x1000 plain=0x3000  list keeps UBWC metadata (= plain)
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R10G10B10A2_UNORM+UINT list    memreq list=0x3000 control=0x2000 plain=0x3000  list keeps UBWC metadata (= plain)
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R16_TYPELESS (vkd3d list)      memreq list=0x3000 control=0x1000 plain=0x3000  list keeps UBWC metadata (= plain)
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+  list as R16_SFLOAT       float-view bits=3f800000 expect=3f800000 PASS
+  ctl  as R16_SFLOAT       float-view bits=3f800000 expect=3f800000 PASS
+R16_TYPELESS (DXVK family)     memreq list=0x3000 control=0x1000 plain=0x3000  list keeps UBWC metadata (= plain)
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R16_SFLOAT+int list            memreq list=0x3000 control=0x1000 plain=0x3000  list keeps UBWC metadata (= plain)
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+RESULT: PASS: 0 failing case(s)
+rc=0
+
+=== 44a9ebbe9aa (base) ===
+R32G32B32A32_SFLOAT+int list   memreq list=0x8000 control=0x8000 plain=0x9000  list is linear
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R32_SFLOAT+int list            memreq list=0x2000 control=0x2000 plain=0x3000  list is linear
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R32G32_SFLOAT+int list         memreq list=0x4000 control=0x4000 plain=0x5000  list is linear
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R16G16_SFLOAT+int list         memreq list=0x2000 control=0x2000 plain=0x3000  list is linear
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R16G16B16A16_SFLOAT+int list   memreq list=0x4000 control=0x4000 plain=0x5000  list is linear
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R16_UNORM+int list             memreq list=0x2000 control=0x1000 plain=0x3000  list tiled without UBWC metadata
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R10G10B10A2_UNORM+UINT list    memreq list=0x2000 control=0x2000 plain=0x3000  list is linear
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R16_TYPELESS (vkd3d list)      memreq list=0x2000 control=0x1000 plain=0x3000  list tiled without UBWC metadata
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+  list as R16_SFLOAT       float-view bits=3f800000 expect=3f800000 PASS
+  ctl  as R16_SFLOAT       float-view bits=3f800000 expect=3f800000 PASS
+R16_TYPELESS (DXVK family)     memreq list=0x2000 control=0x1000 plain=0x3000  list tiled without UBWC metadata
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R16_SFLOAT+int list            memreq list=0x2000 control=0x1000 plain=0x3000  list tiled without UBWC metadata
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+RESULT: PASS: 0 failing case(s)
+rc=0

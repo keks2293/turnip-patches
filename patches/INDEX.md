@@ -6,16 +6,16 @@ itself says about its dependencies. The reasoning and the measured numbers are
 in each patch header, and the record of a measurement is the log in the last
 column: this table is a map, not a summary.
 
-- `patches/*.patch` (47) - the release set, applied in the order of
+- `patches/*.patch` (44) - the release set, applied in the order of
   `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries.
-- `patches/candidate/` (3) - measured, not shipped, in no release.
-- `patches/dropped/` (19) - retired from the release and candidate
+- `patches/candidate/` (4) - measured, not shipped, in no release.
+- `patches/dropped/` (22) - retired from the release and candidate
   sets by the 2026-12-19 audit; kept as records, applied by no recipe:
   `patches/dropped/README.md`.
 - `patches/waiting-for-mr/` (1) - waiting on an upstream MR that
   carries the same change; kept as records, applied by no recipe:
   `patches/waiting-for-mr/README.md`.
-- `patches/diag/` (35) - instrumented builds that prove a hypothesis or
+- `patches/diag/` (39) - instrumented builds that prove a hypothesis or
   price a mechanism. Index and verdicts: `patches/diag/README.md`.
 - `patches/armada/` (4) - device-image patches, substituted into the
   mesa spec by `image-build/build.sh`, and the extras of the `armada` build path.
@@ -38,7 +38,7 @@ Three build paths, one list: `scripts/build-line.sh <ours|armada|android>` build
 - then the extras of `patches/stacks/extras/<path>.txt`. `stack-compose.sh` prints
 the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 
-64 further names do not resolve and are reported as advisory: they are in an archived report or a dated audit section, they name a patch file that was deleted on purpose (see Numbering above), or they are paths in another project's tree.
+66 further names do not resolve and are reported as advisory: they are in an archived report or a dated audit section, they name a patch file that was deleted on purpose (see Numbering above), or they are paths in another project's tree.
 
 ### Release set - Image layout, formats and UBWC compatibility
 
@@ -86,14 +86,11 @@ the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 | **0056-turnip-tile-replay-charge-default** | tu: enable the tile-replay bandwidth charge by default | n/a | — | `results/rp-many-hash.log` `results/rp-mode-map.log` |
 | **0057-turnip-gmem-rmw-coalesce-cost** | tu: credit GMEM only for destination reads kept on-chip | n/a | — | `results/rp-mode-feature.log` `scripts/rp-mode-flag-ab-report.py` `scripts/rp-mode-rmw-rule.py` |
 | **0058-turnip-gmem-rmw-coalesce-default** | tu: enable the RMW credit by default | n/a | — | `results/rp-mode-rmw-rule.log` `scripts/rp-mode-rmw-rule.py` |
-| **0059-turnip-small-rp-bandwidth-decide** | tu: let the bandwidth estimator decide passes with fewer than five draws | n/a | — | `results/rp-mode-small-rp.log` `scripts/rp-mode-flag-ab-report.py` `scripts/rp-mode-rmw-rule.py `results/p85-switch-matrix.log` |
-| **0060-turnip-small-rp-decide-default** | tu: enable bandwidth decisions for small render passes by default | n/a | — | `results/rp-mode-rmw-rule.log` `results/rp-mode-small-rp.log` `scripts/rp-cs-smallrp-census.sh` `scripts/rp-mode-rmw-rule.py `results/p85-switch-matrix.log` |
-| **0073-turnip-answer-a-draw-free-render-pass-without-the-autotuner** | tu: answer a draw-free render pass without the autotuner | n/a | — | `results/test-p71-ship.log` `results/zero-draw-rp-autotune.log` `scripts/zero-draw-rp-mode-check.sh` |
-| **0074-turnip-drop-the-samples-metric-when-no-draw-reads-destination** | tu: drop the samples metric from a pass that cannot earn the credit | n/a | — | `results/samples-skip-rmw.log `results/p85-switch-matrix.log` |
+| **0074-turnip-drop-the-samples-metric-when-no-draw-reads-destination** | tu: drop the samples metric from a pass that cannot earn the credit | n/a | — | `results/p85-switch-matrix.log` `results/samples-skip-rmw.log` |
 | **0083-turnip-one-chunk-of-autotune-render-pass-buffers-per-command-buffer** | tu: share autotune render-pass buffers from one chunk per command buffer | n/a | — | `tests/a740-cmd-cost-bench.c` |
-| **0086-turnip-unsampled-rp-no-history** | tu: answer an unsampled render pass from the model without history | n/a | — | `results/autotune-unsampled-0086.log` `results/cts-rp-0086.log` `scripts/rp-cs-unsampled-identity.py` `scripts/rp-unsampled-mode-check.sh `results/p85-switch-matrix.log` |
-| **0091-turnip-secondary-cb-autotune-batch** | tu: hand secondary command-buffer autotune batches to the queue | n/a | — | `results/secondary-cb-autotune-0091.log` `results/secondary-cb-autotune-p78.log` `results/secondary-cb-0091-upstream.log` `results/ratemeter-secondary-cmdbufs.log` |
-| **0092-turnip-samples-bound-while-the-counter-is-empty** | tu: bound estimator samples while the samples counter is empty | n/a | — | `results/rp-cold-samples-bound-0092.log` `results/rp-mode-static-prior.log `results/p85-switch-matrix.log` |
+| **0086-turnip-unsampled-rp-no-history** | tu: answer an unsampled render pass from the model without history | n/a | — | `results/autotune-unsampled-0086.log` `results/cts-rp-0086.log` `results/p85-switch-matrix.log` `scripts/rp-cs-unsampled-identity.py` |
+| **0091-turnip-secondary-cb-autotune-batch** | tu: hand secondary command-buffer autotune batches to the queue | n/a | — | `results/secondary-cb-autotune-0091.log` `results/secondary-cb-autotune-p78.log` |
+| **0092-turnip-samples-bound-while-the-counter-is-empty** | tu: bound estimator samples while the samples counter is empty | n/a | — | `results/p85-switch-matrix.log` `results/rp-cold-samples-bound-0092.log` `results/rp-mode-static-prior.log` |
 
 ### Release set - Device init, state and the debug environment
 
@@ -119,6 +116,7 @@ the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 | **0033-turnip-d32s8-clear-common-hoist** | Hoist the layer/rect-invariant generic clear setup for D32S8. | n/a | `dc235840b19`; — | `results/bench-d32s8-clear.log` |
 | **0076-turnip-query-wait-sleep** | wait_for_available() polled the availability bit with no delay and no sleep until a five second | n/a | `08f2049767a`; — | `results/query-wait-spin-0076.log` `tests/a740-query-wait-spin-probe.c` |
 | **0088-turnip-rp-identity-hash-memo** | An RP identity hash is memoised per command buffer | n/a | `fc650e50e8`; 0073 and 0086 remove whole calls to this path (a draw-free pass and an unsampled pass never build a key), so they bound what this memo can reach; 0083 sits in… | `results/rp-key-memo-0088.log` |
+| **0094-turnip-small-rp-bandwidth-decide** | tu: let the bandwidth estimator decide small render passes | n/a | the current line; 0074, 0086 and 0092 sit in the same estimator region and were gated with these three in p85; dropping the three rebases 0074's tu_util context only, no… | `results/cts-rp-0086.log` `results/p85-switch-matrix.log` `results/rp-mode-rmw-rule.log` `results/rp-mode-small-rp.log` |
 
 A candidate that names another line is a file kept as it was measured: that commit is the tree it was written against, so the `applies onto the base` column is the answer to "what has to happen before this can be measured again" - most of them need nothing beyond a prefix of the release set, and the one marked `not on this base` needs its hunks redone.
 
@@ -190,7 +188,22 @@ gap is a decision:
   sparseResidencyImage2D gate half of `0004` left the release set the same day and
   has no file of its own; `0004` stays in the release as the pure predicate move,
   and `patches/waiting-for-mr/README.md` records both.
-- The next free number is `0094` (the highest in use, `0093`).
+- The 2026-12-30 review narrowed `0012` and slimmed mesa!47708 to two commits.
+  `0006` left the MR - no client builds a list that needs `B8G8R8A8_INT`, and its
+  row was the one the review objected to. The same review wrote
+  `tests/a740-ubwc-list-roundtrip-probe.c`, which writes and reads one image
+  through pairs of typed views of a single mutable list (writer and reader in
+  separate submissions), and it found that `R16G16B16A16_FLOAT` does not belong in
+  the integer class: on a740 such a list kept UBWC and every half-float read of
+  integer-written data came back wrong from 64 texels wide - one 512 byte UBWC
+  tile - while the raw bits by copy, the integer view and `TU_DEBUG=noubwc` were
+  all correct. `0012` now ships without that row:
+  `results/mr47708-roundtrip-a740-836d943dbf-*.log` is the failure,
+  `results/mr47708-roundtrip-a740-fad0a3d87c-*.log` and
+  `results/mr47708-r16-float-a740-fad0a3d87c.log` the narrowed PASS. Any release
+  line built before this date carries the wide hunk and the same read corruption:
+  re-export it.
+- The next free number is `0095` (the highest in use, `0094`).
 
 `patches/diag/` numbers are a separate series and may repeat a release number -
 `0028-`, `0029-` and `0031-` each name two diagnostic files - because nothing orders

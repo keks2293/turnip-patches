@@ -53,6 +53,10 @@ sec. 6, reproduced both as a two-build and as a one-build flag A/B).  That is th
 exchange rate: two counter events per pass the estimator would rather not be asked
 about, against the 9% to 22% a wrong mode costs on a pass it flips.
 
+
+2026-12-30: on the shipped line, the switch that turns this default off reads -7.3% gpu_ns on
+the blended four-draw cell and +2 969 ns of vkCmdEndRendering per pass, and nothing on
+gpu-ratemeter's vk.prim (180 rows, largest |1.0%|): results/p85-switch-matrix.log.
 Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
 --- a/src/freedreno/vulkan/tu_autotune.cc

@@ -75,14 +75,21 @@ arms.  Probe battery 27 of 27 PASS.  The release step
 that adds it to `patches/RELEASE-STACK.txt` has not been taken.
 
 Evidence: results/autotune-unsampled-0086.log, results/cts-rp-0086.log
+
+2026-12-30: the host-side price reproduced on this line - -643 ns per recorded render pass that
+carries draws (-28.5%), 8 of 8 rounds, repeated at -636.7 ns and reversed to +628.9 ns with the
+arms swapped; the pass without draws is flat in both directions.  One library and
+TU_DEBUG=no_unsampled_fast, A740 only: results/p85-switch-matrix.log [4].
 Source base: d1d3dae9546 (release-27.0.0-p76).  Built as git-7338080d0f; the branch tip 1e840f3ee3
 differs from that commit in comment lines only.
 
 Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-29): the prose above is unchanged, the hunk context is what the shipped line has on this base.
 
+Re-exported against Mesa 27.0.0-devel at 3113d8b9e34 (2026-12-30): the prose above is unchanged, the hunk context is what the shipped line has on this base.
+
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
-@@ -1274,6 +1274,26 @@ struct tu_autotune::rp_history {
+@@ -1259,6 +1259,26 @@ struct tu_autotune::rp_history {
                                     uint32_t vsc_tile_count,
                                     bool charge_tile_replay,
                                     bool credit_rmw)
@@ -109,7 +116,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-29): the prose above 
        {
           uint32_t pass_pixel_count = 0;
           if (cmd_state->per_layer_render_area) {
-@@ -1291,7 +1311,6 @@ struct tu_autotune::rp_history {
+@@ -1276,7 +1296,6 @@ struct tu_autotune::rp_history {
           uint64_t gmem_bandwidth = static_cast<uint64_t>(pass->gmem_bandwidth_per_pixel) * pass_pixel_count;
  
           uint64_t total_draw_call_bandwidth = 0;
@@ -117,7 +124,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-29): the prose above 
           if (rp_state->drawcall_count && mean_samples > 0.0) {
              /* The total draw call bandwidth is estimated as the average samples (collected via tracking samples passed
               * within the CS) multiplied by the drawcall bandwidth per sample, divided by the amount of draw calls.
-@@ -1377,7 +1396,7 @@ struct tu_autotune::rp_history {
+@@ -1362,7 +1381,7 @@ struct tu_autotune::rp_history {
              ", gmem_bandwidth_per_pixel=%" PRIu32 ", sysmem_bandwidth=%" PRIu64 ", gmem_bandwidth=%" PRIu64
              ", vsc_tile_count=%" PRIu32 ", tile_replay_bandwidth=%" PRIu64
              ", coalesced_rmw_bandwidth=%" PRIu64 ", rmw_bandwidth_per_sample=%" PRIu32,
@@ -126,7 +133,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-29): the prose above 
              static_cast<float>(rp_state->drawcall_bandwidth_per_sample_sum) / rp_state->drawcall_count,
              total_draw_call_bandwidth,
              extent.width, extent.height, pass->sysmem_bandwidth_per_pixel, pass->gmem_bandwidth_per_pixel,
-@@ -2105,6 +2124,23 @@ tu_autotune::cmd_buf_ctx::generate_rp_key(const struct tu_render_pass *pass,
+@@ -2090,6 +2109,23 @@ tu_autotune::cmd_buf_ctx::generate_rp_key(const struct tu_render_pass *pass,
     return key;
  }
  
@@ -150,7 +157,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-29): the prose above 
  tu_autotune::render_mode
  tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx,
                                rp_key_opt key_opt, uint32_t vsc_tile_count)
-@@ -2287,6 +2323,71 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+@@ -2206,6 +2242,71 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
     else
        key = cb_ctx.generate_rp_key(pass, framebuffer, cmd_buffer);
  
@@ -265,9 +272,9 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-29): the prose above 
     uint32_t max_tile_h_constraint_fdm;
 --- a/src/freedreno/vulkan/tu_util.cc
 +++ b/src/freedreno/vulkan/tu_util.cc
-@@ -60,6 +60,7 @@ static const struct debug_control tu_debug_options[] = {
+@@ -59,6 +59,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
     { "no_lrz_memo", TU_DEBUG_NO_LRZ_MEMO },
-    { "no_zero_draw_fast", TU_DEBUG_NO_ZERO_DRAW_FAST },
     { "no_samples_skip", TU_DEBUG_NO_SAMPLES_SKIP },
 +   { "no_unsampled_fast", TU_DEBUG_NO_UNSAMPLED_FAST },
     { NULL, 0 }
@@ -275,9 +282,9 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-29): the prose above 
  
 --- a/src/freedreno/vulkan/tu_util.h
 +++ b/src/freedreno/vulkan/tu_util.h
-@@ -78,6 +78,7 @@ enum tu_debug_flags : uint64_t
+@@ -77,6 +77,7 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
     TU_DEBUG_NO_LRZ_MEMO               = BITFIELD64_BIT(40),
-    TU_DEBUG_NO_ZERO_DRAW_FAST         = BITFIELD64_BIT(42),
     TU_DEBUG_NO_SAMPLES_SKIP           = BITFIELD64_BIT(43),
 +   TU_DEBUG_NO_UNSAMPLED_FAST         = BITFIELD64_BIT(44),
  };

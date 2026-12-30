@@ -1,0 +1,177 @@
+/* One compute shader, both directions.  A Vulkan image load needs a format
+ * qualifier in SPIR-V, so the shader declares one typed image per view format
+ * the probe uses and a push-constant slot picks which one to touch.  The words
+ * in the SSBO are the component bits: raw for an integer view, the widened
+ * value for a float view - which is what the host compares against the bits it
+ * put in the image. */
+#version 450
+precision highp float;
+precision highp int;
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+/* The slot numbers must stay in step with fmt_slots[] in the probe. */
+#define S_R16UI    0
+#define S_RG16UI   1
+#define S_RGBA16UI 2
+#define S_R32UI    3
+#define S_RG32UI   4
+#define S_RGBA32UI 5
+#define S_RGB10UI  6
+#define S_R16F     7
+#define S_RG16F    8
+#define S_RGBA16F  9
+#define S_R32F     10
+#define S_RG32F    11
+#define S_RGBA32F  12
+#define S_FIRST_F  S_R16F
+
+layout(r16ui, binding = 0) uniform highp uimage2D im_r16ui;
+layout(rg16ui, binding = 1) uniform highp uimage2D im_rg16ui;
+layout(rgba16ui, binding = 2) uniform highp uimage2D im_rgba16ui;
+layout(r32ui, binding = 3) uniform highp uimage2D im_r32ui;
+layout(rg32ui, binding = 4) uniform highp uimage2D im_rg32ui;
+layout(rgba32ui, binding = 5) uniform highp uimage2D im_rgba32ui;
+layout(rgb10_a2ui, binding = 6) uniform highp uimage2D im_rgb10a2ui;
+layout(r16f, binding = 7) uniform highp image2D im_r16f;
+layout(rg16f, binding = 8) uniform highp image2D im_rg16f;
+layout(rgba16f, binding = 9) uniform highp image2D im_rgba16f;
+layout(r32f, binding = 10) uniform highp image2D im_r32f;
+layout(rg32f, binding = 11) uniform highp image2D im_rg32f;
+layout(rgba32f, binding = 12) uniform highp image2D im_rgba32f;
+
+layout(std430, binding = 20) buffer Data {
+   uint v[];
+};
+
+layout(push_constant) uniform Params
+{
+   ivec2 size;  /* extent of the mip being touched */
+   int   slot;  /* which of the images above */
+   int   words; /* SSBO words per texel */
+   int   dir;   /* 0 = image -> SSBO, 1 = SSBO -> image */
+} pc;
+
+void
+main()
+{
+   ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+   if (p.x >= pc.size.x || p.y >= pc.size.y)
+      return;
+
+   uint base = uint(p.y * pc.size.x + p.x) * uint(pc.words);
+
+   if (pc.dir == 0) {
+      uvec4 c = uvec4(0u);
+      vec4 f = vec4(0.0);
+      switch (pc.slot) {
+      case S_R16UI:
+         c = imageLoad(im_r16ui, p);
+         break;
+      case S_RG16UI:
+         c = imageLoad(im_rg16ui, p);
+         break;
+      case S_RGBA16UI:
+         c = imageLoad(im_rgba16ui, p);
+         break;
+      case S_R32UI:
+         c = imageLoad(im_r32ui, p);
+         break;
+      case S_RG32UI:
+         c = imageLoad(im_rg32ui, p);
+         break;
+      case S_RGBA32UI:
+         c = imageLoad(im_rgba32ui, p);
+         break;
+      case S_RGB10UI:
+         c = imageLoad(im_rgb10a2ui, p);
+         break;
+      case S_R16F:
+         f = imageLoad(im_r16f, p);
+         break;
+      case S_RG16F:
+         f = imageLoad(im_rg16f, p);
+         break;
+      case S_RGBA16F:
+         f = imageLoad(im_rgba16f, p);
+         break;
+      case S_R32F:
+         f = imageLoad(im_r32f, p);
+         break;
+      case S_RG32F:
+         f = imageLoad(im_rg32f, p);
+         break;
+      case S_RGBA32F:
+         f = imageLoad(im_rgba32f, p);
+         break;
+      }
+
+      if (pc.slot < S_FIRST_F) {
+         v[base + 0u] = c.x;
+         if (pc.words > 1)
+            v[base + 1u] = c.y;
+         if (pc.words > 2)
+            v[base + 2u] = c.z;
+         if (pc.words > 3)
+            v[base + 3u] = c.w;
+      } else {
+         v[base + 0u] = floatBitsToUint(f.x);
+         if (pc.words > 1)
+            v[base + 1u] = floatBitsToUint(f.y);
+         if (pc.words > 2)
+            v[base + 2u] = floatBitsToUint(f.z);
+         if (pc.words > 3)
+            v[base + 3u] = floatBitsToUint(f.w);
+      }
+   } else {
+      uint w0 = v[base + 0u];
+      uint w1 = pc.words > 1 ? v[base + 1u] : 0u;
+      uint w2 = pc.words > 2 ? v[base + 2u] : 0u;
+      uint w3 = pc.words > 3 ? v[base + 3u] : 0u;
+      uvec4 c = uvec4(w0, w1, w2, w3);
+      vec4 f = vec4(uintBitsToFloat(w0), uintBitsToFloat(w1),
+                    uintBitsToFloat(w2), uintBitsToFloat(w3));
+
+      switch (pc.slot) {
+      case S_R16UI:
+         imageStore(im_r16ui, p, c);
+         break;
+      case S_RG16UI:
+         imageStore(im_rg16ui, p, c);
+         break;
+      case S_RGBA16UI:
+         imageStore(im_rgba16ui, p, c);
+         break;
+      case S_R32UI:
+         imageStore(im_r32ui, p, c);
+         break;
+      case S_RG32UI:
+         imageStore(im_rg32ui, p, c);
+         break;
+      case S_RGBA32UI:
+         imageStore(im_rgba32ui, p, c);
+         break;
+      case S_RGB10UI:
+         imageStore(im_rgb10a2ui, p, c);
+         break;
+      case S_R16F:
+         imageStore(im_r16f, p, f);
+         break;
+      case S_RG16F:
+         imageStore(im_rg16f, p, f);
+         break;
+      case S_RGBA16F:
+         imageStore(im_rgba16f, p, f);
+         break;
+      case S_R32F:
+         imageStore(im_r32f, p, f);
+         break;
+      case S_RG32F:
+         imageStore(im_rg32f, p, f);
+         break;
+      case S_RGBA32F:
+         imageStore(im_rgba32f, p, f);
+         break;
+      }
+   }
+}

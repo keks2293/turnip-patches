@@ -1,0 +1,148 @@
+What one bandwidth decision is worth, per draw count (0059/0060, 0073)
+======================================================================
+
+Question.  0059 plus 0060 lift the upstream "Too few draws to tune" refusal
+(`drawcall_count < 5`) for the bandwidth estimator, so passes of one, two, three and four
+draws are all decided and all pay for the decision.  The release record prices the lift on
+one cell, at four draws, and never asks the other three.  If the estimator answers a pass
+the way the refusal would have, deciding it cannot be worth anything but its cost, and the
+cutoff should stop there.  This log measures the per-draw-count value and the answer, and
+chooses the cutoff from the two together.
+
+1. Instrument
+-------------
+  out/smallrp-min is the p85 line (47 patches at `d4fe551bd86`) plus
+  patches/diag/0041-small-rp-decide-min-knob.patch: TU_SMALL_RP_DECIDE_MIN=M keeps the
+  refusal for 0 < drawcall_count < M when the bandwidth estimator answers.  M=1 is what the
+  line ships, M=5 is the upstream refusal.  In a cell whose passes all carry d draws, an arm
+  with M <= d decides and an arm with M > d refuses, so both arms are one `.so` and one
+  environment variable - the same-binary pair this repo uses wherever a switch exists
+  (`scripts/run-smallrp-min-sweep.sh`, `scripts/run-rp-bench-ab.sh` BASE_ENV/CAND_ENV,
+  ABBA per round, clock pinned to 680 MHz, `below_top` 0.0% in every table).
+
+  The refusal is lifted for a draw-free pass at every M.  That case is 0073's fast path: it
+  emits no samples counter, so it is not part of what is being priced here, and keeping it
+  alive at every M is what the merged patch will do too.
+
+2. Controls
+-----------
+  knob at its default vs the shipped line, cell shape 3, four draws, 1280x720, 4 rounds:
+  145 494 -> 145 495, +0 ns (+0.00%), same-arm floor 52 ns.  The knob build is the shipped
+  line at M=1, so the numbers below are differences between two decisions and not between
+  two trees.
+
+  Cell shape 3 at six draws, where every M decides: +26 ns (+0.01%) over four rounds and
+  +0 ns over ten (paired median 0, 3 of 10 rounds in each direction).  That is the floor of
+  the instrument at this cell and the reason the per-round pairing in the next section is
+  the statistic to read: the run medians of a refused blended pass swing by 5% to 36%.
+
+3. GPU time per draw count, blended pass (shape 3, colour LOADED, 1280x720)
+--------------------------------------------------------------------------
+  Refusing is the baseline, deciding is the candidate, so a negative delta is what deciding
+  buys.  `paired` is the median of the ten per-round differences; `signs` is how many rounds
+  agree.  Ten rounds, `RP_CYCLES=128` (raw results/raw/rp-bench/smallrp-min-10/).
+
+  draws  refuse gpu_ns   decide gpu_ns   delta        paired     signs      better/worse
+  1          44 400         43 802       -599 (-1.35%)    +182     5/5      5/10
+  2          83 099         84 141     +1 042 (+1.25%)    +886     8/2      2/10
+  3         120 547        116 822     -3 725 (-3.09%)  -3 672     0/10    10/10
+  4         163 594        145 494    -18 099 (-11.06%) -18 126     0/10    10/10
+  6 control  202 760        202 760        +0 ( 0.00%)       0     7/3      3/10
+
+  At one and two draws deciding is not a win: one draw is a coin flip, two draws leans the
+  other way in 8 of 10 rounds (+886 ns paired) on a cell whose own spread is 12 us, so
+  nothing is established there either way (the run medians of that cell swing by 15%).  At
+  three and four draws it is a win in every round, and the deciding arm is also the stable one (decide spread 52 ns and 156 ns against
+  refuse spread 23 us and 18 us).
+
+  The host price rides along at every count - this is `vkCmdEndRendering` per pass
+  (`end_ns`) and the whole recorded cycle (`record_ns`), paired medians over the same ten
+  rounds:
+
+  draws  end_ns refuse -> decide          record_ns refuse -> decide
+  1        860 -> 2 109    +1 068  (10/10 worse)     6 172 ->  8 932   +1 900
+  2      1 380 -> 2 032      +729  (10/10 worse)     8 568 ->  9 062      +26
+  3      1 328 -> 4 115    +2 812  (10/10 worse)     8 646 -> 12 109   +2 760
+  4      1 406 -> 4 115    +2 656  (10/10 worse)     9 167 -> 13 047   +3 125
+
+  The markup is of two sizes, and the split falls exactly where the answer changes: about
+  0.7-1.1 us where the estimator still says SYSMEM, about 2.7-2.8 us where it says GMEM.
+  Which part of the decision each half is (key and history entry, versus the pair of
+  CP_EVENT_WRITE7 the samples counter costs) is not separated here.
+
+  The same pair run on the other two shapes shows no GPU effect at any draw count, which is
+  what the answers in the next section predict (four rounds, raw
+  results/raw/rp-bench/smallrp-min/): shape 2, cleared and stored, -0.03% to -0.18%; shape 0,
+  the deferred chain, -0.04% to +0.12%; every one inside its own same-arm floor.
+
+  The same cell through the kill switch on `out/p85` reads -7.3% (157 044 -> 145 507,
+  `results/p85-switch-matrix.log` [1]) against the -11.1% here.  The two deciding arms agree
+  to 13 ns (145 507 and 145 494); it is the refused arm that lands differently, and its own
+  round-to-round spread on this cell is 18 us.  So the honest width of the win at four draws
+  is -7% to -11%, set by where the SYSMEM pass happens to fall, not by which of the two
+  instruments refused it.
+
+4. What the estimator answers, and where that crosses the refusal
+-----------------------------------------------------------------
+  out/smallrp-min-log is the same tree plus patches/diag/0042-small-rp-answer-log.patch
+  (`TU_AUTOTUNE_DEBUG_LOG_BANDWIDTH` is compile-time, so the build that reads a decision is
+  not the build that times one), `RP_CYCLES=64`, `scripts/run-smallrp-decide-log.sh`, raw
+  results/raw/rp-bench/smallrp-decide-log/.
+
+  shape 3, blended, at every area tried:
+
+  draws    1        2        3        4        6
+  640x360  SYSMEM   SYSMEM   GMEM     GMEM     GMEM
+  1280x720 SYSMEM   SYSMEM   GMEM     GMEM     GMEM
+  1920x1080 SYSMEM  SYSMEM   GMEM     GMEM     GMEM
+
+  shape 2, cleared and stored: SYSMEM at 1, 2, 3, 4 and 6 draws, with `mean_samples=0` in
+  every line, which is 0074 dropping the counter where no draw reads the destination.
+
+  Under M=5 the same cells log 65 refusals and no estimator line at all for 1..4 draws, and
+  the same GMEM answer as M=1 at six draws: the knob refuses what it says it refuses.
+
+  So the estimator's own crossover on a blended pass is three draws, and it does not move
+  with the area over a 9x range - the sysmem side is per pixel, the gmem side grows with the
+  draws, and the ratio at which they cross lands on the same integer at 640x360 and at
+  1920x1080.  Below it, the lift answers SYSMEM, which is what the refusal returns anyway:
+  the GPU delta of section 3 at one and two draws is nil and the host price is paid for
+  nothing.  The +2 969 ns of `vkCmdEndRendering` the 0059 record prices is therefore not
+  the cost of the lift; it is the cost of the lift above its own crossover.
+
+Verdict
+-------
+  The refusal should stop where the estimator starts to differ from it, which is at three
+  draws, not at five and not at four:
+
+    - cutting at 3 draws (refuse 1 and 2) keeps both measured wins - -3.09% at three draws
+      and -11.06% at four, each in 10 of 10 rounds - and drops a host cost of ~1 us per pass
+      that buys nothing, because the answer at 1 and 2 draws is the refusal's answer;
+    - cutting at 4 draws (refuse 1, 2 and 3) is the alternative that was asked for, and it
+      is the worse trade: it gives up a win in 10 of 10 rounds to save 2.8 us of recording
+      time per pass, which pays only for a client whose frame is bound by command recording
+      and not by the GPU.  At four draws the same comparison is 18 us of GPU against 2.7 us
+      of host, which is not close;
+    - the shipped full lift (M=1) is dominated by cutting at 3: same wins, plus the cost at
+      1 and 2 draws.
+
+  0073 has to be lifted at every cutoff, including a cut at 4: the refusal sits above its
+  fast path in `get_optimal_mode`, so a draw-free pass reaches that code only because the
+  lift covers zero.  The merged patch therefore lifts the refusal for the bandwidth estimator
+  from `drawcall_count >= 3`, answers a draw-free pass on the 0073 path regardless, and keeps
+  `TU_AUTOTUNE_FLAGS=no_small_rp_decide` as the kill switch for the 1..4 range only - with
+  the 0073 path no longer reachable through it, which is a change in what that switch means
+  and is stated in the patch header.
+
+Not measured
+------------
+  gpu-ratemeter for the cutoff variants: the section 3 numbers are this repo's own vehicle.
+  The kill-switch A/B on p85 (`results/p85-switch-matrix.log` [2], `vk.prim`, 180 rows) found
+  nothing above 1.0% for `no_small_rp_decide`, so a regression is unlikely, but a
+  M=1-vs-M=3 run on `vk.prim` and `vk.pix` has not been done and AGENTS.md asks for it before
+  a price is presented as independent.  No conformance run of the merged patch either - the
+  three patches being merged were each gated on the line, a squash with a changed cutoff is a
+  new tree.  Whether the 2.7 us and the 1 us halves of the host price are the counter pair
+  and the key/history work respectively.  Any other GPU, the shape 0 and shape 2 crossovers,
+  mixed draw counts inside one command buffer (every cell here is uniform), and no Android
+  device.

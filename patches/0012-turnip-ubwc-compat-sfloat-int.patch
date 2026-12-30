@@ -1,11 +1,27 @@
 tu: add the _SFLOAT members to the integer UBWC compat classes
 
-fd6_ubwc_compat_mode() returned UNKNOWN for every _FLOAT format.  The
-float and integer views of a typeless family have the same bits, swizzle
-and tiled markup, so map the float members to the existing integer compat
-classes: R16G16_FLOAT, R16G16B16A16_FLOAT and R32/R32G32/R32G32B32A32
-FLOAT when ubwc_unorm_snorm_int_compatible is set.  Leave Z32_FLOAT
-UNKNOWN as it is not part of a colour typeless family.
+fd6_ubwc_compat_mode() returned UNKNOWN for every _FLOAT format, so a
+mutable view list that mixed the float and the integer members of a typeless
+family dropped UBWC even though the two views agree about the bits, the
+swizzle and the tiled markup.  Map R16G16_FLOAT and
+R32/R32G32/R32G32B32A32_FLOAT to the existing integer classes where
+ubwc_unorm_snorm_int_compatible is set, and keep Z32_FLOAT UNKNOWN: depth is
+not part of a colour typeless family, so the question the old comment asked
+about it still stands.
+
+R16G16B16A16_FLOAT is left out, with a comment about what it did on a740: a
+list carrying it over an integer base kept UBWC, but every texel read through
+the half-float view came back wrong once a row spanned more than one 512 byte
+UBWC tile, while reads through the integer view of the same memory and a blit
+readback of its raw bits were correct and TU_DEBUG=noubwc fixed the float
+reads.  The float members that are mapped here were correct on the same
+shapes.
+
+The check is a compute probe on a740 that writes and reads one image through
+pairs of typed views of a single mutable list, writer and reader in separate
+submissions, from 8x8 to 512x256 over two mip levels, against a
+TU_DEBUG=noubwc run and a run without this patch.  Not tested: dEQP, vkd3d
+and DXVK clients, generations other than a740.
 
 Assisted-by: LLM
 
@@ -14,22 +30,71 @@ Assisted-by: LLM
 0012: _SFLOAT members in the integer UBWC compat classes of fd6_ubwc_compat_mode().
 
 Status: in the release set (`patches/RELEASE-STACK.txt`), restored on
-2026-12-19 by the provisional-drop review. The Mesa commit is
-`tmp-audit-restore` 363c68b596c, line built as `out/audit-conformance-44`
-(identity git-363c68b596). The restoration gate, all on that line: all
-five vkd3d TYPELESS classes keep UBWC on their lists (memreq list=0x102000
-/ 0x202000 / 0x404000 against the linear 0x100000 / 0x200000 / 0x400000),
-the 90-line vkd3d roundtrip matrix is 90/90 EXACT, and the new clear-value
-probe `tests/a740-ubwc-list-clearval-probe.c` closes the stated risk - a
-clear through a float interpretation decodes to the exact IEEE pattern on
-both clear paths (vkCmdClearColorImage and zero-draw render pass), list
-image against a same-format control. The clear-bandwidth A/B
+2026-12-19 by the provisional-drop review, narrowed on 2026-12-30 (see the
+finding below). Upstream: mesa!47708, branch `rm/tu-ubwc-compat` of the
+personal fork, pushed 2026-12-30; this file is the second of two commits
+there (with 0011) and the hunk below is the narrowed change, `fad0a3d87c`.
+The two revisions the finding is measured on are kept as tags:
+`archive/mr47708-wide-0012` (836d943dbfe, the wide hunk) and
+`archive/mr47708-v1-3commits` (922322fd244, v1 with the B8G8R8A8_INT row).
+
+The finding (2026-12-30) - R16G16B16A16_FLOAT does not belong in the class.
+`tests/a740-ubwc-list-roundtrip-probe.c` allocates one image per client
+format list (the vkd3d and DXVK shapes) plus a same-size image without a list
+as a control, and per list and mip level runs four phases: a copy roundtrip
+of the raw bits, `imageLoad` through a peer view, `imageStore` through a peer
+view with a copy readback, `imageStore` through one peer and `imageLoad`
+through another, and `vkCmdClearColorImage` on the base read through a peer
+view. Writer and reader are in separate submissions, so an end-of-command-
+buffer flush sits between them and no mismatch can be blamed on in-submit
+visibility (docs/bugs-found.md). On the build with 0011+0012 as shipped until
+then (`out/mr47708-c826-v2`, identity git-836d943dbf), every class is clean
+except the RGBA16 family, and there only the half-float side:
+
+  load  R16G16B16A16_SFLOAT over int-written data   FAIL, all texels
+  cross imageStore UINT -> imageLoad SFLOAT         FAIL
+  clear on an int base -> imageLoad SFLOAT          copy ok, load FAIL
+  the raw bits by copy readback                      ok
+  int view reads, unorm <-> int, float base + float  ok
+  R16, R16G16, R32, R32G32, R32G32B32A32 int <-> float  ok
+  TU_DEBUG=noubwc at the same shape                  PASS
+  stock `out/upstream-base` (44a9ebbe9aa)             PASS (those lists have no UBWC)
+
+The threshold is the width of one UBWC tile, not the area: 8x8, 16x16, 32x32,
+40x40 and 32x64 pass, 64x16, 64x32, 128x64 and 512x256 fail. At 8 bytes per
+texel 64 texels is exactly the 512 byte tile width. Records:
+`results/mr47708-roundtrip-a740-836d943dbf-{64x32,512x256,512x256-noubwc,sizes,threshold}.log`
+for the failure and
+`results/mr47708-roundtrip-a740-fad0a3d87c-{64x32,128x64,512x256,threshold}.log`
+plus `results/mr47708-r16-float-a740-fad0a3d87c.log` for the narrowed change,
+which is PASS on every shape with the RGBA16 lists back to linear.
+
+Why the layout argument is not enough: `fd6_ubwc_compat_mode()` is called in
+exactly one place, `tu6_mutable_format_list_ubwc_compatible()`
+(src/freedreno/vulkan/tu_formats.cc), so the value never reaches a sampler or
+blit descriptor - the table only decides whether a list keeps UBWC. The wrong
+texels therefore come from the hardware path that reads a UBWC RGBA16 image as
+half-float, not from driver metadata. `ubwc_unorm_snorm_int_compatible` is
+documented in freedreno_dev_info.h as being about equal fast-clear values for
+snorm/unorm/int from a740 on; it says nothing about float formats, and this is
+where reusing it as the gate for the float rows went wrong.
+
+The restoration gate, on the 2026-12-19 line, still stands for the
+formats that remain: four of the five vkd3d TYPELESS classes keep UBWC on
+their lists (memreq list=0x102000 / 0x202000 / 0x404000 against the linear
+0x100000 / 0x200000 / 0x400000; R16G16B16A16_TYPELESS is the one given back),
+the 90-line vkd3d roundtrip matrix is 90/90 EXACT, and
+`tests/a740-ubwc-list-clearval-probe.c` closes the fast-clear risk - a clear
+through a float interpretation decodes to the exact IEEE pattern on both clear
+paths (vkCmdClearColorImage and zero-draw render pass), list image against a
+same-format control. The clear-bandwidth A/B
 `tests/a740-ubwc-clear-bw-bench.c` (1024x1024 R32G32B32A32 list, ABBA at
 the top pstate) prices the kept compression at -64.4% per clear, 7x the
 floor. What was NOT measured: a game or vkd3d-app A/B; the -64.4% is a
 synthetic clear-traffic proxy for the vkd3d gain. The a660 comment in the
 stock code is about the blob's table having no float rows, not about
-hardware; the layout argument does not depend on the blob.
+hardware; the layout argument does not depend on the blob, and the RGBA16
+result above is the counter-example to it.
 
 Relations: standalone - edits only fd6_ubwc_compat_mode()
 (src/freedreno/common/freedreno_ubwc.h). Complements 0006 (other rows of
@@ -50,7 +115,7 @@ That is exactly how five vkd3d classes are built, i.e. precisely what
 D3D12 builds for TYPELESS resources (R32_TYPELESS, R16G16_TYPELESS,
 R32G32_TYPELESS, R16G16B16A16_TYPELESS, R32G32B32A32_TYPELESS). Out of 72
 vkd3d classes, 31 hold UBWC on stock and the remaining 41 lose it; this
-patch raises 31 -> 36.
+patch raises 31 -> 35, with R16G16B16A16_TYPELESS left with stock.
 
 Justification by layouts, not by the blob. UBWC encoding is defined per
 format class, not per concrete format, and within one class only the
@@ -58,14 +123,12 @@ channel sizes differ. An _SFLOAT member has exactly the same layout as
 the integer member of the same typeless format: same bits per channel,
 same swizzle, same tiled markup. A Vulkan cast is a reinterpretation of
 the same bits, not a channel permutation, so fast-clear and sector
-decoding cannot diverge. Z32_FLOAT deliberately stays UNKNOWN: it belongs
-to no color typeless family, and depth has its own clear semantics.
-
-What this patch does not check (and remains a risk): the driver does not
-compare the contents of the UBWC fast-clear metadata against the format
-interpretation, so a wrong clear value can only show up where an
-application does a fast-clear through a view with float interpretation.
-A byte roundtrip does not catch this.
+decoding cannot diverge. That argument held for every format kept here and
+failed for R16G16B16A16_FLOAT, which is why the same class at the same bpp
+behaves differently: the layout being equal is necessary, not sufficient,
+and only a read through the cast view proves anything. Z32_FLOAT
+deliberately stays UNKNOWN: it belongs to no color typeless family, and
+depth has its own clear semantics.
 
 Measured on Adreno 740 (chip_id 0x43050a01), probe U in
 tests/rp6-vkd3d-sparse-test.c, over five TYPELESS classes:
@@ -89,11 +152,10 @@ Promoted from patches/diag/exp-8-sfloat-int-ubwc-compat.patch
 (04.10.2026). The fast-clear caveat is kept; analysis - docs/analysis.md,
 section 20.5.
 
-Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base.
-
+Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base. Re-exported again on 2026-12-30 after the finding above: R16G16B16A16_FLOAT is out of the hunk. A release line built before this date carries the wide hunk and therefore the RGBA16 half-float read corruption for lists from 64 texels wide; re-export the line.
 --- a/src/freedreno/common/freedreno_ubwc.h
 +++ b/src/freedreno/common/freedreno_ubwc.h
-@@ -109,9 +109,27 @@ fd6_ubwc_compat_mode(const struct fd_dev_info *info, enum pipe_format format)
+@@ -108,9 +108,35 @@ fd6_ubwc_compat_mode(const struct fd_dev_info *info, enum pipe_format format)
     case PIPE_FORMAT_R32G32B32A32_SINT:
        return FD6_UBWC_R32G32B32A32_INT;
  
@@ -102,9 +164,16 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above 
 +      return info->props.ubwc_unorm_snorm_int_compatible ?
 +         FD6_UBWC_R16G16_INT : FD6_UBWC_UNKNOWN_COMPAT;
 +
-+   case PIPE_FORMAT_R16G16B16A16_FLOAT:
-+      return info->props.ubwc_unorm_snorm_int_compatible ?
-+         FD6_UBWC_R16G16B16A16_INT : FD6_UBWC_UNKNOWN_COMPAT;
++   /* R16G16B16A16_FLOAT is left out of R16G16B16A16_INT on purpose.  On a740 an
++    * image with an integer base format and a view list carrying this format kept
++    * UBWC, and then every texel read through the half-float view came back wrong
++    * once a row spanned more than one 512 byte UBWC tile (64 texels at this
++    * bpp): reads through the integer view of the same memory and a blit readback
++    * of its raw bits stayed correct, and TU_DEBUG=noubwc made the half-float
++    * reads correct as well, so what differs is the UBWC access path of this one
++    * format, not the copy path or the barriers.  The float members below were
++    * correct on the same shapes, up to 512x256 over two mip levels.
++    */
 +
     case PIPE_FORMAT_R32_FLOAT:
 -      /* TODO: a630 blob allows these, but not a660.  When is it legal? */
@@ -120,6 +189,7 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above 
 +         FD6_UBWC_R32G32B32A32_INT : FD6_UBWC_UNKNOWN_COMPAT;
 +
 +   case PIPE_FORMAT_Z32_FLOAT:
++      /* TODO: the a630 blob allows this, but not a660.  When is it legal? */
        return FD6_UBWC_UNKNOWN_COMPAT;
  
     case PIPE_FORMAT_B8G8R8A8_UNORM:

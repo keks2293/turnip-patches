@@ -1,0 +1,57 @@
+Sweep the draw count the bandwidth estimator decides, on the p85 line.
+
+TU_SMALL_RP_DECIDE_MIN=M keeps the upstream "Too few draws to tune" refusal for
+0 < drawcall_count < M when the bandwidth estimator is the algorithm answering
+(SMALL_RP_DECIDE unchanged and on by default), so M=1 is what the release line
+does and M=5 is the upstream refusal, with 2..4 refusing a prefix.  In a cell
+whose passes all carry the same draw count d, an arm with M <= d decides and an
+arm with M > d refuses: one library, two behaviours, no rebuild.
+
+A draw-free pass is lifted at every M.  Its fast path is 0073, it emits no
+samples counter, and the question this knob is built to ask is only what
+deciding a pass of one to four draws is worth.
+
+Source base: 7b0e7e5b942, applied on top of the release set (the line at
+d4fe551bd86).  Built as git-fb19ff0395, out/smallrp-min; the same tree at M=1
+measured +0 ns against out/p85 (results/smallrp-cutoff-0059.log [2]).  Verdict:
+results/smallrp-cutoff-0059.log.
+
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index 59927cac0ab..386815d608b 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -13,6 +13,7 @@
+ #include <string_view>
+ 
+ #include "util/rand_xor.h"
++#include "util/u_debug.h"
+ 
+ #define XXH_INLINE_ALL
+ #include "util/xxhash.h"
+@@ -2311,11 +2312,22 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+     * So the cutoff stays for algorithms that keep history and goes for the one that does
+     * not, behind SMALL_RP_DECIDE.  TUNE_SMALL still lifts it for every algorithm.
+     */
++   /* diag only, never ships: the smallest draw count the bandwidth estimator decides.
++    * 1 is what the release line does (SMALL_RP_DECIDE lifts the whole cutoff), 5 is the
++    * upstream refusal with the draw-free fast path kept, and 2..4 refuse a prefix of
++    * 1..M-1 so a single library can be swept over the draw count.
++    */
++   static const int small_rp_decide_min =
++      debug_get_num_option("TU_SMALL_RP_DECIDE_MIN", 1);
++
+    bool small_rp = rp_state->drawcall_count < 5 &&
+                    (!latency_info || !latency_info->seen_latency_spike);
+-   bool ignore_small_rp = !config.test(mod_flag::TUNE_SMALL) && small_rp &&
+-                          !(config.test(mod_flag::SMALL_RP_DECIDE) &&
+-                            config.is_enabled(algorithm::BANDWIDTH));
++   bool band_decide = config.test(mod_flag::SMALL_RP_DECIDE) &&
++                      config.is_enabled(algorithm::BANDWIDTH) &&
++                      (rp_state->drawcall_count == 0 ||
++                       (int) rp_state->drawcall_count >= small_rp_decide_min);
++   bool ignore_small_rp =
++      !config.test(mod_flag::TUNE_SMALL) && small_rp && !band_decide;
+ 
+    if (!enabled)
+       return forced("Autotuner is disabled", default_mode);
+

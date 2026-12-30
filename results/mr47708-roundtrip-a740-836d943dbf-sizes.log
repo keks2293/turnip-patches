@@ -1,0 +1,1033 @@
+##### shape 8x8, out/mr47708-c826-v2 #####
+shape 8x8, 2 mips
+R16_TYPELESS (vkd3d list)    memreq list=0x1000 control=0x1000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16_UINT               ok (00008f9a 00000000 ...)
+  mip0 load  R16_SFLOAT             ok (b9f34000 00000000 ...)
+  mip0 store R16_UINT               ok (da 1e ...)
+  mip0 reload R16_UINT             ok
+  mip0 store R16_SFLOAT             ok (1a 36 ...)
+  mip0 reload R16_SFLOAT           ok
+  mip0 cross R16_UINT->R16_SFLOAT       ok
+  mip0 cross R16_SFLOAT->R16_UINT         ok
+  mip0 clear R16_UINT            copy ok, load ok
+  mip0 clear R16_SFLOAT          copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16_UINT               ok (0000441c 00000000 ...)
+  mip1 load  R16_SFLOAT             ok (40838000 00000000 ...)
+  mip1 store R16_UINT               ok (6c 87 ...)
+  mip1 reload R16_UINT             ok
+  mip1 store R16_SFLOAT             ok (bc ea ...)
+  mip1 reload R16_SFLOAT           ok
+  mip1 cross R16_UINT->R16_SFLOAT       ok
+  mip1 cross R16_SFLOAT->R16_UINT         ok
+  mip1 clear R16_UINT            copy ok, load ok
+  mip1 clear R16_SFLOAT          copy ok, load ok
+R16_TYPELESS (DXVK family)   memreq list=0x1000 control=0x1000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16_UINT               ok (0000b2be 00000000 ...)
+  mip0 load  R16_SFLOAT             ok (be57c000 00000000 ...)
+  mip0 store R16_UINT               ok (fe 65 ...)
+  mip0 reload R16_UINT             ok
+  mip0 store R16_SFLOAT             ok (3e 35 ...)
+  mip0 reload R16_SFLOAT           ok
+  mip0 cross R16_UINT->R16_SFLOAT       ok
+  mip0 cross R16_SFLOAT->R16_UINT         ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16_UINT               ok (0000c2fe 00000000 ...)
+  mip1 load  R16_SFLOAT             ok (c05fc000 00000000 ...)
+  mip1 store R16_UINT               ok (ce ca ...)
+  mip1 reload R16_UINT             ok
+  mip1 store R16_SFLOAT             ok (9e aa ...)
+  mip1 reload R16_SFLOAT           ok
+  mip1 cross R16_UINT->R16_SFLOAT       ok
+  mip1 cross R16_SFLOAT->R16_UINT         ok
+R10G10B10A2_TYPELESS         memreq list=0x1000 control=0x1000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  A2B10G10R10_UINT       ok (0000020e 000001ab ...)
+  mip0 store A2B10G10R10_UINT       ok (4e 55 ...)
+  mip0 reload A2B10G10R10_UINT     ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  A2B10G10R10_UINT       ok (0000024e 00000300 ...)
+  mip1 store A2B10G10R10_UINT       ok (1e 96 ...)
+  mip1 reload A2B10G10R10_UINT     ok
+R32_TYPELESS                 memreq list=0x1000 control=0x1000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R32_SFLOAT             ok (8c04895e 00000000 ...)
+  mip0 store R32_SFLOAT             ok (9e d0 ...)
+  mip0 reload R32_SFLOAT           ok
+  mip0 clear R32_SFLOAT          copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R32_SFLOAT             ok (c7a1dda5 00000000 ...)
+  mip1 store R32_SFLOAT             ok (35 8f ...)
+  mip1 reload R32_SFLOAT           ok
+  mip1 clear R32_SFLOAT          copy ok, load ok
+R32G32_TYPELESS              memreq list=0x2000 control=0x2000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R32G32_SFLOAT          ok (01fb0f60 3eaefb3f ...)
+  mip0 store R32G32_SFLOAT          ok (e0 a1 ...)
+  mip0 reload R32G32_SFLOAT        ok
+  mip0 clear R32G32_SFLOAT       copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R32G32_SFLOAT          ok (bab03c92 d3c632c9 ...)
+  mip1 store R32G32_SFLOAT          ok (32 f2 ...)
+  mip1 reload R32G32_SFLOAT        ok
+  mip1 clear R32G32_SFLOAT       copy ok, load ok
+R32G32B32A32_TYPELESS        memreq list=0x3000 control=0x3000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R32G32B32A32_SFLOAT    ok (ecdfbad4 a0efe823 ...)
+  mip0 store R32G32B32A32_SFLOAT    ok (d4 af ...)
+  mip0 reload R32G32B32A32_SFLOAT  ok
+  mip0 clear R32G32B32A32_SFLOAT copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R32G32B32A32_SFLOAT    ok (f8dafb48 a3b46607 ...)
+  mip1 store R32G32B32A32_SFLOAT    ok (88 8c ...)
+  mip1 reload R32G32B32A32_SFLOAT  ok
+  mip1 clear R32G32B32A32_SFLOAT copy ok, load ok
+R16G16_TYPELESS              memreq list=0x1000 control=0x1000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16_UINT            ok (0000e97c 000056ab ...)
+  mip0 load  R16G16_SFLOAT          ok (c52f8000 42d56000 ...)
+  mip0 store R16G16_UINT            ok (fc 3f ...)
+  mip0 reload R16G16_UINT          ok
+  mip0 store R16G16_SFLOAT          ok (7c 36 ...)
+  mip0 reload R16G16_SFLOAT        ok
+  mip0 cross R16G16_UINT->R16G16_SFLOAT    ok
+  mip0 cross R16G16_SFLOAT->R16G16_UINT      ok
+  mip0 clear R16G16_UINT         copy ok, load ok
+  mip0 clear R16G16_SFLOAT       copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16_UINT            ok (0000daf0 0000c98f ...)
+  mip1 load  R16G16_SFLOAT          ok (c35e0000 c131e000 ...)
+  mip1 store R16G16_UINT            ok (90 bb ...)
+  mip1 reload R16G16_UINT          ok
+  mip1 store R16G16_SFLOAT          ok (30 e0 ...)
+  mip1 reload R16G16_SFLOAT        ok
+  mip1 cross R16G16_UINT->R16G16_SFLOAT    ok
+  mip1 cross R16G16_SFLOAT->R16G16_UINT      ok
+  mip1 clear R16G16_UINT         copy ok, load ok
+  mip1 clear R16G16_SFLOAT       copy ok, load ok
+R16G16B16A16_TYPELESS        memreq list=0x2000 control=0x2000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16B16A16_UINT      ok (00003e44 00006cd3 ...)
+  mip0 load  R16G16B16A16_SFLOAT    ok (3fc88000 459a6000 ...)
+  mip0 store R16G16B16A16_UINT      ok (44 93 ...)
+  mip0 reload R16G16B16A16_UINT    ok
+  mip0 store R16G16B16A16_SFLOAT    ok (44 04 ...)
+  mip0 reload R16G16B16A16_SFLOAT  ok
+  mip0 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip0 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip0 clear R16G16B16A16_UINT   copy ok, load ok
+  mip0 clear R16G16B16A16_SFLOAT copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16B16A16_UINT      ok (0000a36c 000093db ...)
+  mip1 load  R16G16B16A16_SFLOAT    ok (bc6d8000 ba7b6000 ...)
+  mip1 store R16G16B16A16_UINT      ok (ac 08 ...)
+  mip1 reload R16G16B16A16_UINT    ok
+  mip1 store R16G16B16A16_SFLOAT    ok (ec 65 ...)
+  mip1 reload R16G16B16A16_SFLOAT  ok
+  mip1 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip1 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip1 clear R16G16B16A16_UINT   copy ok, load ok
+  mip1 clear R16G16B16A16_SFLOAT copy ok, load ok
+RGBA16_UINT + {UINT,SFLOAT}  memreq list=0x2000 control=0x2000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16B16A16_UINT      ok (00001ed4 00002c23 ...)
+  mip0 load  R16G16B16A16_SFLOAT    ok (3bda8000 3d846000 ...)
+  mip0 store R16G16B16A16_UINT      ok (d4 67 ...)
+  mip0 reload R16G16B16A16_UINT    ok
+  mip0 store R16G16B16A16_SFLOAT    ok (d4 4c ...)
+  mip0 reload R16G16B16A16_SFLOAT  ok
+  mip0 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip0 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip0 clear R16G16B16A16_UINT   copy ok, load ok
+  mip0 clear R16G16B16A16_SFLOAT copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16B16A16_UINT      ok (00002dfc 0000d92b ...)
+  mip1 load  R16G16B16A16_SFLOAT    ok (3dbf8000 c3256000 ...)
+  mip1 store R16G16B16A16_UINT      ok (3c 17 ...)
+  mip1 reload R16G16B16A16_UINT    ok
+  mip1 store R16G16B16A16_SFLOAT    ok (7c 88 ...)
+  mip1 reload R16G16B16A16_SFLOAT  ok
+  mip1 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip1 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip1 clear R16G16B16A16_UINT   copy ok, load ok
+  mip1 clear R16G16B16A16_SFLOAT copy ok, load ok
+RGBA16_TYPELESS (DXVK family) memreq list=0x2000 control=0x2000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16B16A16_UINT      ok (0000bb64 0000b373 ...)
+  mip0 load  R16G16B16A16_SFLOAT    ok (bf6c8000 be6e6000 ...)
+  mip0 store R16G16B16A16_UINT      ok (64 74 ...)
+  mip0 reload R16G16B16A16_UINT    ok
+  mip0 store R16G16B16A16_SFLOAT    ok (64 4d ...)
+  mip0 reload R16G16B16A16_SFLOAT  ok
+  mip0 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip0 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16B16A16_UINT      ok (00009864 00004473 ...)
+  mip1 load  R16G16B16A16_SFLOAT    ok (bb0c8000 408e6000 ...)
+  mip1 store R16G16B16A16_UINT      ok (a4 c1 ...)
+  mip1 reload R16G16B16A16_UINT    ok
+  mip1 store R16G16B16A16_SFLOAT    ok (e4 b2 ...)
+  mip1 reload R16G16B16A16_SFLOAT  ok
+  mip1 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip1 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+R16G16B16A16_SFLOAT base     memreq list=0x2000 control=0x2000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16B16A16_SFLOAT    ok (40d48000 b9366000 ...)
+  mip0 load  R16G16B16A16_UINT      ok (000046a4 000089b3 ...)
+  mip0 store R16G16B16A16_SFLOAT    ok (a4 67 ...)
+  mip0 reload R16G16B16A16_SFLOAT  ok
+  mip0 store R16G16B16A16_UINT      ok (a4 24 ...)
+  mip0 reload R16G16B16A16_UINT    ok
+  mip0 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip0 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16B16A16_SFLOAT    ok (3df48000 38d66000 ...)
+  mip1 load  R16G16B16A16_UINT      ok (00002fa4 000006b3 ...)
+  mip1 store R16G16B16A16_SFLOAT    ok (e4 0c ...)
+  mip1 reload R16G16B16A16_SFLOAT  ok
+  mip1 store R16G16B16A16_UINT      ok (24 ba ...)
+  mip1 reload R16G16B16A16_UINT    ok
+  mip1 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip1 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+RESULT: PASS: 0 failing phase(s)
+##### shape 16x16, out/mr47708-c826-v2 #####
+shape 16x16, 2 mips
+R16_TYPELESS (vkd3d list)    memreq list=0x3000 control=0x3000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16_UINT               ok (00008f9a 00000000 ...)
+  mip0 load  R16_SFLOAT             ok (b9f34000 00000000 ...)
+  mip0 store R16_UINT               ok (9a 54 ...)
+  mip0 reload R16_UINT             ok
+  mip0 store R16_SFLOAT             ok (9a c9 ...)
+  mip0 reload R16_SFLOAT           ok
+  mip0 cross R16_UINT->R16_SFLOAT       ok
+  mip0 cross R16_SFLOAT->R16_UINT         ok
+  mip0 clear R16_UINT            copy ok, load ok
+  mip0 clear R16_SFLOAT          copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16_UINT               ok (00008adc 00000000 ...)
+  mip1 load  R16_SFLOAT             ok (b95b8000 00000000 ...)
+  mip1 store R16_UINT               ok (1c 88 ...)
+  mip1 reload R16_UINT             ok
+  mip1 store R16_SFLOAT             ok (5c 91 ...)
+  mip1 reload R16_SFLOAT           ok
+  mip1 cross R16_UINT->R16_SFLOAT       ok
+  mip1 cross R16_SFLOAT->R16_UINT         ok
+  mip1 clear R16_UINT            copy ok, load ok
+  mip1 clear R16_SFLOAT          copy ok, load ok
+R16_TYPELESS (DXVK family)   memreq list=0x3000 control=0x3000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16_UINT               ok (000024ae 00000000 ...)
+  mip0 load  R16_SFLOAT             ok (3c95c000 00000000 ...)
+  mip0 store R16_UINT               ok (ae 75 ...)
+  mip0 reload R16_UINT             ok
+  mip0 store R16_SFLOAT             ok (ae 66 ...)
+  mip0 reload R16_SFLOAT           ok
+  mip0 cross R16_UINT->R16_SFLOAT       ok
+  mip0 cross R16_SFLOAT->R16_UINT         ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16_UINT               ok (0000f1ae 00000000 ...)
+  mip1 load  R16_SFLOAT             ok (c635c000 00000000 ...)
+  mip1 store R16_UINT               ok (ee 04 ...)
+  mip1 reload R16_UINT             ok
+  mip1 store R16_SFLOAT             ok (2e 34 ...)
+  mip1 reload R16_SFLOAT           ok
+  mip1 cross R16_UINT->R16_SFLOAT       ok
+  mip1 cross R16_SFLOAT->R16_UINT         ok
+R10G10B10A2_TYPELESS         memreq list=0x3000 control=0x3000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  A2B10G10R10_UINT       ok (000001ee 000002c7 ...)
+  mip0 store A2B10G10R10_UINT       ok (ee d6 ...)
+  mip0 reload A2B10G10R10_UINT     ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  A2B10G10R10_UINT       ok (000002ee 0000035b ...)
+  mip1 store A2B10G10R10_UINT       ok (2e d6 ...)
+  mip1 reload A2B10G10R10_UINT     ok
+R32_TYPELESS                 memreq list=0x3000 control=0x3000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R32_SFLOAT             ok (bdd1232e 00000000 ...)
+  mip0 store R32_SFLOAT             ok (2e 00 ...)
+  mip0 reload R32_SFLOAT           ok
+  mip0 clear R32_SFLOAT          copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R32_SFLOAT             ok (4df482b5 00000000 ...)
+  mip1 store R32_SFLOAT             ok (f5 30 ...)
+  mip1 reload R32_SFLOAT           ok
+  mip1 clear R32_SFLOAT          copy ok, load ok
+R32G32_TYPELESS              memreq list=0x4000 control=0x4000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R32G32_SFLOAT          ok (8930a710 e107cf2f ...)
+  mip0 store R32G32_SFLOAT          ok (10 71 ...)
+  mip0 reload R32G32_SFLOAT        ok
+  mip0 clear R32G32_SFLOAT       copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R32G32_SFLOAT          ok (1a24e6c2 c731f739 ...)
+  mip1 store R32G32_SFLOAT          ok (42 fd ...)
+  mip1 reload R32G32_SFLOAT        ok
+  mip1 clear R32G32_SFLOAT       copy ok, load ok
+R32G32B32A32_TYPELESS        memreq list=0x7000 control=0x7000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R32G32B32A32_SFLOAT    ok (7608ec44 d5aa0ad3 ...)
+  mip0 store R32G32B32A32_SFLOAT    ok (44 c0 ...)
+  mip0 reload R32G32B32A32_SFLOAT  ok
+  mip0 clear R32G32B32A32_SFLOAT copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R32G32B32A32_SFLOAT    ok (bde8a9b8 21d6e1b7 ...)
+  mip1 store R32G32B32A32_SFLOAT    ok (b8 2e ...)
+  mip1 reload R32G32B32A32_SFLOAT  ok
+  mip1 clear R32G32B32A32_SFLOAT copy ok, load ok
+R16G16_TYPELESS              memreq list=0x3000 control=0x3000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16_UINT            ok (00002e6c 0000eadb ...)
+  mip0 load  R16G16_SFLOAT          ok (3dcd8000 c55b6000 ...)
+  mip0 store R16G16_UINT            ok (6c e0 ...)
+  mip0 reload R16G16_UINT          ok
+  mip0 store R16G16_SFLOAT          ok (6c 16 ...)
+  mip0 reload R16G16_SFLOAT        ok
+  mip0 cross R16G16_UINT->R16G16_SFLOAT    ok
+  mip0 cross R16G16_SFLOAT->R16G16_UINT      ok
+  mip0 clear R16G16_UINT         copy ok, load ok
+  mip0 clear R16G16_SFLOAT       copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16_UINT            ok (0000c860 0000143f ...)
+  mip1 load  R16G16_SFLOAT          ok (c10c0000 3a87e000 ...)
+  mip1 store R16G16_UINT            ok (e0 aa ...)
+  mip1 reload R16G16_UINT          ok
+  mip1 store R16G16_SFLOAT          ok (60 2d ...)
+  mip1 reload R16G16_SFLOAT        ok
+  mip1 cross R16G16_UINT->R16G16_SFLOAT    ok
+  mip1 cross R16G16_SFLOAT->R16G16_UINT      ok
+  mip1 clear R16G16_UINT         copy ok, load ok
+  mip1 clear R16G16_SFLOAT       copy ok, load ok
+R16G16B16A16_TYPELESS        memreq list=0x4000 control=0x4000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16B16A16_UINT      ok (00005614 0000ea63 ...)
+  mip0 load  R16G16B16A16_SFLOAT    ok (42c28000 c54c6000 ...)
+  mip0 store R16G16B16A16_UINT      ok (14 56 ...)
+  mip0 reload R16G16B16A16_UINT    ok
+  mip0 store R16G16B16A16_SFLOAT    ok (14 d2 ...)
+  mip0 reload R16G16B16A16_SFLOAT  ok
+  mip0 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip0 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip0 clear R16G16B16A16_UINT   copy ok, load ok
+  mip0 clear R16G16B16A16_SFLOAT copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16B16A16_UINT      ok (0000a83c 0000766b ...)
+  mip1 load  R16G16B16A16_SFLOAT    ok (bd078000 46cd6000 ...)
+  mip1 store R16G16B16A16_UINT      ok (3c 4d ...)
+  mip1 reload R16G16B16A16_UINT    ok
+  mip1 store R16G16B16A16_SFLOAT    ok (3c 92 ...)
+  mip1 reload R16G16B16A16_SFLOAT  ok
+  mip1 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip1 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip1 clear R16G16B16A16_UINT   copy ok, load ok
+  mip1 clear R16G16B16A16_SFLOAT copy ok, load ok
+RGBA16_UINT + {UINT,SFLOAT}  memreq list=0x4000 control=0x4000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16B16A16_UINT      ok (00004464 00009873 ...)
+  mip0 load  R16G16B16A16_SFLOAT    ok (408c8000 bb0e6000 ...)
+  mip0 store R16G16B16A16_UINT      ok (64 e8 ...)
+  mip0 reload R16G16B16A16_UINT    ok
+  mip0 store R16G16B16A16_SFLOAT    ok (64 90 ...)
+  mip0 reload R16G16B16A16_SFLOAT  ok
+  mip0 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip0 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip0 clear R16G16B16A16_UINT   copy ok, load ok
+  mip0 clear R16G16B16A16_SFLOAT copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16B16A16_UINT      ok (0000148c 0000f27b ...)
+  mip1 load  R16G16B16A16_SFLOAT    ok (3a918000 c64f6000 ...)
+  mip1 store R16G16B16A16_UINT      ok (8c a1 ...)
+  mip1 reload R16G16B16A16_UINT    ok
+  mip1 store R16G16B16A16_SFLOAT    ok (8c d2 ...)
+  mip1 reload R16G16B16A16_SFLOAT  ok
+  mip1 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip1 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip1 clear R16G16B16A16_UINT   copy ok, load ok
+  mip1 clear R16G16B16A16_SFLOAT copy ok, load ok
+RGBA16_TYPELESS (DXVK family) memreq list=0x4000 control=0x4000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16B16A16_UINT      ok (00008eb4 0000a283 ...)
+  mip0 load  R16G16B16A16_SFLOAT    ok (b9d68000 bc506000 ...)
+  mip0 store R16G16B16A16_UINT      ok (b4 d2 ...)
+  mip0 reload R16G16B16A16_UINT    ok
+  mip0 store R16G16B16A16_SFLOAT    ok (b4 1e ...)
+  mip0 reload R16G16B16A16_SFLOAT  ok
+  mip0 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip0 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16B16A16_UINT      ok (00008ab4 0000da83 ...)
+  mip1 load  R16G16B16A16_SFLOAT    ok (b9568000 c3506000 ...)
+  mip1 store R16G16B16A16_UINT      ok (b4 0f ...)
+  mip1 reload R16G16B16A16_UINT    ok
+  mip1 store R16G16B16A16_SFLOAT    ok (b4 b0 ...)
+  mip1 reload R16G16B16A16_SFLOAT  ok
+  mip1 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip1 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+R16G16B16A16_SFLOAT base     memreq list=0x4000 control=0x4000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16B16A16_SFLOAT    ok (43f68000 3ef06000 ...)
+  mip0 load  R16G16B16A16_UINT      ok (00005fb4 00003783 ...)
+  mip0 store R16G16B16A16_SFLOAT    ok (b4 2f ...)
+  mip0 reload R16G16B16A16_SFLOAT  ok
+  mip0 store R16G16B16A16_UINT      ok (b4 87 ...)
+  mip0 reload R16G16B16A16_UINT    ok
+  mip0 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip0 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16B16A16_SFLOAT    ok (44f68000 45f06000 ...)
+  mip1 load  R16G16B16A16_UINT      ok (000067b4 00006f83 ...)
+  mip1 store R16G16B16A16_SFLOAT    ok (b4 88 ...)
+  mip1 reload R16G16B16A16_SFLOAT  ok
+  mip1 store R16G16B16A16_UINT      ok (b4 4d ...)
+  mip1 reload R16G16B16A16_UINT    ok
+  mip1 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip1 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+RESULT: PASS: 0 failing phase(s)
+##### shape 32x32, out/mr47708-c826-v2 #####
+shape 32x32, 2 mips
+R16_TYPELESS (vkd3d list)    memreq list=0x5000 control=0x5000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16_UINT               ok (00008f9a 00000000 ...)
+  mip0 load  R16_SFLOAT             ok (b9f34000 00000000 ...)
+  mip0 store R16_UINT               ok (9a 93 ...)
+  mip0 reload R16_UINT             ok
+  mip0 store R16_SFLOAT             ok (9a a3 ...)
+  mip0 reload R16_SFLOAT           ok
+  mip0 cross R16_UINT->R16_SFLOAT       ok
+  mip0 cross R16_SFLOAT->R16_UINT         ok
+  mip0 clear R16_UINT            copy ok, load ok
+  mip0 clear R16_SFLOAT          copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16_UINT               ok (000009dc 00000000 ...)
+  mip1 load  R16_SFLOAT             ok (393b8000 00000000 ...)
+  mip1 store R16_UINT               ok (dc 16 ...)
+  mip1 reload R16_UINT             ok
+  mip1 store R16_SFLOAT             ok (dc 4f ...)
+  mip1 reload R16_SFLOAT           ok
+  mip1 cross R16_UINT->R16_SFLOAT       ok
+  mip1 cross R16_SFLOAT->R16_UINT         ok
+  mip1 clear R16_UINT            copy ok, load ok
+  mip1 clear R16_SFLOAT          copy ok, load ok
+R16_TYPELESS (DXVK family)   memreq list=0x5000 control=0x5000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16_UINT               ok (0000346e 00000000 ...)
+  mip0 load  R16_SFLOAT             ok (3e8dc000 00000000 ...)
+  mip0 store R16_UINT               ok (6e 90 ...)
+  mip0 reload R16_UINT             ok
+  mip0 store R16_SFLOAT             ok (6e 6c ...)
+  mip0 reload R16_SFLOAT           ok
+  mip0 cross R16_UINT->R16_SFLOAT       ok
+  mip0 cross R16_SFLOAT->R16_UINT         ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16_UINT               ok (00008c6e 00000000 ...)
+  mip1 load  R16_SFLOAT             ok (b98dc000 00000000 ...)
+  mip1 store R16_UINT               ok (6e c9 ...)
+  mip1 reload R16_UINT             ok
+  mip1 store R16_SFLOAT             ok (6e 2e ...)
+  mip1 reload R16_SFLOAT           ok
+  mip1 cross R16_UINT->R16_SFLOAT       ok
+  mip1 cross R16_SFLOAT->R16_UINT         ok
+R10G10B10A2_TYPELESS         memreq list=0x5000 control=0x5000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  A2B10G10R10_UINT       ok (0000016e 000000ff ...)
+  mip0 store A2B10G10R10_UINT       ok (6e d5 ...)
+  mip0 reload A2B10G10R10_UINT     ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  A2B10G10R10_UINT       ok (0000016e 00000350 ...)
+  mip1 store A2B10G10R10_UINT       ok (6e d6 ...)
+  mip1 reload A2B10G10R10_UINT     ok
+R32_TYPELESS                 memreq list=0x5000 control=0x5000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R32_SFLOAT             ok (53b5926e 00000000 ...)
+  mip0 store R32_SFLOAT             ok (6e 06 ...)
+  mip0 reload R32_SFLOAT           ok
+  mip0 clear R32_SFLOAT          copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R32_SFLOAT             ok (d4f6fef5 00000000 ...)
+  mip1 store R32_SFLOAT             ok (f5 37 ...)
+  mip1 reload R32_SFLOAT           ok
+  mip1 clear R32_SFLOAT          copy ok, load ok
+R32G32_TYPELESS              memreq list=0x8000 control=0x8000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R32G32_SFLOAT          ok (532c4dd0 afffc6ef ...)
+  mip0 store R32G32_SFLOAT          ok (d0 75 ...)
+  mip0 reload R32G32_SFLOAT        ok
+  mip0 clear R32G32_SFLOAT       copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R32G32_SFLOAT          ok (73691782 3dd4f0f9 ...)
+  mip1 store R32G32_SFLOAT          ok (82 71 ...)
+  mip1 reload R32G32_SFLOAT        ok
+  mip1 clear R32G32_SFLOAT       copy ok, load ok
+R32G32B32A32_TYPELESS        memreq list=0xe000 control=0xe000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R32G32B32A32_SFLOAT    ok (a4323a04 3a7d7d93 ...)
+  mip0 store R32G32B32A32_SFLOAT    ok (04 8a ...)
+  mip0 reload R32G32B32A32_SFLOAT  ok
+  mip0 clear R32G32B32A32_SFLOAT copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R32G32B32A32_SFLOAT    ok (64ba6b78 19703877 ...)
+  mip1 store R32G32B32A32_SFLOAT    ok (78 7f ...)
+  mip1 reload R32G32B32A32_SFLOAT  ok
+  mip1 clear R32G32B32A32_SFLOAT copy ok, load ok
+R16G16_TYPELESS              memreq list=0x5000 control=0x5000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16_UINT            ok (0000262c 0000779b ...)
+  mip0 load  R16G16_SFLOAT          ok (3cc58000 46f36000 ...)
+  mip0 store R16G16_UINT            ok (2c ba ...)
+  mip0 reload R16G16_UINT          ok
+  mip0 store R16G16_SFLOAT          ok (2c 4e ...)
+  mip0 reload R16G16_SFLOAT        ok
+  mip0 cross R16G16_UINT->R16G16_SFLOAT    ok
+  mip0 cross R16G16_SFLOAT->R16G16_UINT      ok
+  mip0 clear R16G16_UINT         copy ok, load ok
+  mip0 clear R16G16_SFLOAT       copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16_UINT            ok (00000620 0000d2ff ...)
+  mip1 load  R16G16_SFLOAT          ok (38c40000 c25fe000 ...)
+  mip1 store R16G16_UINT            ok (20 54 ...)
+  mip1 reload R16G16_UINT          ok
+  mip1 store R16G16_SFLOAT          ok (20 aa ...)
+  mip1 reload R16G16_SFLOAT        ok
+  mip1 cross R16G16_UINT->R16G16_SFLOAT    ok
+  mip1 cross R16G16_SFLOAT->R16G16_UINT      ok
+  mip1 clear R16G16_UINT         copy ok, load ok
+  mip1 clear R16G16_SFLOAT       copy ok, load ok
+R16G16B16A16_TYPELESS        memreq list=0x8000 control=0x8000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16B16A16_UINT      ok (0000b154 0000a0a3 ...)
+  mip0 load  R16G16B16A16_SFLOAT    ok (be2a8000 bc146000 ...)
+  mip0 store R16G16B16A16_UINT      ok (54 a9 ...)
+  mip0 reload R16G16B16A16_UINT    ok
+  mip0 store R16G16B16A16_SFLOAT    ok (54 25 ...)
+  mip0 reload R16G16B16A16_SFLOAT  ok
+  mip0 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip0 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip0 clear R16G16B16A16_UINT   copy ok, load ok
+  mip0 clear R16G16B16A16_SFLOAT copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16B16A16_UINT      ok (0000b37c 0000c8ab ...)
+  mip1 load  R16G16B16A16_SFLOAT    ok (be6f8000 c1156000 ...)
+  mip1 store R16G16B16A16_UINT      ok (7c 27 ...)
+  mip1 reload R16G16B16A16_UINT    ok
+  mip1 store R16G16B16A16_SFLOAT    ok (7c 17 ...)
+  mip1 reload R16G16B16A16_SFLOAT  ok
+  mip1 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip1 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip1 clear R16G16B16A16_UINT   copy ok, load ok
+  mip1 clear R16G16B16A16_SFLOAT copy ok, load ok
+RGBA16_UINT + {UINT,SFLOAT}  memreq list=0x8000 control=0x8000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16B16A16_UINT      ok (000086a4 00003db3 ...)
+  mip0 load  R16G16B16A16_SFLOAT    ok (b8d48000 3fb66000 ...)
+  mip0 store R16G16B16A16_UINT      ok (a4 92 ...)
+  mip0 reload R16G16B16A16_UINT    ok
+  mip0 store R16G16B16A16_SFLOAT    ok (a4 2e ...)
+  mip0 reload R16G16B16A16_SFLOAT  ok
+  mip0 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip0 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip0 clear R16G16B16A16_UINT   copy ok, load ok
+  mip0 clear R16G16B16A16_SFLOAT copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16B16A16_UINT      ok (000026cc 000017bb ...)
+  mip1 load  R16G16B16A16_SFLOAT    ok (3cd98000 3af76000 ...)
+  mip1 store R16G16B16A16_UINT      ok (cc c2 ...)
+  mip1 reload R16G16B16A16_UINT    ok
+  mip1 store R16G16B16A16_SFLOAT    ok (cc 5e ...)
+  mip1 reload R16G16B16A16_SFLOAT  ok
+  mip1 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip1 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip1 clear R16G16B16A16_UINT   copy ok, load ok
+  mip1 clear R16G16B16A16_SFLOAT copy ok, load ok
+RGBA16_TYPELESS (DXVK family) memreq list=0x8000 control=0x8000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16B16A16_UINT      ok (00006ff4 00005ec3 ...)
+  mip0 load  R16G16B16A16_SFLOAT    ok (45fe8000 43d86000 ...)
+  mip0 store R16G16B16A16_UINT      ok (f4 ab ...)
+  mip0 reload R16G16B16A16_UINT    ok
+  mip0 store R16G16B16A16_SFLOAT    ok (f4 e3 ...)
+  mip0 reload R16G16B16A16_SFLOAT  ok
+  mip0 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip0 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16B16A16_UINT      ok (000093f4 0000bac3 ...)
+  mip1 load  R16G16B16A16_SFLOAT    ok (ba7e8000 bf586000 ...)
+  mip1 store R16G16B16A16_UINT      ok (f4 8f ...)
+  mip1 reload R16G16B16A16_UINT    ok
+  mip1 store R16G16B16A16_SFLOAT    ok (f4 f3 ...)
+  mip1 reload R16G16B16A16_SFLOAT  ok
+  mip1 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip1 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+R16G16B16A16_SFLOAT base     memreq list=0x8000 control=0x8000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16B16A16_SFLOAT    ok (3ffe8000 39d86000 ...)
+  mip0 load  R16G16B16A16_UINT      ok (00003ff4 00000ec3 ...)
+  mip0 store R16G16B16A16_SFLOAT    ok (f4 77 ...)
+  mip0 reload R16G16B16A16_SFLOAT  ok
+  mip0 store R16G16B16A16_UINT      ok (f4 b3 ...)
+  mip0 reload R16G16B16A16_UINT    ok
+  mip0 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip0 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16B16A16_SFLOAT    ok (c47e8000 c5586000 ...)
+  mip1 load  R16G16B16A16_UINT      ok (0000e3f4 0000eac3 ...)
+  mip1 store R16G16B16A16_SFLOAT    ok (f4 4f ...)
+  mip1 reload R16G16B16A16_SFLOAT  ok
+  mip1 store R16G16B16A16_UINT      ok (f4 3f ...)
+  mip1 reload R16G16B16A16_UINT    ok
+  mip1 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip1 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+RESULT: PASS: 0 failing phase(s)
+##### shape 64x32, out/mr47708-c826-v2 #####
+shape 64x32, 2 mips
+R16_TYPELESS (vkd3d list)    memreq list=0x5000 control=0x5000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16_UINT               ok (00008f9a 00000000 ...)
+  mip0 load  R16_SFLOAT             ok (b9f34000 00000000 ...)
+  mip0 store R16_UINT               ok (9a a3 ...)
+  mip0 reload R16_UINT             ok
+  mip0 store R16_SFLOAT             ok (9a 47 ...)
+  mip0 reload R16_SFLOAT           ok
+  mip0 cross R16_UINT->R16_SFLOAT       ok
+  mip0 cross R16_SFLOAT->R16_UINT         ok
+  mip0 clear R16_UINT            copy ok, load ok
+  mip0 clear R16_SFLOAT          copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16_UINT               ok (0000a9dc 00000000 ...)
+  mip1 load  R16_SFLOAT             ok (bd3b8000 00000000 ...)
+  mip1 store R16_UINT               ok (dc 87 ...)
+  mip1 reload R16_UINT             ok
+  mip1 store R16_SFLOAT             ok (dc c9 ...)
+  mip1 reload R16_SFLOAT           ok
+  mip1 cross R16_UINT->R16_SFLOAT       ok
+  mip1 cross R16_SFLOAT->R16_UINT         ok
+  mip1 clear R16_UINT            copy ok, load ok
+  mip1 clear R16_SFLOAT          copy ok, load ok
+R16_TYPELESS (DXVK family)   memreq list=0x5000 control=0x5000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16_UINT               ok (0000a16e 00000000 ...)
+  mip0 load  R16_SFLOAT             ok (bc2dc000 00000000 ...)
+  mip0 store R16_UINT               ok (6e d9 ...)
+  mip0 reload R16_UINT             ok
+  mip0 store R16_SFLOAT             ok (6e 91 ...)
+  mip0 reload R16_SFLOAT           ok
+  mip0 cross R16_UINT->R16_SFLOAT       ok
+  mip0 cross R16_SFLOAT->R16_UINT         ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16_UINT               ok (0000b96e 00000000 ...)
+  mip1 load  R16_SFLOAT             ok (bf2dc000 00000000 ...)
+  mip1 store R16_UINT               ok (6e 27 ...)
+  mip1 reload R16_UINT             ok
+  mip1 store R16_SFLOAT             ok (6e 91 ...)
+  mip1 reload R16_SFLOAT           ok
+  mip1 cross R16_UINT->R16_SFLOAT       ok
+  mip1 cross R16_SFLOAT->R16_UINT         ok
+R10G10B10A2_TYPELESS         memreq list=0x5000 control=0x5000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  A2B10G10R10_UINT       ok (0000036e 000002c9 ...)
+  mip0 store A2B10G10R10_UINT       ok (6e d7 ...)
+  mip0 reload A2B10G10R10_UINT     ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  A2B10G10R10_UINT       ok (0000036e 0000036b ...)
+  mip1 store A2B10G10R10_UINT       ok (6e d5 ...)
+  mip1 reload A2B10G10R10_UINT     ok
+R32_TYPELESS                 memreq list=0x5000 control=0x5000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R32_SFLOAT             ok (3252516e 00000000 ...)
+  mip0 store R32_SFLOAT             ok (6e 39 ...)
+  mip0 reload R32_SFLOAT           ok
+  mip0 clear R32_SFLOAT          copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R32_SFLOAT             ok (c10079f5 00000000 ...)
+  mip1 store R32_SFLOAT             ok (f5 eb ...)
+  mip1 reload R32_SFLOAT           ok
+  mip1 clear R32_SFLOAT          copy ok, load ok
+R32G32_TYPELESS              memreq list=0x8000 control=0x8000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R32G32_SFLOAT          ok (049956d0 051f3bef ...)
+  mip0 store R32G32_SFLOAT          ok (d0 a6 ...)
+  mip0 reload R32G32_SFLOAT        ok
+  mip0 clear R32G32_SFLOAT       copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R32G32_SFLOAT          ok (1682d882 a209bdf9 ...)
+  mip1 store R32G32_SFLOAT          ok (82 8c ...)
+  mip1 reload R32G32_SFLOAT        ok
+  mip1 clear R32G32_SFLOAT       copy ok, load ok
+R32G32B32A32_TYPELESS        memreq list=0xe000 control=0xe000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R32G32B32A32_SFLOAT    ok (078d7704 956d9693 ...)
+  mip0 store R32G32B32A32_SFLOAT    ok (04 17 ...)
+  mip0 reload R32G32B32A32_SFLOAT  ok
+  mip0 clear R32G32B32A32_SFLOAT copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R32G32B32A32_SFLOAT    ok (80839878 0f958177 ...)
+  mip1 store R32G32B32A32_SFLOAT    ok (78 c0 ...)
+  mip1 reload R32G32B32A32_SFLOAT  ok
+  mip1 clear R32G32B32A32_SFLOAT copy ok, load ok
+R16G16_TYPELESS              memreq list=0x5000 control=0x5000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16_UINT            ok (0000272c 0000749b ...)
+  mip0 load  R16G16_SFLOAT          ok (3ce58000 46936000 ...)
+  mip0 store R16G16_UINT            ok (2c d3 ...)
+  mip0 reload R16G16_UINT          ok
+  mip0 store R16G16_SFLOAT          ok (2c 87 ...)
+  mip0 reload R16G16_SFLOAT        ok
+  mip0 cross R16G16_UINT->R16G16_SFLOAT    ok
+  mip0 cross R16G16_SFLOAT->R16G16_UINT      ok
+  mip0 clear R16G16_UINT         copy ok, load ok
+  mip0 clear R16G16_SFLOAT       copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16_UINT            ok (0000b320 000017ff ...)
+  mip1 load  R16G16_SFLOAT          ok (be640000 3affe000 ...)
+  mip1 store R16G16_UINT            ok (20 57 ...)
+  mip1 reload R16G16_UINT          ok
+  mip1 store R16G16_SFLOAT          ok (20 0b ...)
+  mip1 reload R16G16_SFLOAT        ok
+  mip1 cross R16G16_UINT->R16G16_SFLOAT    ok
+  mip1 cross R16G16_SFLOAT->R16G16_UINT      ok
+  mip1 clear R16G16_UINT         copy ok, load ok
+  mip1 clear R16G16_SFLOAT       copy ok, load ok
+R16G16B16A16_TYPELESS        memreq list=0x8000 control=0x8000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16B16A16_UINT      ok (00001454 000093a3 ...)
+  mip0 load  R16G16B16A16_SFLOAT    FAIL texel 0 (2048/2048 texels)
+      texel    0 raw   00001454 000093a3 0000d8a6 0000a3cd  got  3a4c6000 ba74c000 7fc00000 7fc00000  want  3a8a8000 ba746000 c314c000 bc79a000
+      texel    1 raw   00008ec8 0000ab87 00002f3a 0000b951  got  3ae3c000 ba74c000 b7ef0000 7fc00000  want  b9d90000 bd70e000 3de74000 bf2a2000
+      texel    2 raw   0000c27c 000067ab 0000250e 00004515  got  3b9f0000 ba750000 7fc00000 7fc00000  want  c04f8000 44f56000 3ca1c000 40a2a000
+      texel    3 raw   00009b70 0000d00f 00001622 00002f19  got  3aa54000 ba756000 b85b8000 7fc00000  want  bb6e0000 c201e000 3ac44000 3de32000
+      no texel of the pattern encodes these words
+  mip0 store R16G16B16A16_UINT      ok (54 88 ...)
+  mip0 reload R16G16B16A16_UINT    ok
+  mip0 store R16G16B16A16_SFLOAT    ok (54 8c ...)
+  mip0 reload R16G16B16A16_SFLOAT  ok
+  mip0 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT FAIL
+      texel 0 raw   00007454 000067a3 000090a6 00006fcd  read  464c6000 44f44000 7fc00000 7fc00000  want  468a8000 44f46000 ba14c000 45f9a000  (2048/2048 texels)
+  mip0 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip0 clear R16G16B16A16_UINT   copy ok, load ok
+  mip0 clear R16G16B16A16_SFLOAT copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16B16A16_UINT      ok (0000aa7c 0000bbab ...)
+  mip1 load  R16G16B16A16_SFLOAT    ok (bd4f8000 bf756000 ...)
+  mip1 store R16G16B16A16_UINT      ok (7c 0e ...)
+  mip1 reload R16G16B16A16_UINT    ok
+  mip1 store R16G16B16A16_SFLOAT    ok (7c 76 ...)
+  mip1 reload R16G16B16A16_SFLOAT  ok
+  mip1 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip1 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip1 clear R16G16B16A16_UINT   copy ok, load ok
+  mip1 clear R16G16B16A16_SFLOAT copy ok, load ok
+RGBA16_UINT + {UINT,SFLOAT}  memreq list=0x8000 control=0x8000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16B16A16_UINT      ok (0000e1a4 00001cb3 ...)
+  mip0 load  R16G16B16A16_SFLOAT    FAIL texel 0 (2048/2048 texels)
+      texel    0 raw   0000e1a4 00001cb3 0000d276 00004f5d  got  c3b66000 3b96c000 7fc00000 7fc00000  want  c4348000 3b966000 c24ec000 41eba000
+      texel    1 raw   00008918 00005d97 0000e20a 00005de1  got  c493c000 3b96a000 b883e000 7fc00000  want  b9230000 43b2e000 c4414000 43bc2000
+      texel    2 raw   00000dcc 0000e2bb 00003cde 0000d2a5  got  c6672000 3b96c000 47474000 7fc00000  want  39b98000 c4576000 3f9bc000 c254a000
+      texel    3 raw   000093c0 0000081f 0000daf2 000025a9  got  c6adc000 3b96c000 46064000 7fc00000  want  ba780000 3903e000 c35e4000 3cb52000
+      no texel of the pattern encodes these words
+  mip0 store R16G16B16A16_UINT      ok (a4 15 ...)
+  mip0 reload R16G16B16A16_UINT    ok
+  mip0 store R16G16B16A16_SFLOAT    ok (a4 4d ...)
+  mip0 reload R16G16B16A16_SFLOAT  ok
+  mip0 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT FAIL
+      texel 0 raw   00008da4 0000b0b3 0000ca76 0000575d  read  b9366000 be160000 7fc00000 7fc00000  want  b9b48000 be166000 c14ec000 42eba000  (2048/2048 texels)
+  mip0 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip0 clear R16G16B16A16_UINT   copy ok, load ok
+  mip0 clear R16G16B16A16_SFLOAT copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16B16A16_UINT      ok (000035cc 000076bb ...)
+  mip1 load  R16G16B16A16_SFLOAT    ok (3eb98000 46d76000 ...)
+  mip1 store R16G16B16A16_UINT      ok (cc 6d ...)
+  mip1 reload R16G16B16A16_UINT    ok
+  mip1 store R16G16B16A16_SFLOAT    ok (cc a1 ...)
+  mip1 reload R16G16B16A16_SFLOAT  ok
+  mip1 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip1 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip1 clear R16G16B16A16_UINT   copy ok, load ok
+  mip1 clear R16G16B16A16_SFLOAT copy ok, load ok
+RGBA16_TYPELESS (DXVK family) memreq list=0x8000 control=0x8000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16B16A16_UINT      ok (0000aaf4 00003dc3 ...)
+  mip0 load  R16G16B16A16_SFLOAT    FAIL texel 0 (2048/2048 texels)
+      texel    0 raw   0000aaf4 00003dc3 00009046 0000c2ed  got  bc986000 3fbfe000 477a6000 7fc00000  want  bd5e8000 3fb86000 ba08c000 c05da000
+      texel    1 raw   00000f68 0000dba7 000064da 0000ca71  got  be83e000 3fbfe000 7fc00000 7fc00000  want  39ed0000 c374e000 449b4000 c14e2000
+      texel    2 raw   00006d1c 000075cb 00004cae 00004c35  got  c0374000 3fbf8000 b7fd8000 7fc00000  want  45a38000 46b96000 4195c000 4186a000
+      texel    3 raw   0000d810 0000342f 000067c2 00004c39  got  c0ee4000 3fbf6000 b79b0000 7fc00000  want  c3020000 3e85e000 44f84000 41872000
+      no texel of the pattern encodes these words
+  mip0 store R16G16B16A16_UINT      ok (f4 1e ...)
+  mip0 reload R16G16B16A16_UINT    ok
+  mip0 store R16G16B16A16_SFLOAT    ok (f4 16 ...)
+  mip0 reload R16G16B16A16_SFLOAT  ok
+  mip0 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT FAIL
+      texel 0 raw   00008af4 00000dc3 0000c846 00008aed  read  b8986000 39b88000 477a6000 7fc00000  want  b95e8000 39b86000 c108c000 b95da000  (2048/2048 texels)
+  mip0 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16B16A16_UINT      ok (0000f2f4 0000f1c3 ...)
+  mip1 load  R16G16B16A16_SFLOAT    ok (c65e8000 c6386000 ...)
+  mip1 store R16G16B16A16_UINT      ok (f4 d2 ...)
+  mip1 reload R16G16B16A16_UINT    ok
+  mip1 store R16G16B16A16_SFLOAT    ok (f4 2e ...)
+  mip1 reload R16G16B16A16_SFLOAT  ok
+  mip1 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+  mip1 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+R16G16B16A16_SFLOAT base     memreq list=0x8000 control=0x8000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16B16A16_SFLOAT    ok (40de8000 3bb86000 ...)
+  mip0 load  R16G16B16A16_UINT      ok (000046f4 00001dc3 ...)
+  mip0 store R16G16B16A16_SFLOAT    ok (f4 ba ...)
+  mip0 reload R16G16B16A16_SFLOAT  ok
+  mip0 store R16G16B16A16_UINT      FAIL 16210/16384 bytes (first at 0)
+      got   c3 28 c5 8d d3 7b c1 ff 1f 2c c4 8d 5f 82 c1 ff
+      want  f4 2e c3 8d 46 88 ed 4e 68 47 a7 c3 da b0 71 1e
+  mip0 reload R16G16B16A16_UINT    ok
+  mip0 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip0 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT FAIL
+      texel 0 raw   00009af4 0000e1c3 00008c46 00008eed  read  bb9e8000 c4418000 7fc00000 c77c8000  want  bb5e8000 c4386000 b988c000 b9dda000  (2048/2048 texels)
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16B16A16_SFLOAT    ok (39de8000 c2386000 ...)
+  mip1 load  R16G16B16A16_UINT      ok (00000ef4 0000d1c3 ...)
+  mip1 store R16G16B16A16_SFLOAT    ok (f4 6e ...)
+  mip1 reload R16G16B16A16_SFLOAT  ok
+  mip1 store R16G16B16A16_UINT      ok (f4 ca ...)
+  mip1 reload R16G16B16A16_UINT    ok
+  mip1 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip1 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT ok
+RESULT: FAIL: 8 failing phase(s)
+##### shape 128x64, out/mr47708-c826-v2 #####
+shape 128x64, 2 mips
+R16_TYPELESS (vkd3d list)    memreq list=0x8000 control=0x8000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16_UINT               ok (00008f9a 00000000 ...)
+  mip0 load  R16_SFLOAT             ok (b9f34000 00000000 ...)
+  mip0 store R16_UINT               ok (9a 0f ...)
+  mip0 reload R16_UINT             ok
+  mip0 store R16_SFLOAT             ok (9a 9b ...)
+  mip0 reload R16_SFLOAT           ok
+  mip0 cross R16_UINT->R16_SFLOAT       ok
+  mip0 cross R16_SFLOAT->R16_UINT         ok
+  mip0 clear R16_UINT            copy ok, load ok
+  mip0 clear R16_SFLOAT          copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16_UINT               ok (0000b9dc 00000000 ...)
+  mip1 load  R16_SFLOAT             ok (bf3b8000 00000000 ...)
+  mip1 store R16_UINT               ok (dc 09 ...)
+  mip1 reload R16_UINT             ok
+  mip1 store R16_SFLOAT             ok (dc c1 ...)
+  mip1 reload R16_SFLOAT           ok
+  mip1 cross R16_UINT->R16_SFLOAT       ok
+  mip1 cross R16_SFLOAT->R16_UINT         ok
+  mip1 clear R16_UINT            copy ok, load ok
+  mip1 clear R16_SFLOAT          copy ok, load ok
+R16_TYPELESS (DXVK family)   memreq list=0x8000 control=0x8000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16_UINT               ok (00004f6e 00000000 ...)
+  mip0 load  R16_SFLOAT             ok (41edc000 00000000 ...)
+  mip0 store R16_UINT               ok (6e 2f ...)
+  mip0 reload R16_UINT             ok
+  mip0 store R16_SFLOAT             ok (6e 8b ...)
+  mip0 reload R16_SFLOAT           ok
+  mip0 cross R16_UINT->R16_SFLOAT       ok
+  mip0 cross R16_SFLOAT->R16_UINT         ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16_UINT               ok (0000a36e 00000000 ...)
+  mip1 load  R16_SFLOAT             ok (bc6dc000 00000000 ...)
+  mip1 store R16_UINT               ok (6e db ...)
+  mip1 reload R16_UINT             ok
+  mip1 store R16_SFLOAT             ok (6e 0f ...)
+  mip1 reload R16_SFLOAT           ok
+  mip1 cross R16_UINT->R16_SFLOAT       ok
+  mip1 cross R16_SFLOAT->R16_UINT         ok
+R10G10B10A2_TYPELESS         memreq list=0xc000 control=0xc000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  A2B10G10R10_UINT       ok (0000036e 00000188 ...)
+  mip0 store A2B10G10R10_UINT       ok (6e d7 ...)
+  mip0 reload A2B10G10R10_UINT     ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  A2B10G10R10_UINT       ok (0000036e 00000010 ...)
+  mip1 store A2B10G10R10_UINT       ok (6e d7 ...)
+  mip1 reload A2B10G10R10_UINT     ok
+R32_TYPELESS                 memreq list=0xc000 control=0xc000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R32_SFLOAT             ok (c822cb6e 00000000 ...)
+  mip0 store R32_SFLOAT             ok (6e 6b ...)
+  mip0 reload R32_SFLOAT           ok
+  mip0 clear R32_SFLOAT          copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R32_SFLOAT             ok (f5cd5bf5 00000000 ...)
+  mip1 store R32_SFLOAT             ok (f5 23 ...)
+  mip1 reload R32_SFLOAT           ok
+  mip1 clear R32_SFLOAT          copy ok, load ok
+R32G32_TYPELESS              memreq list=0x16000 control=0x16000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R32G32_SFLOAT          ok (73eb8cd0 b3cff9ef ...)
+  mip0 store R32G32_SFLOAT          ok (d0 cc ...)
+  mip0 reload R32G32_SFLOAT        ok
+  mip0 clear R32G32_SFLOAT       copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R32G32_SFLOAT          ok (4f015e82 81da8bf9 ...)
+  mip1 store R32G32_SFLOAT          ok (82 2e ...)
+  mip1 reload R32G32_SFLOAT        ok
+  mip1 clear R32G32_SFLOAT       copy ok, load ok
+R32G32B32A32_TYPELESS        memreq list=0x2a000 control=0x2a000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R32G32B32A32_SFLOAT    ok (7b14e504 27222c93 ...)
+  mip0 store R32G32B32A32_SFLOAT    ok (04 65 ...)
+  mip0 reload R32G32B32A32_SFLOAT  ok
+  mip0 clear R32G32B32A32_SFLOAT copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R32G32B32A32_SFLOAT    ok (3bdea678 38c93777 ...)
+  mip1 store R32G32B32A32_SFLOAT    ok (78 46 ...)
+  mip1 reload R32G32B32A32_SFLOAT  ok
+  mip1 clear R32G32B32A32_SFLOAT copy ok, load ok
+R16G16_TYPELESS              memreq list=0xc000 control=0xc000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16_UINT            ok (00004d2c 00000e9b ...)
+  mip0 load  R16G16_SFLOAT          ok (41a58000 39d36000 ...)
+  mip0 store R16G16_UINT            ok (2c 75 ...)
+  mip0 reload R16G16_UINT          ok
+  mip0 store R16G16_SFLOAT          ok (2c a1 ...)
+  mip0 reload R16G16_SFLOAT        ok
+  mip0 cross R16G16_UINT->R16G16_SFLOAT    ok
+  mip0 cross R16G16_SFLOAT->R16G16_UINT      ok
+  mip0 clear R16G16_UINT         copy ok, load ok
+  mip0 clear R16G16_SFLOAT       copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16_UINT            ok (00006520 000055ff ...)
+  mip1 load  R16G16_SFLOAT          ok (44a40000 42bfe000 ...)
+  mip1 store R16G16_UINT            ok (20 85 ...)
+  mip1 reload R16G16_UINT          ok
+  mip1 store R16G16_SFLOAT          ok (20 89 ...)
+  mip1 reload R16G16_SFLOAT        ok
+  mip1 cross R16G16_UINT->R16G16_SFLOAT    ok
+  mip1 cross R16G16_SFLOAT->R16G16_UINT      ok
+  mip1 clear R16G16_UINT         copy ok, load ok
+  mip1 clear R16G16_SFLOAT       copy ok, load ok
+R16G16B16A16_TYPELESS        memreq list=0x16000 control=0x16000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16B16A16_UINT      ok (00009254 000055a3 ...)
+  mip0 load  R16G16B16A16_SFLOAT    FAIL texel 0 (8192/8192 texels)
+      texel    0 raw   00009254 000055a3 0000aaa6 000085cd  got  ba2bc000 42908000 c68ac000 7fc00000  want  ba4a8000 42b46000 bd54c000 b8b9a000
+      texel    1 raw   0000f0c8 00005d87 0000b93a 00002f51  got  bb63e000 4292c000 c678e000 7fc00000  want  c6190000 43b0e000 bf274000 3dea2000
+      texel    2 raw   0000847c 000099ab 00003f0e 0000e315  got  bbf50000 42aec000 7fc00000 7fc00000  want  b88f8000 bb356000 3fe1c000 c462a000
+      texel    3 raw   00006570 00009a0f 00008822 00000519  got  bdd36000 42950000 c73f0000 7fc00000  want  44ae0000 bb41e000 b9044000 38a32000
+      no texel of the pattern encodes these words
+  mip0 store R16G16B16A16_UINT      ok (54 66 ...)
+  mip0 reload R16G16B16A16_UINT    ok
+  mip0 store R16G16B16A16_SFLOAT    ok (54 ba ...)
+  mip0 reload R16G16B16A16_SFLOAT  ok
+  mip0 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT FAIL
+      texel 0 raw   00000e54 0000a1a3 000006a6 000025cd  read  398c6000 bc34c000 7fc00000 7fc00000  want  39ca8000 bc346000 38d4c000 3cb9a000  (8192/8192 texels)
+  mip0 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip0 clear R16G16B16A16_UINT   copy ok, load ok
+  mip0 clear R16G16B16A16_SFLOAT copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16B16A16_UINT      ok (00001c7c 00006dab ...)
+  mip1 load  R16G16B16A16_SFLOAT    FAIL texel 0 (2048/2048 texels)
+      texel    0 raw   00001c7c 00006dab 00008f0e 00005715  got  3b2d6000 45b56000 7fc00000 7fc00000  want  3b8f8000 45b56000 b9e1c000 42e2a000
+      texel    1 raw   0000c970 00002e0f 00000c22 0000b919  got  39bfc000 45b5c000 4637c000 7fc00000  want  c12e0000 3dc1e000 39844000 bf232000
+      texel    2 raw   00006fa4 000006b3 00000c76 0000915d  got  38d60000 45b56000 444e2000 7fc00000  want  45f48000 38d66000 398ec000 ba2ba000
+      texel    3 raw   00007718 00003797 0000240a 00009be1  got  36d80000 45b54000 452e0000 7fc00000  want  46e30000 3ef2e000 3c814000 bb7c2000
+      no texel of the pattern encodes these words
+  mip1 store R16G16B16A16_UINT      ok (7c b0 ...)
+  mip1 reload R16G16B16A16_UINT    ok
+  mip1 store R16G16B16A16_SFLOAT    ok (7c 44 ...)
+  mip1 reload R16G16B16A16_SFLOAT  ok
+  mip1 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT FAIL
+      texel 0 raw   00005c7c 0000a1ab 00009b0e 00000b15  read  432d6000 bc354000 7fc00000 7fc00000  want  438f8000 bc356000 bb61c000 3962a000  (2048/2048 texels)
+  mip1 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip1 clear R16G16B16A16_UINT   copy ok, load ok
+  mip1 clear R16G16B16A16_SFLOAT copy ok, load ok
+RGBA16_UINT + {UINT,SFLOAT}  memreq list=0x16000 control=0x16000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16B16A16_UINT      ok (000077a4 000086b3 ...)
+  mip0 load  R16G16B16A16_SFLOAT    FAIL texel 0 (8192/8192 texels)
+      texel    0 raw   000077a4 000086b3 00000876 00004d5d  got  46766000 b8d66000 7fc00000 7fc00000  want  46f48000 b8d66000 390ec000 41aba000
+      texel    1 raw   00009318 00008797 0000240a 000027e1  got  46a3c000 b8d60000 b7cf8000 7fc00000  want  ba630000 b8f2e000 3c814000 3cfc2000
+      texel    2 raw   000017cc 000088bb 0000aade 00002ca5  got  471f2000 b8d5e000 b80e8000 7fc00000  want  3af98000 b9176000 bd5bc000 3d94a000
+      texel    3 raw   0000a9c0 0000061f 00008cf2 0000eba9  got  b7b70000 b8d5e000 474e4000 7fc00000  want  bd380000 38c3e000 b99e4000 c5752000
+      no texel of the pattern encodes these words
+  mip0 store R16G16B16A16_UINT      ok (a4 cb ...)
+  mip0 reload R16G16B16A16_UINT    ok
+  mip0 store R16G16B16A16_SFLOAT    ok (a4 1f ...)
+  mip0 reload R16G16B16A16_SFLOAT  ok
+  mip0 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT FAIL
+      texel 0 raw   0000f3a4 000046b3 0000d876 0000855d  read  c5f66000 40d60000 7fc00000 7fc00000  want  c6748000 40d66000 c30ec000 b8aba000  (8192/8192 texels)
+  mip0 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip0 clear R16G16B16A16_UINT   copy ok, load ok
+  mip0 clear R16G16B16A16_SFLOAT copy ok, load ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16B16A16_UINT      ok (0000bbcc 00005cbb ...)
+  mip1 load  R16G16B16A16_SFLOAT    FAIL texel 0 (2048/2048 texels)
+      texel    0 raw   0000bbcc 00005cbb 00006ede 0000a0a5  got  bedf6000 4397c000 7fc00000 7fc00000  want  bf798000 43976000 45dbc000 bc14a000
+      texel    1 raw   00000dc0 00009a1f 000004f2 00001fa9  got  bdf7c000 43978000 46bfe000 7fc00000  want  39b80000 bb43e000 389e4000 3bf52000
+      texel    2 raw   0000e8f4 0000e3c3 00004646 00004ced  got  bc4e2000 43972000 b7990000 7fc00000  want  c51e8000 c4786000 40c8c000 419da000
+      texel    3 raw   0000a968 000035a7 00008eda 00008471  got  bcbe0000 43970000 469e8000 7fc00000  want  bd2d0000 3eb4e000 b9db4000 b88e2000
+      no texel of the pattern encodes these words
+  mip1 store R16G16B16A16_UINT      ok (cc 0f ...)
+  mip1 reload R16G16B16A16_UINT    ok
+  mip1 store R16G16B16A16_SFLOAT    ok (cc e3 ...)
+  mip1 reload R16G16B16A16_SFLOAT  ok
+  mip1 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT FAIL
+      texel 0 raw   000037cc 0000d0bb 0000c2de 00000ca5  read  40998000 c20b8000 38e26000 c775a000  want  3ef98000 c2176000 c05bc000 3994a000  (2048/2048 texels)
+  mip1 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip1 clear R16G16B16A16_UINT   copy ok, load ok
+  mip1 clear R16G16B16A16_SFLOAT copy ok, load ok
+RGBA16_TYPELESS (DXVK family) memreq list=0x16000 control=0x16000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16B16A16_UINT      ok (000034f4 000017c3 ...)
+  mip0 load  R16G16B16A16_SFLOAT    FAIL texel 0 (8192/8192 texels)
+      texel    0 raw   000034f4 000017c3 00007646 00004ced  got  3dd86000 3affe000 477a6000 7fc00000  want  3e9e8000 3af86000 46c8c000 419da000
+      texel    1 raw   00000568 0000b9a7 0000c2da 0000c871  got  3e93e000 3aff8000 b877c000 7fc00000  want  38ad0000 bf34e000 c05b4000 c10e2000
+      texel    2 raw   00001f1c 0000f3cb 00006eae 00004e35  got  40274000 3affe000 473f6000 7fc00000  want  3be38000 c6796000 45d5c000 41c6a000
+      texel    3 raw   00009a10 0000da2f 000099c2 0000da39  got  3fae4000 3af84000 b916c000 7fc00000  want  bb420000 c345e000 bb384000 c3472000
+      no texel of the pattern encodes these words
+  mip0 store R16G16B16A16_UINT      ok (f4 88 ...)
+  mip0 reload R16G16B16A16_UINT    ok
+  mip0 store R16G16B16A16_SFLOAT    ok (f4 5c ...)
+  mip0 reload R16G16B16A16_SFLOAT  ok
+  mip0 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT FAIL
+      texel 0 raw   0000b0f4 0000e3c3 0000d246 000084ed  read  bd586000 c4782000 477a6000 7fc00000  want  be1e8000 c4786000 c248c000 b89da000  (8192/8192 texels)
+  mip0 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16B16A16_UINT      ok (0000d8f4 0000ebc3 ...)
+  mip1 load  R16G16B16A16_SFLOAT    FAIL texel 0 (2048/2048 texels)
+      texel    0 raw   0000d8f4 0000ebc3 0000ba46 0000c0ed  got  c2586000 c578a000 477a6000 7fc00000  want  c31e8000 c5786000 bf48c000 c01da000
+      texel    1 raw   0000e968 00004da7 000046da 00000871  got  c3b3e000 c578e000 b91be000 7fc00000  want  c52d0000 41b4e000 40db4000 390e2000
+      texel    2 raw   0000c31c 000047cb 0000b2ae 0000c235  got  c2d74000 c578a000 b98f6000 7fc00000  want  c0638000 40f96000 be55c000 c046a000
+      texel    3 raw   00000a10 00006e2f 00001dc2 00000e39  got  c3be4000 c5786000 b93ec000 7fc00000  want  39420000 45c5e000 3bb84000 39c72000
+      no texel of the pattern encodes these words
+  mip1 store R16G16B16A16_UINT      ok (f4 4c ...)
+  mip1 reload R16G16B16A16_UINT    ok
+  mip1 store R16G16B16A16_SFLOAT    ok (f4 c0 ...)
+  mip1 reload R16G16B16A16_SFLOAT  ok
+  mip1 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT FAIL
+      texel 0 raw   000034f4 00003fc3 0000f246 000088ed  read  3dd86000 3fffe000 477a6000 7fc00000  want  3e9e8000 3ff86000 c648c000 b91da000  (2048/2048 texels)
+  mip1 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+R16G16B16A16_SFLOAT base     memreq list=0x16000 control=0x16000  list keeps the control layout
+  mip0 raw-copy          list ok, control ok
+  mip0 load  R16G16B16A16_SFLOAT    ok (bc1e8000 3bf86000 ...)
+  mip0 load  R16G16B16A16_UINT      ok (0000a0f4 00001fc3 ...)
+  mip0 store R16G16B16A16_SFLOAT    ok (f4 74 ...)
+  mip0 reload R16G16B16A16_SFLOAT  ok
+  mip0 store R16G16B16A16_UINT      FAIL 64855/65536 bytes (first at 0)
+      got   c3 c2 c4 27 d3 7b c2 ff 9f cc c1 27 df 88 ff ff
+      want  f4 c8 c3 27 46 56 ed 04 68 e9 a7 d9 da 6e 71 90
+  mip0 reload R16G16B16A16_UINT    ok
+  mip0 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip0 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT FAIL
+      texel 0 raw   0000f0f4 00002fc3 00003e46 00004ced  read  c5586000 3df88000 477a6000 7fc00000  want  c61e8000 3df86000 3fc8c000 419da000  (8192/8192 texels)
+  mip1 raw-copy          list ok, control ok
+  mip1 load  R16G16B16A16_SFLOAT    ok (409e8000 c6786000 ...)
+  mip1 load  R16G16B16A16_UINT      ok (000044f4 0000f3c3 ...)
+  mip1 store R16G16B16A16_SFLOAT    ok (f4 b8 ...)
+  mip1 reload R16G16B16A16_SFLOAT  ok
+  mip1 store R16G16B16A16_UINT      FAIL 16231/16384 bytes (first at 1)
+      got   f4 2e 28 58 d3 fb e4 ff e3 39 68 58 df 03 e1 ff
+      want  f4 2c c3 57 46 aa ed e0 68 2d a7 e9 da 26 71 4c
+  mip1 reload R16G16B16A16_UINT    ok
+  mip1 cross R16G16B16A16_SFLOAT->R16G16B16A16_UINT ok
+  mip1 cross R16G16B16A16_UINT->R16G16B16A16_SFLOAT FAIL
+      texel 0 raw   000098f4 000037c3 00002646 000014ed  read  ba586000 3ef82000 477a6000 7fc00000  want  bb1e8000 3ef86000 3cc8c000 3a9da000  (2048/2048 texels)
+RESULT: FAIL: 16 failing phase(s)

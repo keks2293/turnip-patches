@@ -1,0 +1,129 @@
+Price one component of a small-render-pass decision at a time, in one library.
+
+Five TU_DEBUG arms around the pieces of get_optimal_mode, in the order the path
+runs them:
+
+  probe_decide_refuse    the upstream refusal, nothing of the decision runs
+  probe_decide_no_key    the per-command-buffer salt map is skipped (rp_key, no
+                         map find or insert)
+  probe_decide_no_hist   key only, then model() with mean_samples 0 - no
+                         history node, no entry
+  probe_decide_no_entry  key and history, the shipped decision, no rp_entry: no
+                         GPU space, no samples counter, no autotune packets at
+                         the pass boundaries
+  probe_decide_no_model  everything including the entry, answer fixed to
+                         SYSMEM: the arithmetic is the remainder
+
+The arms fix or re-derive the mode, so they are prices and not decisions.  They
+are read in the cells where the shipped answer is SYSMEM (shape 3 at one and
+two draws, results/smallrp-decide-log), so every arm emits the same render mode.
+At four draws the arms disagree: probe_decide_no_entry and no_hist answer GMEM
+without the samples counter and run 7.5% faster on the GPU, which is the
+counter's per-tile CP_EVENT_WRITE7 price, not a host price.
+
+Source base: 7b0e7e5b942 plus the 44 patches of patches/RELEASE-STACK.txt, i.e.
+the candidate tree trees/smallrp-cand at 12a67021e39 (candidate 0094).  Built as
+git-5fe18c2b36, out/smallrp-cost.  Verdict and numbers:
+results/smallrp-decide-cost.log.
+
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index 59927cac0ab..af4779c7163 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -2317,6 +2317,12 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+                           !(config.test(mod_flag::SMALL_RP_DECIDE) &&
+                             config.is_enabled(algorithm::BANDWIDTH));
+ 
++   /* diag 0043: the refusal arm, so one library carries the pass that decides and the pass
++    * that does not, with nothing else between them.
++    */
++   if (TU_DEBUG(PROBE_DECIDE_REFUSE) && small_rp)
++      ignore_small_rp = true;
++
+    if (!enabled)
+       return forced("Autotuner is disabled", default_mode);
+    if (simultaneous_use)
+@@ -2408,9 +2414,25 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+    rp_key key(0);
+    if (key_opt)
+       key = *key_opt;
++   else if (TU_DEBUG(PROBE_DECIDE_NO_KEY))
++      key = rp_key(pass, framebuffer, cmd_buffer); /* diag 0043: no per-CB salt map */
+    else
+       key = cb_ctx.generate_rp_key(pass, framebuffer, cmd_buffer);
+ 
++   /* diag 0043: the model on its own, without the history or the entry.  The mode is not the
++    * shipped one for a pass that has been sampled; the arm is for host cost only.
++    */
++   if (TU_DEBUG(PROBE_DECIDE_NO_HIST) && can_early_return &&
++       config.is_enabled(algorithm::BANDWIDTH)) {
++      const render_mode mode = rp_history::bandwidth_algo::model(
++         key.hash, 0, cmd_state, pass, framebuffer, rp_state, vsc_tile_count,
++         config.test(mod_flag::GMEM_TILE_REPLAY), true);
++      if (mode != render_mode::SYSMEM) {
++         mesa_logi("autotune-smallrp: diag no_hist answered GMEM");
++      }
++      return forced("diag probe_decide_no_hist", mode);
++   }
++
+    /* A render pass that cannot feed the samples counter has no history worth reading.  With S and
+     * G the attachment traffic, D the draw traffic, R the tile-replay charge and C the credit for
+     * the destination reads the pass repeats per pixel, the model answers
+@@ -2526,8 +2548,25 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+          config.disable_metric(metric_flag::SAMPLES);
+    }
+ 
++   /* diag 0043: the decision with everything but the entry - no GPU space, no samples
++    * counter, no autotune packets at the pass boundaries.
++    */
++   if (TU_DEBUG(PROBE_DECIDE_NO_ENTRY)) {
++      const render_mode mode = history.bandwidth.get_optimal_mode(
++         history, cmd_state, pass, framebuffer, rp_state, vsc_tile_count,
++         config.test(mod_flag::GMEM_TILE_REPLAY), config.test(mod_flag::GMEM_RMW_COALESCE));
++      if (mode != render_mode::SYSMEM) {
++         mesa_logi("autotune-smallrp: diag no_entry answered GMEM");
++      }
++      return forced("diag probe_decide_no_entry", mode);
++   }
++
+    *rp_ctx = cb_ctx.attach_rp_entry(device, std::move(history_handle), config, rp_state->drawcall_count);
+ 
++   /* diag 0043: everything but the arithmetic, so the model is the remainder. */
++   if (TU_DEBUG(PROBE_DECIDE_NO_MODEL))
++      return forced("diag probe_decide_no_model", default_mode);
++
+    if (config.test(mod_flag::PREEMPT_OPTIMIZE) && history.preempt_optimize.is_latency_sensitive()) {
+       /* Try to mitigate the risk of high preemption latency by always using GMEM, which should break up any larger
+        * draws into smaller ones with tiling.
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 69866ed511f..5049c94251b 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -63,6 +63,11 @@ static const struct debug_control tu_debug_options[] = {
+    { "no_unsampled_fast", TU_DEBUG_NO_UNSAMPLED_FAST },
+    { "no_pipeline_draw_state", TU_DEBUG_NO_PIPELINE_DRAW_STATE },
+    { "no_static_samples", TU_DEBUG_NO_STATIC_SAMPLES },
++   { "probe_decide_refuse", TU_DEBUG_PROBE_DECIDE_REFUSE },
++   { "probe_decide_no_key", TU_DEBUG_PROBE_DECIDE_NO_KEY },
++   { "probe_decide_no_hist", TU_DEBUG_PROBE_DECIDE_NO_HIST },
++   { "probe_decide_no_entry", TU_DEBUG_PROBE_DECIDE_NO_ENTRY },
++   { "probe_decide_no_model", TU_DEBUG_PROBE_DECIDE_NO_MODEL },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index 0f10d47a451..6ff833a021c 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -81,6 +81,11 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_NO_UNSAMPLED_FAST         = BITFIELD64_BIT(44),
+    TU_DEBUG_NO_PIPELINE_DRAW_STATE     = BITFIELD64_BIT(45),
+    TU_DEBUG_NO_STATIC_SAMPLES          = BITFIELD64_BIT(46),
++   TU_DEBUG_PROBE_DECIDE_REFUSE        = BITFIELD64_BIT(47),
++   TU_DEBUG_PROBE_DECIDE_NO_KEY        = BITFIELD64_BIT(48),
++   TU_DEBUG_PROBE_DECIDE_NO_HIST       = BITFIELD64_BIT(49),
++   TU_DEBUG_PROBE_DECIDE_NO_ENTRY      = BITFIELD64_BIT(50),
++   TU_DEBUG_PROBE_DECIDE_NO_MODEL      = BITFIELD64_BIT(51),
+ };
+ 
+ struct tu_env {

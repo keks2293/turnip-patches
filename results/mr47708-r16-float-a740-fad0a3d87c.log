@@ -1,0 +1,33 @@
+R32G32B32A32_SFLOAT+int list   memreq list=0x9000 control=0x8000 plain=0x9000  list keeps UBWC metadata (= plain)
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R32_SFLOAT+int list            memreq list=0x3000 control=0x2000 plain=0x3000  list keeps UBWC metadata (= plain)
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R32G32_SFLOAT+int list         memreq list=0x5000 control=0x4000 plain=0x5000  list keeps UBWC metadata (= plain)
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R16G16_SFLOAT+int list         memreq list=0x3000 control=0x2000 plain=0x3000  list keeps UBWC metadata (= plain)
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R16G16B16A16_SFLOAT+int list   memreq list=0x4000 control=0x4000 plain=0x5000  list is linear
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R16_UNORM+int list             memreq list=0x3000 control=0x1000 plain=0x3000  list keeps UBWC metadata (= plain)
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R10G10B10A2_UNORM+UINT list    memreq list=0x3000 control=0x2000 plain=0x3000  list keeps UBWC metadata (= plain)
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R16_TYPELESS (vkd3d list)      memreq list=0x3000 control=0x1000 plain=0x3000  list keeps UBWC metadata (= plain)
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+  list as R16_SFLOAT       float-view bits=3f800000 expect=3f800000 PASS
+  ctl  as R16_SFLOAT       float-view bits=3f800000 expect=3f800000 PASS
+R16_TYPELESS (DXVK family)     memreq list=0x3000 control=0x1000 plain=0x3000  list keeps UBWC metadata (= plain)
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+R16_SFLOAT+int list            memreq list=0x3000 control=0x1000 plain=0x3000  list keeps UBWC metadata (= plain)
+  vkCmdClearColorImage: PASS
+  zero-draw RP clear: PASS
+RESULT: PASS: 0 failing case(s)

@@ -1,0 +1,110 @@
+# Where the host time of a small-render-pass decision goes
+
+Date: 2026-12-30
+Base: 44-patch line at 3113d8b9e34 + candidate 0094 (tree smallrp-cand @ 12a67021e39 = the
+      published p85 tree parity, byte for byte)
+Question: the trio was dropped because deciding a small pass costs host time that only pays
+      back from three draws on (results/smallrp-cutoff-0059.log).  Can that cost be reduced,
+      and what is in it?
+
+## Instruments
+
+out/smallrp-cost  (git-5fe18c2b36, trees/smallrp-cost, diag 0043): five TU_DEBUG arms that
+      remove one piece of get_optimal_mode each, measured through a740-rp-bench end_ns with
+      the house ABBA runner (scripts/run-smallrp-cost-arms.sh, ROUNDS=4).
+out/smallrp-cost2 (git-1a8201410d, diag 0043+0044): the same tree plus an in-driver phase
+      timer, TU_DEBUG=probe_decide_timing (scripts/run-smallrp-decide-timing.sh).
+
+## 1. Arm sweep: what end_ns can see (and what it cannot)
+
+s3-d1, s3-d2 and s3-d4 at 1280x720; deltas are paired (candidate - baseline) medians of
+end_ns; "better" counts rounds the candidate was lower.  Base arm in every pair is the
+shipped decision on the same library.
+
+  pair            cell   base   cand    paired     %      better
+  control-self    s3-d4  4036   4479     +130   +3.2%    1/4   (identical arms = floor)
+  default-vs-p85  s3-d4  3906   4479     +754  +19.3%    0/4   (probe build vs out/p85)
+  refuse          s3-d1  1927   1250     -651  -33.8%    4/4
+  no_key          s3-d1  2344   1692     -235  -10.0%    3/4
+  no_hist         s3-d1  2213   1354     -859  -38.8%    4/4
+  no_entry        s3-d1  2109   1640     -469  -22.2%    4/4
+  no_model        s3-d1  2213   2552     +312  +14.1%    1/4
+  refuse          s3-d2  2317   1172    -1119  -48.3%    4/4
+  no_key          s3-d2  2422   2266     -364  -15.0%    3/4
+  no_hist         s3-d2  2031   1406     -833  -41.0%    4/4
+  no_entry        s3-d2  2343   1927     -416  -17.8%    3/4
+  no_model        s3-d2  2292   2448     +103   +4.5%    2/4
+
+Read, not trusted: the identical-arms floor at s3-d4 is +130 ns paired but +443 ns between
+the two arm medians, the unmodified base arm reads 1927..2422 ns across the s3-d1/d2 pairs,
+and the guard against out/p85 is not flat (+754 ns, 0/4).  Half the pairs also want the
+change to be ~300 ns wide, which is under that floor.  So this sweep only orders the
+pieces: key and history are large, entry is smaller, model is the smallest and its sign
+is not resolved.  ref/refuse reproduces the earlier result - deciding at one draw costs
+~0.65 us and at two draws ~1.1 us (results/smallrp-cutoff-0059.log: +729 / +1 068 ns).
+
+The arms deliberately disagree at s3-d4, so that cell is not a host price:
+
+  no_entry  s3-d4  gpu_ns 145 494 -> 134 466  -7.58%  4/4 (same-arm floor 313)
+  no_hist   s3-d4  gpu_ns 145 442 -> 134 505  -7.52%  4/4
+  no_model  s3-d4  gpu_ns 145 468 -> 157 812  +8.49%  4/4
+  refuse    s3-d4  gpu_ns 145 494 -> 163 294 +12.23%  4/4
+
+At s3-d4 the shipped decision answers GMEM and the arms no_entry / no_hist (model with
+mean_samples 0) answer GMEM too - visible in the numbers: GMEM with the entry 145 494,
+SYSMEM with the entry (no_model) 157 812, SYSMEM without the entry would be ~146 800 by
+that difference, and the observed 134 466 is GMEM without the entry.  So the entry - the
+rp_entry GPU space and the samples counter it arms - costs about 11 000 ns of GPU per
+128-pass cycle on a four-draw blended GMEM pass, 7.6% of its GPU time, while the counter
+does not change the answer in that cell (mean_samples 0 already gives GMEM).
+
+## 2. Phase timer: same call, same clock
+
+Three unpinned repeats of 1024 cycles per cell; per-phase averages printed every 256 calls.
+
+  cell    repeat   total  key  hist  entry  rest     shares (key/hist/entry/rest)
+  s3-d1   1          961  478   229   148   104      50 / 24 / 15 / 11 %
+  s3-d1   2          837  451   172   122    91      54 / 21 / 15 / 11 %
+  s3-d1   3         1656  847   385   239   183      51 / 23 / 14 / 11 %
+  s3-d2   1          776  378   198   117    82      49 / 26 / 15 / 11 %
+  s3-d2   2         1211  652   236   177   144      54 / 19 / 15 / 12 %
+  s3-d2   3          863  451   193   122    96      52 / 22 / 14 / 11 %
+  s3-d4   1         1413  728   311   226   147      52 / 22 / 16 / 10 %
+  s2-d2   2          479  383     0     0    96      fast path: key and model only
+
+The shares are the stable output (the absolute ns move with the CPU clock: the device runs
+simple_ondemand between ~0.4 and 1.5 GHz, and a pinned core 0 run read 3x slower end_ns
+than an unpinned one).  What the clock itself costs was measured on the pinned run: 130 ns
+per os_time_get_nano() read, and the instrumented path makes seven reads per call, so the
+absolute totals here are an upper bound; the shares are the evidence.
+
+The phases, in the order the path runs them:
+  key    function prologue and checks, rp_key construction, XXH3, the per-command-buffer
+         salt map find/insert (cmd_buf_ctx::generate_rp_key).  Half of the decision.
+  hist   find_or_create_rp_history: shared_lock, device-wide rp_histories find, and on a
+         miss unique_lock + emplace + node allocation.  A fifth to a quarter.
+  entry  the samples gate (note_draw_reads_dst / disable_metric) and attach_rp_entry:
+         make_unique + vector push + rp_entry ctor.  ~15%.  The GPU space, the counter
+         packets and the per-tile events are outside this (they cost GPU time, see above).
+  rest   preempt checks, early-return check, the model() call and the return: ~11%.
+
+s2-d2 (shape 2, unsampled) takes the 0086 fast path: history and entry are 0 and key is
+the same ~50% share of a smaller total.
+
+## 3. What this says about reducing the cost
+
+- The arithmetic is already free (~1/10), so the model is not where a reduction starts.
+- Half of it is identity: rp_key + XXH3 + the salt map (candidate 0088 memoises the hash
+  per command buffer and was measured at -50..-75 ns on a bench whose identities repeat;
+  it does not memoise the salt map lookup).
+- A fifth to a quarter is the history lookup: a shared_lock plus a device-wide map find
+  per pass.  A per-command-buffer memo of the last (key -> rp_history) the way 0088
+  memoises the hash would remove most of it; nothing in the tree does that yet.
+- ~15% is the rp_entry attach, and it is not free on the GPU side either where the pass
+  is GMEM: the per-tile samples counter pair cost 7.6% GPU in the only blended cell
+  measured here, with the counter not changing the answer.
+
+Not measured: the hash memo and a history memo together (neither is built on this line);
+any cell outside 1280x720 shape 3 d1/d2/d4 and shape 2 d2; the GPU cost of the counter on
+other draw counts; a cutoff variant (refuse below three draws) with the memoisation; the
+CPU cost of the lock under a multi-threaded recorder.

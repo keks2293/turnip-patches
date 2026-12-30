@@ -1,0 +1,39 @@
+Log the bandwidth answer and the small-render-pass refusal, on the p85 line.
+
+Turns TU_AUTOTUNE_DEBUG_LOG_BANDWIDTH on - it is a compile-time switch, so the
+build that reads a decision cannot be the build that times one - and adds the
+line the refusal returns with, since a refusal never reaches the bandwidth
+log at all.  Prints the draw count, the selected mode and mean_samples, which is
+what says whether a lifted pass was decided or merely charged.
+
+Source base: 7b0e7e5b942 plus patches/diag/0041-small-rp-decide-min-knob.patch
+(the knob is what makes the two arms of a run differ).  Built as git-3c765f4c5a3,
+out/smallrp-min-log.  Verdict: results/smallrp-cutoff-0059.log [4].
+
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index 386815d608b..eb625cb41d1 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -28,7 +28,7 @@
+ /** Compile-time debug options **/
+ 
+ #define TU_AUTOTUNE_DEBUG_LOG_BASE      0
+-#define TU_AUTOTUNE_DEBUG_LOG_BANDWIDTH 0
++#define TU_AUTOTUNE_DEBUG_LOG_BANDWIDTH 1
+ #define TU_AUTOTUNE_DEBUG_LOG_PROFILED  0
+ #define TU_AUTOTUNE_DEBUG_LOG_PREEMPT   0
+ 
+@@ -2333,8 +2333,11 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+       return forced("Autotuner is disabled", default_mode);
+    if (simultaneous_use)
+       return forced("VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT", default_mode);
+-   if (ignore_small_rp)
++   if (ignore_small_rp) {
++      mesa_logi("autotune-smallrp: %" PRIu32 " draws, refused",
++                rp_state->drawcall_count);
+       return forced("Too few draws to tune", default_mode);
++   }
+ 
+    /* We can return early with the decision based on the draw call count, instead of needing to hash the renderpass
+     * instance and look up the history, which is far more expensive.
+
