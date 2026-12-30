@@ -1,0 +1,81 @@
+# Android/Bionic artefact of the 44-patch line: 27.0.0-devel-android-p86 (2026-12-30)
+#
+# Why: two decisions landed after p85.
+#
+#   1. 0059, 0060 and 0073 left the release on 2026-12-30, retired into the combined candidate
+#      0094 (patches/dropped/README.md).  The reason is the measured refusal, not the saving:
+#      below three draws the estimator returns the refusal's own answer while vkCmdEndRendering
+#      still pays, +729 ns to +1 068 ns per pass, 10/10 rounds worse (results/smallrp-cutoff-
+#      0059.log), and the win 0059 exists for is smaller on this line than where it was written
+#      (-7.3% to -11.1% at four draws against the -20.2% of the 0058 line).  0073's own saving
+#      stands (-1 286 ns of recorded render pass, results/zero-draw-rp-autotune.log) but it sits
+#      under 0059's lift, so shipping it alone is dead code; 0074 is re-exported without the two
+#      context lines 0073 used to supply.
+#
+#   2. 0012 loses R16G16B16A16_FLOAT.  Reading integer-written RGBA16 data through a half-float
+#      view of the same mutable list corrupted every texel on A740 once a row spanned more than
+#      one 512 byte UBWC tile (64 texels at 8 bytes per texel), while the copy readback of the
+#      raw bits and the integer view were correct and TU_DEBUG=noubwc fixed the float reads -
+#      tests/a740-ubwc-list-roundtrip-probe.c with
+#      results/mr47708-roundtrip-a740-836d943dbf-{64x32,512x256,sizes,threshold}.log for the
+#      failure and results/mr47708-roundtrip-a740-fad0a3d87c-*.log for the fix.  The upstream
+#      form of the same change is mesa!47708.
+#
+# Code delta between the two lines, git diff a56314d457f 31137cc23fb in the Mesa repository:
+# four files, 17 insertions and 92 deletions - src/freedreno/common/freedreno_ubwc.h (0012),
+# src/freedreno/vulkan/tu_autotune.cc plus src/freedreno/vulkan/tu_util.{cc,h} (0059/0060/0073
+# and 0074).  Nothing else in the 44 files moved.
+#
+# Not executed on a device: no Bionic runtime and no Android attached to the build host.  The
+# release notes say so.  No Linux build and no gate set of this exact 44-patch line either.
+#
+# Stack: patches/stacks/android-p86.txt, 44 entries = the 44 of patches/RELEASE-STACK.txt plus
+# patches/stacks/extras/android.txt (comments only since 2026-12-27).  Composed by
+# BASE=7b0e7e5b942 scripts/build-line.sh android 86; the composed list hashes to
+# e62b4b867b98639644e714877c8f30d255c05bfb952be9871d4713610bc0996d, the committed snapshot
+# (comments included) to 16425fe5d79f3d006d73b0de9cfc600ecbe7f3a16ad676d671a9edc19f6ba82e, and
+# both list the same 44 files entry-for-entry.  The 44-file patch set RELEASE-STACK.txt hashes
+# to 39a119780c5e5c40a35f3e2f17fbbfacdbadcd750df3b30c6247233bfa630080.
+#
+# Tree: worktree trees/android-release-27.0.0-p86-android at
+# 31137cc23fbf8cf96f944526dba49b975e106f5a (branch android-p86), base 7b0e7e5b942; tree
+# c5c5f7f22b7fe8cc7cba9f464240860e17db5491; tree-diff sha256
+# 5b5b950765a9bb0339376530c097ec4beff43f5d91f24b625201a7bedc1e65a7 over 21 files.
+#
+# Library: out/android-p86/libvulkan_freedreno.so, sha256
+# 0d0ffcbcd8e1215f1d20c605959d2f0b411f4aef121610bdfee25759b93d374a, 10 152 056 bytes,
+# identity Mesa 27.0.0-devel (git-31137cc23f).  Built 2026-12-30T23:47:03+08:00 by
+# scripts/build-turnip-android.sh in the mesa-build-fedora44-android-cross container: the
+# container's aarch64 clang against the NDK r29 sysroot, android api 35,
+# platform-sdk-version 35, KGSL, not stripped.  Built once, no second rebuild, so no
+# byte-identity claim is made.
+#
+# Class checks, run in the same container over out/android-p85 and out/android-p86 with one
+# command each, so the two columns are comparable:
+#
+#   check                                   p85       p86
+#   readelf -h: ELF64 AArch64               yes       yes
+#   readelf -V | grep -c GLIBC_             0         0
+#   nm -D --undefined | grep -c drmGetVersion   0     0
+#   readelf --dyn-syms FUNC|OBJECT          243       243
+#   nm -D --undefined-only | wc -l         2177      2177
+#   nm -D --defined-only | grep -cw HMI     1         1
+#   __system_property_get + __android_log_write    2  2
+#   strings -a | grep -c kgsl-3d0           1         1
+#
+# The p85 release notes quote 2 179 dynamic / 2 178 undefined: that is a different counting
+# command, not a change in the library.  Under the commands above the two builds are equal.
+#
+# Bundle: scripts/make-release.sh with --android --line 31137cc23fb and --stack the composed
+# list.  It re-applied the 44 staged files onto 7b0e7e5b942 with plain git apply (no --3way, no
+# fuzz) and the re-applied tree equalled the line, so the applied-diff sha256 it wrote into
+# HOW-TO-APPLY.txt is the tree-diff hash above: 5b5b950765a9bb0339376530c097ec4beff43f5d91f24b625201a7bedc1e65a7,
+# 21 files.
+#
+# Assets:
+#   Turnip_27.0.0-devel_android-p86.zip        2 971 533 bytes  sha256 8cc2b6457b1a6f88dbf209ee6f7b4c21521e5751f406e7e949e9c1bb333cf5cd
+#   turnip-android-p86-source-bundle.tar.gz      121 093 bytes  sha256 28bae3316d631ff0a375449549254a7b163642e735a83df37b5d2b6a80b2a4ec
+#
+# The zip carries libvulkan_freedreno.so and meta.json only (Bionic/KGSL wording, the second
+# case of the make-release.sh template).  The bundle carries the 44 patch files,
+# RELEASE-STACK.txt, PATCHES.md, HOW-TO-APPLY.txt and SHA256SUMS-patches.
