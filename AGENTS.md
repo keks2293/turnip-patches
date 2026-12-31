@@ -49,6 +49,35 @@ mesa!47454 (see `docs/mesa-fork-branches.md`, "The sparse residency review").
 - Never edit or post to Mesa merge requests. Draft text in the conversation and
   let the user post it; the user owns MR descriptions and the push.
 
+## Widen a behaviour-enabling set only on measurement
+
+- Any change that lets one more case take a special path - a compat class or allowlist, a
+  quirk, a fast path, a capability bit, a feature gate, a "treat X as Y" rule - turns an
+  assumption into user-visible behaviour. What it asserts is about the hardware or the
+  Specification, not about the code around it, so the code cannot be the source of the
+  answer.
+- Structure gives hypotheses, never conclusions. An identical data layout, an analogous
+  driver in another vendor's tree, a spec sentence that seems to imply it, "the blob does
+  not list it, but it surely works" - every one of these has been wrong here. The standing
+  counter-example: two formats sharing a texel layout reinterpreted each other with
+  corrupted results on A740 (`0012`, `0006` in `patches/`, freedreno_ubwc.h compat table).
+- Before shipping such a change, write down the experiment whose outcome differs between
+  "the assumption holds" and "it does not", and run it on every device that inherits the
+  property. Ask separately whether the change is observable at all in the tests being
+  quoted: if they pass in both arms, they measure nothing here, and the honest record is
+  "not covered", not "CTS is green".
+- Measure the shape where the assumption can break, not just a representative one: the
+  boundary case is the point. `results/mr47708-roundtrip-a740-*-sizes.log` shows 8x8,
+  16x16 and 32x32 passing a case that 64x32 corrupts, so a probe that stops at the small
+  size certifies nothing; cover each member of a widened set, not one of them.
+- Prefer the explicit narrow list to the rule that generalises: a list states what was
+  checked, a rule states what was assumed. Narrowing costs an optimisation, widening costs
+  wrong data. When the wrong direction has already shipped, treat a failure as evidence the
+  whole family is unverified, not as one bad row.
+- Say which of the two you have: cite the probe and its log next to the change, or state in
+  the patch note and the release record that the row is inferred and unmeasured. An
+  inferred change does not enter the release stack on the strength of reasoning alone.
+
 ## Measure with gpu-ratemeter, not only the repo's synthetic
 
 - A performance claim or MR price must not rest on this repo's synthetic
