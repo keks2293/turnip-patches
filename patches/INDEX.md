@@ -6,7 +6,7 @@ itself says about its dependencies. The reasoning and the measured numbers are
 in each patch header, and the record of a measurement is the log in the last
 column: this table is a map, not a summary.
 
-- `patches/*.patch` (44) - the release set, applied in the order of
+- `patches/*.patch` (45) - the release set, applied in the order of
   `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries.
 - `patches/candidate/` (4) - measured, not shipped, in no release.
 - `patches/dropped/` (22) - retired from the release and candidate
@@ -50,7 +50,7 @@ the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 | **0009-turnip-nv12-mutable-keep-tiling** | tu: keep tiling for mutable NV12, disable only UBWC | n/a | `0005`, `0050` | `docs/analysis.md` |
 | **0010-turnip-single-channel-swap-tiling** | tu: do not demote a format list for a single-channel swap difference | n/a | `0005` | `docs/analysis.md` |
 | **0011-turnip-ubwc-compat-r16-and-10bit** | tu: add R16 and packed-10-bit rows to the UBWC compat table | n/a | `0006`, `0012` | `results/test-0011.log` `results/test-CEIL-base.log` `results/test-CEIL-exp0011.log` `results/test-stack.log` |
-| **0012-turnip-ubwc-compat-sfloat-int** | tu: add the _SFLOAT members to the integer UBWC compat classes | n/a | `0005`, `0006`, `0010`, `0011` | `results/test-0012.log` `results/test-backup-oct2.log` `results/test-stack.log` `tests/a740-ubwc-clear-bw-bench.c` |
+| **0012-turnip-ubwc-compat-sfloat-int** | tu: add the _SFLOAT members to the integer UBWC compat classes | n/a | `0005`, `0006`, `0010`, `0011` | `results/mr47708-r16-float-a740-fad0a3d87c.log` `results/test-0012.log` `results/test-backup-oct2.log` `results/test-stack.log` |
 | **0014-turnip-mutable-no-list-tiling** | tu: use the mutable compatibility class when no format list is given | n/a | `0004`, `0005`, `0010` | — |
 | **0041-turnip-blit-region-setup** | tu: hoist invariant blit setup out of the region loop | n/a | — | `results/rd-0041-counts.log` `results/region-hoists-p67.log` `tests/a740-region-record-bench.c` |
 | **0050-turnip-format-decision-naming** | tu: name the tiled-layout format-independence question | n/a | `0009`, `0014` | — |
@@ -91,6 +91,7 @@ the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 | **0086-turnip-unsampled-rp-no-history** | tu: answer an unsampled render pass from the model without history | n/a | — | `results/autotune-unsampled-0086.log` `results/cts-rp-0086.log` `results/p85-switch-matrix.log` `scripts/rp-cs-unsampled-identity.py` |
 | **0091-turnip-secondary-cb-autotune-batch** | tu: hand secondary command-buffer autotune batches to the queue | n/a | — | `results/secondary-cb-autotune-0091.log` `results/secondary-cb-autotune-p78.log` |
 | **0092-turnip-samples-bound-while-the-counter-is-empty** | tu: bound estimator samples while the samples counter is empty | n/a | — | `results/p85-switch-matrix.log` `results/rp-cold-samples-bound-0092.log` `results/rp-mode-static-prior.log` |
+| **0095-turnip-drop-gmem-pixel-markup** | tu: drop the 11/10 markup from the bandwidth estimator | n/a | `0053`, `0056`, `0057`, `0058` | `results/ratemeter-markup-0095.log` `results/rp-mode-counter-skip.log` `results/rp-mode-feature.log` `results/rp-mode-markup-native.log` |
 
 ### Release set - Device init, state and the debug environment
 
@@ -203,7 +204,7 @@ gap is a decision:
   `results/mr47708-r16-float-a740-fad0a3d87c.log` the narrowed PASS. Any release
   line built before this date carries the wide hunk and the same read corruption:
   re-export it.
-- The next free number is `0095` (the highest in use, `0094`).
+- The next free number is `0096` (the highest in use, `0095`).
 
 `patches/diag/` numbers are a separate series and may repeat a release number -
 `0028-`, `0029-` and `0031-` each name two diagnostic files - because nothing orders

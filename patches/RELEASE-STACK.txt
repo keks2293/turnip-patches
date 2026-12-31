@@ -53,3 +53,4 @@
 0047-turnip-clear-range-setup-combined.patch
 0069-turnip-gmem-store-layer-setup.patch
 0093-turnip-suballoc-recycle-idle-rollover.patch
+0095-turnip-drop-gmem-pixel-markup.patch

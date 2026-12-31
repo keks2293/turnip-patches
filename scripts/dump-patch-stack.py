@@ -75,6 +75,7 @@ STACK = [
     ("0047", ["tu: hoist invariant generic image and depth/stencil clear range setup"]),
     ("0069", ["tu: hoist the invariant CP_BLIT store setup out of the layer loop"]),
     ("0093", ["tu: recycle an idle suballocator BO at rollover"]),
+    ("0095", ["tu: drop the 11/10 markup from the bandwidth estimator"]),
 ]
 
 NOTE = ("Re-exported against {base} ({date}): the prose above is unchanged, the hunk "

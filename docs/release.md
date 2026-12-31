@@ -6,15 +6,20 @@ exact binary that produced the log referenced in its notes.
 
 ## What goes into a release
 
-The current release working set is the 44 files of `patches/RELEASE-STACK.txt` after the
+The current release working set is the 45 files of `patches/RELEASE-STACK.txt` after the
 2026-12-19 patch audit, the conformance drop of 0008, 0013, 0075 and 0077, the move of
 `0051` (the local port of mesa!47479, whose gate lift left the release the same day as the
-gate half of `0004`) to `patches/waiting-for-mr/`, and the same-day restoration of 0011 and
-0012 (see "The 44-patch line" below); the 18 files retired from the release and
+gate half of `0004`) to `patches/waiting-for-mr/`, the same-day restoration of 0011 and
+0012 (see "The 44-patch line" below), and `0095` - the estimator's `11/10` per-pixel markup
+on the tiled path, removed on 2026-12-31 - which is the first file to join the set by hand
+rather than by `scripts/dump-patch-stack.py`; the 18 files retired from the release and
 candidate sets are kept as records in `patches/dropped/` (see its `README.md`) and are in no
 recipe or bundle.  The last published release remains `27.0.0-devel-p65`; the reduced
-44-patch line is rebuilt and probed on the device, not yet released.  The table below is the
-packaging contract.
+44-patch line is rebuilt and probed on the device, not yet released.  `0095` is staged, not
+released either: all three paths lay it clean (`scripts/build-line.sh --apply-only`, 45, 45
+and 48 patches), and no library, device probe or CTS run exists for the 45-patch line yet -
+`patches/0095-turnip-drop-gmem-pixel-markup.patch`, `results/ratemeter-markup-0095.log`.
+The table below is the packaging contract.
 
 | asset | contents |
 |---|---|

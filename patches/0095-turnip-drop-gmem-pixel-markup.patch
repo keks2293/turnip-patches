@@ -1,0 +1,128 @@
+tu: drop the 11/10 markup from the bandwidth estimator
+
+The tiled path was charged 11/10 of its attachment traffic with a comment
+that the numbers were randomly chosen.  With the RMW credit and the
+per-tile replay charge explicit, the markup is no longer needed: on the
+57 decidable cells of the crossover map and feature matrix it changes no
+mode, regret stays 0 ns against the measured winner at both 11/10 and 1,
+and removing it widens the largest tile-replay charge that keeps every
+cell right from 2.62 to 2.75 MiB.
+
+Drop it from both branches:
+
+        gmem = gmem_pp * pixels + D - coalesced + tile_replay
+
+The credit branch and the fallback now charge the same full draw traffic
+without a discount on D.
+
+Generated-by: LLM
+
+---
+
+Why this one is in the line, although its own measurement said no
+
+The change is measured and the measurement says "nothing".  Both shapes were
+scored against cells whose faster mode is already measured and then run
+against each other on an independent vehicle:
+
+  * 0 of the 57 decidable cells of the crossover map and the feature matrix
+    change mode, and the regret against the measured winner stays 0 ns at
+    11/10 and at 1 (scripts/rp-mode-rmw-rule.py --markup N/M,
+    results/rp-mode-markup.log);
+  * 0 of 759 decisions of a native client - Vulkan CTS under the diagnostic
+    build - flip (results/rp-mode-markup-native.log);
+  * gpu-ratemeter with the two libraries differing only in this constant,
+    clock pinned to 680 MHz: vk.prim, vk.bufbw, vk.cs_launch, vk.latency and
+    vk.pix.noaa.fs_empty all at +0.0% median, and on the family the
+    estimator actually governs (vk.imgbw.clear, 1142 rows) candidate medians
+    of 0.14-0.17% against a same-arm repeatability of 0.20-0.28%, where one
+    arm compared against itself already puts 60-112 rows past 2%
+    (scripts/ratemeter-repeat.py, results/ratemeter-markup-0095.log).
+
+So this buys none of the four accepted metrics: not a GPU win, not a CPU win,
+not less memory, not a smaller command stream.  It is in the line on the
+owner's decision of 2026-12-31, against results/rp-mode-markup.log, which
+concluded the opposite ("No patch: the constant stays").  The reasoning for
+the decision is that the constant is one the code itself calls randomly
+chosen, and shipping it means shipping a number nobody can defend in review.
+The two costs of that are recorded here rather than argued away:
+
+  * the band the markup alone decides is `gmem_pp*px + tile_charge <
+    sysmem_pp*px <= 1.1 * gmem_pp*px + tile_charge`, and it has never been
+    observed on any capture (0 of 1320 decisions and 0 of the 57 cells).  Its
+    nearest measured neighbours say the answer inside the band is the one the
+    markup chooses: a blended pass whose depth test rejects the later samples
+    is 19-65% faster in SYSMEM and a pass that never reads its destination
+    10-21% (results/rp-mode-feature.log).  Removing the markup moves such a
+    pass to GMEM, so if a client does land in the band, this patch is the
+    wrong direction and the fix is its reverse, not another constant;
+  * with the markup every steady-state decision sits at least 10% away from
+    the crossover; without it 168 of 712 come within 1% of it
+    (results/rp-mode-stability.log).  Nothing oscillates in any capture
+    today, so this costs nothing measured - it is the margin hysteresis would
+    have to damp if a client ever did make a pass oscillate.
+
+Re-measuring the first cost costs one diagnostic run per new application:
+scripts/rp-samples-usefulness.py prints the flip count for any decision
+stream that carries `rmw_bandwidth_per_sample`.
+
+One caveat about the numbers above, per the release checklist.  The two
+offline scorings were run 2026-12-05 and 2026-12-09 and the per-cell dumps
+they read live under results/raw/, which is gitignored: today
+`python3 scripts/rp-mode-rmw-rule.py` runs clean but reports "Scoring the 0
+decidable cells of this subset", and `scripts/rp-mode-map-fit.py` reports
+"no usable cells".  What is committed is the summary logs, not the inputs.
+To re-measure from scratch, both at the top pstate: scripts/rp-mode-map.sh
+and scripts/rp-mode-map-decisions.sh, then
+`python3 scripts/rp-mode-rmw-rule.py --markup 11/10` and `--markup 1/1`.
+The gpu-ratemeter half is reproducible as committed (raw logs under
+results/raw/ratemeter/markup-0095-{b,imgbw,lat}).
+
+Relations: sits on 0053 and 0056 (the per-tile replay charge) and on
+0057/0058 (the read-modify-write credit).  Those are what make the markup
+redundant: 11/10 was standing in for both, and 0057 already replaced the
+discount of the draw traffic, whose form was `(gmem_pp*pixels*11 + D)/10`.
+If either of the two leaves the line this patch has to be reconsidered - on
+the pre-0057 shape the discount on D is load-bearing for the blended cells.
+It also changes one bound, which a future counter skip would care about: the
+counter can only push a decision toward GMEM, so a pass with `sysmem_pp*px >
+markup * gmem_pp*px + tile_charge` answers GMEM whatever the counter says and
+its pair of CP_EVENT_WRITE7 measures nothing.  With the markup 5 of 759 native
+decisions are already above that bound and the synthetic vehicles produced 0
+of 880 (results/rp-mode-markup-native.log,
+results/rp-mode-counter-skip.log); with the markup gone the bound is lower, so
+the set can only grow - how much, is not counted.
+
+Evidence: results/rp-mode-markup.log results/rp-mode-markup-native.log
+results/rp-mode-feature.log results/rp-mode-stability.log
+results/ratemeter-markup-0095.log
+Source base: 7b0e7e5b942 with the 44 files of patches/RELEASE-STACK.txt laid
+by scripts/apply-patch-stack.sh (line tip 5d52931e33e); this is the 45th,
+tree 6151a45b764, kept on the fork as branch `line-0095-check`.  The 45-file
+stack was laid by `BASE=7b0e7e5b942 scripts/build-line.sh <ours|android|armada>
+87 --apply-only`: 45, 45 and 48 patches land clean, 21 files, +3298/-679.
+Not built: no library and no device gate exist for the 45-patch line yet, so
+nothing here is a claim about a released binary.  The two measured arms are
+out/bw-formula-base (with the markup) and out/bw-formula-nomarkup (without),
+on upstream 44a9ebbe9aa rather than on this base.
+
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -1363,14 +1363,12 @@ struct tu_autotune::rp_history {
+                   MIN2(2 * repeated_samples * rmw_bandwidth_per_sample,
+                        total_draw_call_bandwidth);
+             }
+-            gmem_bandwidth = gmem_bandwidth * 11 / 10 + total_draw_call_bandwidth -
+-                             coalesced_rmw_bandwidth;
++            gmem_bandwidth += total_draw_call_bandwidth - coalesced_rmw_bandwidth;
+          } else {
+             /* Drawcalls access GMEM in GMEM rendering, but we do not want to ignore them
+-             * completely.  The state changes between tiles also have an overhead.  The
+-             * magic numbers of 11 and 10 are randomly chosen.
++             * completely.
+              */
+-            gmem_bandwidth = (gmem_bandwidth * 11 + total_draw_call_bandwidth) / 10;
++            gmem_bandwidth += total_draw_call_bandwidth;
+          }
+ 
+          /* GMEM does not render a draw once, it renders it once per tile: the binning

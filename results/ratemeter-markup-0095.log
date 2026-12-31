@@ -1,0 +1,101 @@
+# candidate 0095 (drop the 11/10 GMEM markup) priced on gpu-ratemeter - A740, 2026-12-31
+
+Question. `results/rp-mode-markup.log` and `results/rp-mode-markup-native.log` say the
+`11/10` markup on the GMEM side changes no decision that is decidable. That is an offline
+scorer over our own grids. `AGENTS.md` wants an independent price for a change shaped like
+a performance change, so the two arms were run against each other on gpu-ratemeter: the
+same code on both sides except the estimator constant.
+
+Arms (built 2026-12-31, one job at a time, `-j2`)
+-------------------------------------------------
+  markup    trees/bw-formula-base    `a008cd86b775d7c46791db298f288e305fd6d377`
+            "tu: charge GMEM for tile replay and credit only on-chip reads" - the shipped
+            shape (0053/0057/0058) with the markup in it.
+            out/bw-formula-base      sha256 45c6da6dbabb99447080d954d47e76fd8d462a6ef52adac06e6bcc6cd4283b97
+  nomarkup  trees/bw-formula-nomarkup  `505318e1cfa03b832c8734e06e374911287f49b0`
+            "tu: drop the 11/10 markup from the bandwidth estimator" - candidate 0095.
+            out/bw-formula-nomarkup  sha256 b8308b261f1607b71f80717655749239907d154c8d5a54c8ff5450c78df1e59d
+  gpu-ratemeter  out/ratemeter-sec/gpu-ratemeter
+            sha256 8881e0d1fabc30d9bd9680ff730180b8b1a08a0bb51a7bf1c435cd5779b94b47
+            (upstream `af00e63` plus the secondary-cmdbuf subtests)
+  GPU clock pinned to 680 MHz and `-freq=680` passed, so the units are per clock.
+  One discarded warmup round, two measured rounds, arm order rotating with round parity.
+  Fedora aarch64 host, kernel 7.2.6, Turnip Adreno (TM) 740.
+
+Run
+---
+  ARMS="markup:/var/home/armada/opencode/out/bw-formula-base nomarkup:/var/home/armada/opencode/out/bw-formula-nomarkup" \
+  RATEMETER=/var/home/armada/opencode/out/ratemeter-sec/gpu-ratemeter \
+  TESTS="prim bufbw latency cs_launch pix.noaa.fs_empty" ROUNDS=2 FREQ=680 PIN=1 \
+  OUTDIR=results/raw/ratemeter/markup-0095-b scripts/run-ratemeter-ab.sh
+  ... TESTS="imgbw.clear" ... OUTDIR=results/raw/ratemeter/markup-0095-imgbw
+  ... TESTS="latency" EXTRA_ARGS="latency=-spacing=64+-maxsize=64M" ... OUTDIR=results/raw/ratemeter/markup-0095-lat
+  python3 scripts/ratemeter-ab-report.py <dir> --threshold 2
+  python3 scripts/ratemeter-repeat.py <dir> <tag> markup nomarkup   # the candidate
+  python3 scripts/ratemeter-repeat.py <dir> <tag> markup            # the floor of one arm
+
+Two shape notes from the run itself. A whole `vk.pix` does not fit one sitting on this box:
+its warmup alone ran past ten minutes and was stopped, so the pix side is the single
+`pix.noaa.fs_empty` row, as in `results/ratemeter-bw-0053-0058.log`. And `vk.latency` with
+no arguments emits nothing on this driver - the log ends at "Initializing test..." - so the
+first pass had nothing to compare there; with `-spacing=64 -maxsize=64M` it produces its six
+rows.
+
+Result: nothing moved
+---------------------
+per-row medians from `scripts/ratemeter-repeat.py`, which reduces a row's value columns to
+one percentage delta and asks whether a row passes 2% in both rounds with the same sign:
+
+| test | rows | candidate, median abs delta (r1 / r2) | rows >= 2% | reproducible | floor of one arm |
+|---|---|---|---|---|---|
+| vk.prim | 87 | 0.00 / 0.00 % | 0 / 0 | 0 | 0.00 % , 0 rows |
+| vk.bufbw | 90 | 0.01 / 0.03 % | 0 / 0 | 0 | 0.17 / 0.07 % , 0 rows |
+| vk.cs_launch | 120 names x 6 sizes | 0.00 / 0.00 % | 0 / 0 | 0 | 0.00 % , 0 rows |
+| vk.latency (-spacing=64 -maxsize=64M) | 6 | 0.00 / 0.00 % | 0 / 0 | 0 | 0.00 % , 0 rows |
+| vk.pix.noaa.fs_empty | 1 | 178.38 -> 178.15 (+0.0%) | - | - | - |
+| vk.imgbw.clear | 1142 | 0.14 / 0.17 % | 45 / 33 | 5 | 0.20-0.28 % and 80-112 rows, 0-4 reproducible |
+
+The imgbw family - `clear_image`, `clear_fb_then_draw_*`, `clear_attachments_then_draw_solid`,
+the passes the estimator actually governs - is the only place with any movement, and the
+movement is smaller than the same-driver repeatability: the candidate shows 45 and 33 rows
+past 2% with 5 reproducible, while one arm compared against itself shows 80/112 and 60/63
+with 0 and 4 reproducible. The medians are 0.14-0.17% for the pair against 0.20-0.28%
+within a single arm. Signs of the five reproducible candidates are mixed (one +12.8/+8.5,
+four between -2.3 and -9.0), and `clear_fb_then_draw_solid.2d.1layers.rgba32f.2s.hit.fill_solid`
+is on the candidate list and on the nomarkup self-noise list at once.
+
+Method finding worth keeping: on `vk.imgbw` a cell can wander 10% between two runs of one
+driver, and two rounds of one arm already produce "reproducible" outliers. Per-cell claims
+in this test need more than two rounds; medians over rows and counts against the floor are
+what this vehicle supports.
+
+Verdict
+-------
+Candidate 0095 has no measurable price and no measurable gain on the independent vehicle,
+which is what the offline scorer predicted: 0 of 57 decidable cells change mode and regret
+stays 0 ns with and without the markup, and 0 of 759 native-client decisions flip
+(`results/rp-mode-markup.log`, `results/rp-mode-markup-native.log`). Against that, removing
+the markup moves 168 of 712 steady-state decisions to within 1% of the crossover, from 0
+(`results/rp-mode-stability.log`), and it leaves the nearest pass tied rather than 10% away.
+
+Written on 2026-12-31, before the decision below: the shipped answer was to leave the markup
+in, 0095 not promoted, and `tu-autotune-gmem-traffic` keeping `505318e1cfa` as the commit
+that was measured and not taken.
+
+Decided the same day by the owner: `0095` ships. It enters `patches/` as
+`0095-turnip-drop-gmem-pixel-markup.patch` (the 45th file of the release set, tree
+`6151a45b764` on the fork as `line-0095-check`) and `505318e1cfa` goes to
+`origin/tu-autotune-gmem-traffic`. The record above is unchanged and stands as the reason
+this is not a performance ship: none of the four accepted metrics moves, so the change enters
+as the removal of a constant the code itself calls randomly chosen, with the two costs of
+that written into the patch header - the unmeasured band and its neighbours that measure
+slower on the side the removal picks, and the 168 decisions now sitting within 1% of the
+crossover. Gates for a release built on it are still owed: no library exists for the
+45-patch line, and no device probe or CTS has run against it.
+
+What this run adds is the cross-driver number behind "it changes nothing", so the grid does
+not have to be re-scored to answer the question again, and the repeatability floor that says
+why a single imgbw cell moving 8% is not evidence of anything.
+
+Raw logs (gitignored): `results/raw/ratemeter/markup-0095-b`, `.../markup-0095-imgbw`,
+`.../markup-0095-lat`.
