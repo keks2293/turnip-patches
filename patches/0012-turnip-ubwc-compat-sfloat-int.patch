@@ -155,7 +155,7 @@ section 20.5.
 Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above is unchanged, the hunk context is what the shipped line has on this base. Re-exported again on 2026-12-30 after the finding above: R16G16B16A16_FLOAT is out of the hunk. A release line built before this date carries the wide hunk and therefore the RGBA16 half-float read corruption for lists from 64 texels wide; re-export the line.
 --- a/src/freedreno/common/freedreno_ubwc.h
 +++ b/src/freedreno/common/freedreno_ubwc.h
-@@ -108,9 +108,35 @@ fd6_ubwc_compat_mode(const struct fd_dev_info *info, enum pipe_format format)
+@@ -108,9 +108,31 @@ fd6_ubwc_compat_mode(const struct fd_dev_info *info, enum pipe_format format)
     case PIPE_FORMAT_R32G32B32A32_SINT:
        return FD6_UBWC_R32G32B32A32_INT;
  
@@ -164,15 +164,11 @@ Re-exported against Mesa 27.0.0-devel 7b0e7e5b942 (2026-12-23): the prose above 
 +      return info->props.ubwc_unorm_snorm_int_compatible ?
 +         FD6_UBWC_R16G16_INT : FD6_UBWC_UNKNOWN_COMPAT;
 +
-+   /* R16G16B16A16_FLOAT is left out of R16G16B16A16_INT on purpose.  On a740 an
-+    * image with an integer base format and a view list carrying this format kept
-+    * UBWC, and then every texel read through the half-float view came back wrong
-+    * once a row spanned more than one 512 byte UBWC tile (64 texels at this
-+    * bpp): reads through the integer view of the same memory and a blit readback
-+    * of its raw bits stayed correct, and TU_DEBUG=noubwc made the half-float
-+    * reads correct as well, so what differs is the UBWC access path of this one
-+    * format, not the copy path or the barriers.  The float members below were
-+    * correct on the same shapes, up to 512x256 over two mip levels.
++   /* Do not add R16G16B16A16_FLOAT to R16G16B16A16_INT: on a740 a list with
++    * an integer base and this view format kept UBWC, but half-float reads of
++    * integer-written data were wrong once a row exceeded one 512-byte tile
++    * (64 texels).  Integer views, raw copies and TU_DEBUG=noubwc were correct,
++    * and the float formats below passed the same probe up to 512x256.
 +    */
 +
     case PIPE_FORMAT_R32_FLOAT:

@@ -1,0 +1,27 @@
+dEQP-VK (deqp-vk) validation of mesa!47708 on a740 (2026-12-31)
+
+CTS source : /var/home/armada/opencode/cts @ 27af26d178a4e0c1e906ddf27df76411a3132d0e
+Binary     : /var/home/armada/opencode/cts/build/external/vulkancts/modules/vulkan/deqp-vk
+             (DEQP_TARGET=vulkan_headless, Release, DEQP_DISABLE_VK_VIDEO_TESTS=ON)
+Candidate  : out/mr-rebase-test git-c403ef9fd8 (5251ea583db + c403ef9fd80 on 466b755bf3d)
+             sha256 17db67baa7ff29d298ac68b9b3d422c3ea3a7056004e3a1146165d08a0111845
+Baseline   : out/upstream-466b git-466b755bf3 (upstream/main)
+             sha256 4801360433e5d3278ff8884236708a171f85db620ddc89d0b6936d16558e059c
+Runner     : scripts/run-cts.sh, raw logs under results/raw/cts-mr47708-20261231/
+
+Run                                    Candidate                       Baseline                        Diff
+selected-a740-20261220.txt (1133)     681 pass, 0 fail, 452 NS        681 pass, 0 fail, 452 NS        none
+image.mutable.* added formats,        1176 pass, 0 fail, 1080 NS       1176 pass, 0 fail, 1080 NS       none
+  _format_list (2256)
+image.format_reinterpret.* added      2904 pass, 0 fail, 688 NS         2904 pass, 0 fail, 688 NS       none
+  formats (3592)
+image.load_store.with_format.*        420 pass, 0 fail, 0 NS            420 pass, 0 fail, 0 NS          none
+  added formats (420)
+
+"added formats" = format names selected from the rows added by 0011/0012:
+r16_{unorm,snorm,uint,sint,sfloat}, r16g16_{unorm,snorm,uint,sint,sfloat},
+r32_sfloat, r32g32_sfloat, r32g32b32a32_sfloat, a2b10g10r10_{unorm,uint}_pack32.
+No Fail/InternalError/Crash results in any run. The selected-list NS are the
+usual feature gaps; the mutable _format_list NS are all
+"Maximum available sample count is VK_SAMPLE_COUNT_1_BIT"; the format_reinterpret
+NS are format-feature gaps (602 storage image, 72 tiling, 14 underlying format).
