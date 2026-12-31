@@ -64,6 +64,23 @@ mesa!47454 (see `docs/mesa-fork-branches.md`, "The sparse residency review").
   a pixel/prim/bandwidth/latency regression, and to make numbers comparable
   across drivers and API layers.
 
+## Save RAM on this 7.3 GiB box
+
+- The host has 7.3 GiB of RAM shared with the desktop; OOM kills have already
+  taken out `gpu-ratemeter`, `kwin_wayland` and `plasmashell`. Check `free -m`
+  before a heavy job and keep headroom.
+- One heavy job at a time: no two builds/probes/benchmarks in parallel, and
+  never a build beside a GPU workload (already a rule above).
+- Cap build parallelism: `-j2` at most for Mesa and CTS, including the link
+  step; prefer lld/gold and `-Wl,--no-keep-memory` when linking large test
+  binaries. Reuse ccache instead of rebuilding.
+- Keep build trees and caches on `/var`; `/tmp` is tmpfs (RAM). Use
+  `/tmp/opencode` only for small logs.
+- Stream long outputs to a file/`tail` instead of holding them in shell
+  variables or piping into memory; stop background jobs when done, and after a
+  suspected OOM read the previous boot with
+  `journalctl -k -b -1 | grep -iE 'oom|killed process'`.
+
 ## Reuse the repo before improvising
 
 - Before doing a task you do not know how to do, search the repo first:
