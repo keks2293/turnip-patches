@@ -14,12 +14,13 @@ gate half of `0004`) to `patches/waiting-for-mr/`, the same-day restoration of 0
 on the tiled path, removed on 2026-12-31 - which is the first file to join the set by hand
 rather than by `scripts/dump-patch-stack.py`; the 18 files retired from the release and
 candidate sets are kept as records in `patches/dropped/` (see its `README.md`) and are in no
-recipe or bundle.  The last published release remains `27.0.0-devel-p65`; the reduced
-44-patch line is rebuilt and probed on the device, not yet released.  `0095` is staged, not
-released either: all three paths lay it clean (`scripts/build-line.sh --apply-only`, 45, 45
-and 48 patches), and no library, device probe or CTS run exists for the 45-patch line yet -
-`patches/0095-turnip-drop-gmem-pixel-markup.patch`, `results/ratemeter-markup-0095.log`.
-The table below is the packaging contract.
+recipe or bundle.  The last published Linux release remains `27.0.0-devel-p65`; the 45-patch
+line is rebuilt and probed on the device, not yet released on Linux.  Its first published
+artefact is the Android build `27.0.0-devel-android-p87` (2027-01-01), which carries `0095`
+and the whole 45-file set; it is not executed on a device, and no Linux build, device probe
+or CTS run exists for the 45-patch line yet -
+`patches/0095-turnip-drop-gmem-pixel-markup.patch`, `results/ratemeter-markup-0095.log`,
+`results/android-p87.log`.  The table below is the packaging contract.
 
 | asset | contents |
 |---|---|
@@ -1332,6 +1333,7 @@ that the release points at a commit that exists on the remote.
 | `27.0.0-devel-android-p82` | 20.12.2026 | Android/Bionic build of the 47-patch line: the 47 of `patches/RELEASE-STACK.txt` + `android/0902`, on upstream main `7b0e7e5b942` - the first Android build carrying the three setup hoists that joined the release set the same day (`0d25a44` here; the mesa commits `483091a7752`, `fa1e28ae316`, `8c2da312728` on `rm/release-stack-7b0e7e5b942-hoists`): 0039 (the LRZ slow-clear setup out of the buffer loop), 0047 (the generic clear range setup, the combined 0045+0046) and 0069 (the GMEM store layer setup, in the fixed PITCH-split form - the fused export wrote PITCH into BASE_lo and failed four legal CTS cases). All three re-gated on A740 the same day (`results/regate-hoists4-fixed.log`): CTS 1 133 cases 681/0/452 with verdicts identical to the base, RD store-IB 452 -> 259 at 16 layers and 128 -> 91 at 4 on 0069, battery 27/30 identical, cs-identity 25/25, 0069's timing inside its floor. `.so` `3d494141cc98` (10 152 672 bytes), built twice byte-identical, KGSL, api 35 / platform-sdk 35, tree `1e32c59e123`, applied diff `d4573cc1079a` (25 files), the same tree the bundle re-applies. Against `android-p81`: the stack is that of p81 plus the three hoists only; no fresh timing for 0039 and 0047 on the 47-line, and nothing on a device for this artefact. The Linux side of the same source is the 47-patch branch pushed to the fork the same day; no Linux release at this level, as at p81. Not executed on a device; `results/android-p82.log`. Published the same day; post-publish re-download: the zip comes back byte-identical (`037d43c11305...`), the bundle too, the library inside the zip hashes to `3d494141cc98...`, and `SHA256SUMS-patches` inside the bundle passes on all 48 entries. |
 
 | `27.0.0-devel-p83` | 21.12.2026 | published Linux/glibc release: the 47-patch p82 line + `0093` (an idle suballocator rollover reuses its exhausted BO instead of closing it and allocating an identical one), 48 patches on `7b0e7e5b942`. `.so` `bba660d8ef74` (11 576 736 bytes), built twice byte-identical, line `57734a5dab`, applied diff `5cb3652a5b53`. Gates on the build bytes and on the zip-extracted library: battery 27/30 identical to p82, cs-ID 8/8, 8/8, 9/9 default and 9/9 natural flagged (gmem 6/9, stale tail only), sparse 94 EXACT / 0 MISMATCH, CTS 1 133 681 Pass / 0 Fail / 452 NotSupported with no shared-case status change. No end-to-end speedup claimed: results/vis-pool-rollover-0093.log; `results/test-p83-ship.log`. No Android p83 artefact. |
+| `27.0.0-devel-android-p87` | 01.01.2027 | Android/Bionic build of the 45-patch line: the 45 of `patches/RELEASE-STACK.txt` on upstream main `7b0e7e5b942`. Against `android-p86` (44 files): `0095` joins - the bandwidth estimator's `11/10` per-pixel markup on the tiled path dropped from both branches of `get_optimal_mode`; its own measurement found no price either way (0 of 57 decidable cells change mode, 0 of 759 native decisions flip, gpu-ratemeter medians inside the same-arm floor - `results/rp-mode-markup.log`, `results/ratemeter-markup-0095.log`), so it ships as a magic-number removal on the owner's decision against that log's "No patch" verdict, with both costs in the patch header. Code delta between the built lines: `tu_autotune.cc` +3/-5 (`0095`), `freedreno_ubwc.h` comment-only +5/-9 (`0012` comment trimmed after p86). `.so` `24329e982304` (10 152 248 bytes), built once (no byte-identity claim), KGSL, api 35 / platform-sdk 35, tree `49cfd0e79e7` (`ef1cce03ac3a`), applied diff `d8ae6925b079` (21 files), the same tree the bundle re-applies. Not executed on a device; no Linux build or gates of this exact 45-patch line; no CTS, no timing. `results/android-p87.log`. |
 | `27.0.0-devel-android-p86` | 30.12.2026 | Android/Bionic build of the 44-patch line: the 44 of `patches/RELEASE-STACK.txt` on upstream main `7b0e7e5b942`. Against `android-p85` (47 files): `0059`, `0060` and `0073` retired into the combined candidate `0094` (below three draws the estimator returns the refusal's own answer while `vkCmdEndRendering` still pays: +729 ns to +1 068 ns per pass, 10/10 rounds, `results/smallrp-cutoff-0059.log`), `0074` re-exported without `0073`'s two context lines, and `0012` without `R16G16B16A16_FLOAT` (half-float reads of integer-written RGBA16 UBWC came back wrong on A740 once a row spanned more than one 512 byte UBWC tile, while the raw bits and the integer view were correct and `noubwc` fixed it - `tests/a740-ubwc-list-roundtrip-probe.c`, `results/mr47708-roundtrip-a740-836d943dbf-*.log`, upstream mesa!47708). Code delta between the built lines: four files, +17/-92. `.so` `0d0ffcbcd8e1` (10 152 056 bytes), built once (no byte-identity claim), KGSL, api 35 / platform-sdk 35, tree `31137cc23fb` (`c5c5f7f22b7f`), applied diff `5b5b950765a9` (21 files), the same tree the bundle re-applies. Not executed on a device; no Linux build or gates of this exact 44-patch line; the `* 11 / 10` estimator markup change is not in this stack. `results/android-p86.log`. The superseded `27.0.0-devel-android-p85` release and its GitHub tag were deleted on 2026-12-31; its row and provenance stay. |
 | `27.0.0-devel-android-p85` | 29.12.2026 | Android/Bionic build of the 47-patch line: the 47 of `patches/RELEASE-STACK.txt` (no `android/0902`, a no-op for the NDK r29 / container clang toolchain, `patches/dropped/README.md`), on upstream main `7b0e7e5b942`. Against `android-p84`: `0004` exports the one `tu_is_r8g8()` instead of a second static copy, comment hygiene in `0007`/`0073`/`0089`/`0090` (comment text only), the R32-view note in `0010`, evidence sections in `0010`/`0036`/`0048`/`0062`/`0068`/`0073`/`0092`, `0011` function name, `0012` quotes and the `0022`/`0066`/`0074` citations; patches re-exported against the audited line `7c88496a45e`. `.so` `81c2506022d2` (10 152 544 bytes), built once (no byte-identity claim), KGSL, api 35 / platform-sdk 35, tree `a56314d457f`, applied diff `49b9cf18f679` (21 files), the same tree the bundle re-applies. Not executed on a device; no Linux build or gates of this exact audited line. `results/android-p85.log`. |
 | `27.0.0-devel-android-p84` | 24.12.2026 | Android/Bionic build of the 47-patch line: the 47 of `patches/RELEASE-STACK.txt` + `android/0902`, on upstream main `7b0e7e5b942`. Against `android-p82`: `0072` dropped (`patches/dropped/README.md`; the 115-sample census priced its upper bound at 0.0008% of benchmark time, `results/vksamples/eocb-census.log`), `0093` added (an idle suballocator rollover reuses its exhausted BO instead of closing it and allocating an identical one; gated on the Linux p83 bytes, `results/test-p83-ship.log`), internal-reference/measurement prose trimmed from generated code comments (comment text only), and the `0011`/`0012` new UBWC compat rows gated on `ubwc_unorm_snorm_int_compatible` so older chips keep them UNKNOWN (no A740 change); the Vulkan-Samples 115-sample matrix found no regression (`results/vksamples/summary-*.tsv`, `docs/vulkan-samples-matrix.md`). `.so` `d07eea8d2a58` (10 152 848 bytes), built once (the second rebuild check was dropped from the checklist on 2026-12-24, so no byte-identity claim), KGSL, api 35 / platform-sdk 35, tree `1fa77c5ac88`, applied diff `beda6318d574` (25 files), the same tree the bundle re-applies. Not executed on a device; no Linux build or gates of this exact 47-patch line. `results/android-p84.log`. Published the same day; post-publish re-download: the zip comes back byte-identical (`55d8a7783329...`), the bundle too (`4cc8431490c4...`), the library inside the zip hashes to `d07eea8d2a58...`, `SHA256SUMS-patches` passes on all 51 entries, and the 48 files applied with plain `git apply` onto `7b0e7e5b942` reproduce the built tree (`beda6318d574...`). |
@@ -1802,3 +1804,54 @@ entries; and the 44 sorted `patches/0*.patch` files of the downloaded bundle re-
 `5b5b950765a9bb0339376530c097ec4beff43f5d91f24b625201a7bedc1e65a7` over 21 files with
 `git diff 31137cc23fb` empty, identical to the branch the library was built from. This paragraph
 was committed after the tag, so it is not part of the tagged commit.
+
+## Provenance of `27.0.0-devel-android-p87` (published 2027-01-01)
+
+https://github.com/keks2293/turnip-patches/releases/tag/27.0.0-devel-android-p87
+
+Tag `27.0.0-devel-android-p87` points at the commit that records this release; the tag and
+`trim-code-comments` were pushed to GitHub and both assets were uploaded to that release. This is
+the 45-patch line on `7b0e7e5b942`: the 45 files of `patches/RELEASE-STACK.txt` and nothing else
+(`patches/stacks/extras/android.txt` has been comments-only since `android/0902` left on
+2026-12-27).
+
+One thing changed against `android-p86`: `0095` joins the line and drops the bandwidth
+estimator's `11/10` per-pixel markup on the tiled path from both branches of
+`get_optimal_mode` (`src/freedreno/vulkan/tu_autotune.cc`). It is the first file to join the
+release set by hand rather than by `scripts/dump-patch-stack.py`, and its own measurement says
+it is worth nothing in either direction: 0 of 57 decidable cells of the crossover map and
+feature matrix change mode and the regret against the measured winner stays 0 ns at 11/10 and
+at 1 (`scripts/rp-mode-rmw-rule.py --markup N/M`, `results/rp-mode-markup.log`); 0 of 759
+decisions of a native client under the diagnostic build flip
+(`results/rp-mode-markup-native.log`); and on gpu-ratemeter at the pinned 680 MHz the two
+libraries that differ only in this constant sit at +0.0% median on `vk.prim`, `vk.bufbw`,
+`vk.cs_launch`, `vk.latency` and `vk.pix.noaa.fs_empty`, with `vk.imgbw.clear` (1142 rows)
+candidate medians of 0.14-0.17% against a same-arm repeatability of 0.20-0.28%
+(`results/ratemeter-markup-0095.log`, `scripts/ratemeter-repeat.py`). It ships as a
+magic-number removal on the owner's decision of 2026-12-31, against the verdict of
+`results/rp-mode-markup.log` ("No patch: the constant stays"). Both costs of that are written
+into `patches/0095-turnip-drop-gmem-pixel-markup.patch`: the band the markup alone decides has
+never been observed on any capture, and its nearest measured neighbours (a blended pass whose
+depth test rejects the readers, 19-65% SYSMEM-faster; a pass that never reads its destination,
+10-21%, `results/rp-mode-feature.log`) measure faster on the side the removal moves a pass away
+from; and 168 of 712 steady-state decisions now sit within 1% of the crossover instead of at
+least 10% away (`results/rp-mode-stability.log`). Not one of the four accepted metrics moves.
+
+| field | value |
+|---|---|
+| library | `24329e98230429186b13d71502aa27d9e25a10dd91940824c4762efa29198b04`, 10 152 248 bytes |
+| identity | Mesa `27.0.0-devel (git-49cfd0e79e)`, base `7b0e7e5b942`, aarch64 + Bionic, KGSL |
+| line | branch `android-p87` @ `49cfd0e79e7173685b028099ea32a363318c6147`, tree `ef1cce03ac3a501f1cf09153eb8d7960262854f5`, tree-diff sha256 `d8ae6925b079555d71c5f3dfb7b103583d7d485dbfb2eb692d9134614511f2ae` (21 files) |
+| stack | 45 files; composed `trees/stacks/release-27.0.0-p87-android.txt` sha256 `1105eb8cb5fab6b99b5afdedc0453e39ac9f4e8392536e0e338dcbd7c2f3b7d9`; committed `patches/stacks/android-p87.txt` sha256 `057e2d6a52153602725386b37edc8773f61036b4eb5e1f059e20c9f9cd2b94bd` |
+| patch set | the 45 files of `patches/RELEASE-STACK.txt` sha256 `0108b53cea84e4567b33e43f9823befbb478ffb3e53c008ffc804b0c16cd6ef6` |
+| code delta vs `android-p86` | `git diff 31137cc23fb 49cfd0e79e7`: 2 files, +8/-14 - `tu_autotune.cc` +3/-5 (`0095`), `freedreno_ubwc.h` comment-only +5/-9 (`0012`'s comment was trimmed in `e268777` after p86 was built) |
+| assets | `Turnip_27.0.0-devel_android-p87.zip` sha256 `b235fd22d17eea4c26d6eccb1cd4fc7b9542d1e9005bce7feca87145471905af` (2 971 617 bytes); `turnip-android-p87-source-bundle.tar.gz` sha256 `54fc7551204fa49f0aa1774c29c43e87880779d6e4ccd9728cef4408db47d8a2` (123 869 bytes) |
+
+`scripts/make-release.sh` re-applied all 45 staged files at the base with plain `git apply`,
+checked the re-applied tree against the line commit and printed the applied-diff hash above.
+`results/android-p87.log` records the build, the class checks and the bundle, including the
+same-command comparison against `out/android-p86` (AArch64, 0 `GLIBC_*`, no `drmGetVersion`, 243
+dynamic `FUNC`/`OBJECT`, 2 177 undefined, `HMI` exported, `__system_property_get` and
+`__android_log_write` imported, `kgsl-3d0` present). The library was built once, so no
+byte-identity claim is made. Not run: a device load, a Linux build of this exact 45-patch line,
+CTS, timings.
