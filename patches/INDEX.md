@@ -6,10 +6,10 @@ itself says about its dependencies. The reasoning and the measured numbers are
 in each patch header, and the record of a measurement is the log in the last
 column: this table is a map, not a summary.
 
-- `patches/*.patch` (45) - the release set, applied in the order of
+- `patches/*.patch` (44) - the release set, applied in the order of
   `patches/RELEASE-STACK.txt`. It is exactly the set a source bundle carries.
 - `patches/candidate/` (4) - measured, not shipped, in no release.
-- `patches/dropped/` (22) - retired from the release and candidate
+- `patches/dropped/` (23) - retired from the release and candidate
   sets by the 2026-12-19 audit; kept as records, applied by no recipe:
   `patches/dropped/README.md`.
 - `patches/waiting-for-mr/` (1) - waiting on an upstream MR that
@@ -46,7 +46,6 @@ the list; `build-line.sh --apply-only` lands it in a scratch tree and stops.
 |---|---|---|---|---|
 | **0004-turnip-format-list-predicate-move** | tu: move the mutable format-list predicates to tu_formats | n/a | `0005`, `0010`, `0014` | `docs/mesa-fork-branches.md` `patches/waiting-for-mr/README.md` |
 | **0005-turnip-mutable-uniform-swap-tiling** | tu: keep tiling for mutable format lists with uniform swaps | n/a | `0010`, `0014` | — |
-| **0006-turnip-b8g8r8a8-int-compat-type** | tu: add FD6_UBWC_B8G8R8A8_INT to the compat table | n/a | `0011`, `0012` | — |
 | **0009-turnip-nv12-mutable-keep-tiling** | tu: keep tiling for mutable NV12, disable only UBWC | n/a | `0005`, `0050` | `docs/analysis.md` |
 | **0010-turnip-single-channel-swap-tiling** | tu: do not demote a format list for a single-channel swap difference | n/a | `0005` | `docs/analysis.md` |
 | **0011-turnip-ubwc-compat-r16-and-10bit** | tu: add R16 and packed-10-bit rows to the UBWC compat table | n/a | `0006`, `0012` | `results/test-0011.log` `results/test-CEIL-base.log` `results/test-CEIL-exp0011.log` `results/test-stack.log` |
@@ -204,6 +203,11 @@ gap is a decision:
   `results/mr47708-r16-float-a740-fad0a3d87c.log` the narrowed PASS. Any release
   line built before this date carries the wide hunk and the same read corruption:
   re-export it.
+- On 2027-01-01 `0006` left the release set too: no client builds a list that
+  needs `B8G8R8A8_INT`, and the row was never probed on a GPU. It moved to
+  `patches/dropped/` (`patches/dropped/README.md`); the release set is 44 files.
+  `0011` and `0012` edit other rows of the same file and apply on `7b0e7e5b942`
+  without it; `android-p87` was rebuilt without it.
 - The next free number is `0096` (the highest in use, `0095`).
 
 `patches/diag/` numbers are a separate series and may repeat a release number -

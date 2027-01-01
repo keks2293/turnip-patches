@@ -1,18 +1,19 @@
-# Android artefact of the 45-patch line: 27.0.0-devel-android-p87 (2027-01-01).
+# Android artefact of the 44-patch line: 27.0.0-devel-android-p87 (2027-01-01, rebuilt).
 # Composed by `BASE=7b0e7e5b942 scripts/build-line.sh android 87` from
-# patches/RELEASE-STACK.txt (45 files) plus patches/stacks/extras/android.txt (comments only
+# patches/RELEASE-STACK.txt (44 files) plus patches/stacks/extras/android.txt (comments only
 # since 2026-12-27), onto upstream main 7b0e7e5b942.
-# Against android-p86: one patch joins the line - 0095, the bandwidth estimator's
-# 11/10 per-pixel markup dropped from both branches of get_optimal_mode
-# (results/rp-mode-markup.log, results/ratemeter-markup-0095.log).  Its own measurement found
-# no price either way: 0 of 57 decidable cells change mode, 0 of 759 native decisions flip,
-# and gpu-ratemeter medians sit on the same-arm floor; it ships as a magic-number removal on
-# the owner's decision and the patch header says so.  Code delta between the two lines:
-# tu_autotune.cc, +3/-5; the freedreno_ubwc.h difference against the p86 tree is the shorter
-# 0012 comment, no code.
+# Rebuilt the same day after 0006 left the release set: no client builds a list that
+# needs B8G8R8A8_INT, the 2026-12-30 review had already taken its row out of mesa!47708,
+# and the row never had a GPU probe (patches/dropped/README.md).  Against android-p86
+# (44 patches, with 0006 and without 0095): 0006 leaves, 0095 joins (the bandwidth
+# estimator's 11/10 per-pixel markup dropped from both branches of get_optimal_mode;
+# results/rp-mode-markup.log, results/ratemeter-markup-0095.log).  Code delta between
+# the two built lines: freedreno_ubwc.h (0006's rows removed, 0012's comment trimmed)
+# and tu_autotune.cc (0095).
+# The earlier publication of this tag carried 0006; it was withdrawn and replaced by
+# this build (docs/release.md, results/android-p87.log).
 0004-turnip-format-list-predicate-move.patch
 0005-turnip-mutable-uniform-swap-tiling.patch
-0006-turnip-b8g8r8a8-int-compat-type.patch
 0007-turnip-force-props-env.patch
 0009-turnip-nv12-mutable-keep-tiling.patch
 0010-turnip-single-channel-swap-tiling.patch

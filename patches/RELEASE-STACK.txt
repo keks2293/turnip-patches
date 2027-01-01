@@ -11,7 +11,6 @@
 # patches/INDEX.md.
 0004-turnip-format-list-predicate-move.patch
 0005-turnip-mutable-uniform-swap-tiling.patch
-0006-turnip-b8g8r8a8-int-compat-type.patch
 0007-turnip-force-props-env.patch
 0009-turnip-nv12-mutable-keep-tiling.patch
 0010-turnip-single-channel-swap-tiling.patch

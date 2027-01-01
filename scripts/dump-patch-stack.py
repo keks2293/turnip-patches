@@ -33,7 +33,6 @@ import sys
 STACK = [
     ("0004", ["tu: move the mutable format-list predicates to tu_formats"]),
     ("0005", ["tu: keep tiling for mutable format lists with uniform swaps"]),
-    ("0006", ["tu: add FD6_UBWC_B8G8R8A8_INT to the compat table"]),
     ("0007", ["tu: add TU_FORCE_PROPS to override driver properties"]),
     ("0009", ["tu: keep tiling for mutable NV12, disable only UBWC"]),
     ("0010", ["tu: do not demote a format list for a single-channel swap difference"]),

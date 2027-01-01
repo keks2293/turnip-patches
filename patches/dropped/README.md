@@ -65,6 +65,12 @@ The file stays recoverable from git history for a build that uses the NDK's own 
 number is not reused. Published artefacts (the p67-p84 android rounds) were built with it and
 are untouched; their per-release stack files still list it and rebuild from their tags.
 
+## From the release set: unmeasured row with no client (1) - 2027-01-01
+
+| patch | why it was dropped |
+|---|---|
+| `0006-turnip-b8g8r8a8-int-compat-type.patch` | Added `FD6_UBWC_B8G8R8A8_INT` to the compat table of `freedreno_ubwc.h`, merging the B8G8R8A8 UNORM/SRGB/SNORM/UINT/SINT formats into one UBWC class. The 2026-12-30 review had already taken it out of mesa!47708: no client builds a format list that needs `B8G8R8A8_INT`, and its row was the one the review objected to; it never had a GPU probe. It left the release set on the owner's instruction on 2027-01-01, and `android-p87` was rebuilt without it. `0011` and `0012` edit other rows of the same file and apply on `7b0e7e5b942` without this patch. |
+
 ## Dropped after measurement: `0072` (2026-12-23)
 
 | patch | why it was dropped |

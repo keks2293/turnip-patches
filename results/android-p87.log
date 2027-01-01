@@ -1,6 +1,13 @@
-# Android/Bionic artefact of the 45-patch line: 27.0.0-devel-android-p87 (2027-01-01)
+# Android/Bionic artefact of the 44-patch line: 27.0.0-devel-android-p87 (2027-01-01, rebuilt)
 #
-# Why: one decision landed after p86.
+# The first build of this tag was published on 2027-01-01 carrying 45 patches (0006 included).
+# Later that day 0006 left the release set on the owner's instruction - no client builds a list
+# that needs B8G8R8A8_INT, the 2026-12-30 review had already taken its row out of mesa!47708,
+# and the row had never had a GPU probe (patches/dropped/README.md) - and this artefact was
+# rebuilt without it, the old GitHub release and tag were removed, and the tag was re-created
+# on the new recording commit.  Everything below is the second, current build.
+#
+# Why: two decisions on the release set since p86.
 #
 #   0095 joins the release set: the bandwidth estimator's 11/10 per-pixel markup on the tiled
 #   path is dropped from both branches of get_optimal_mode in src/freedreno/vulkan/tu_autotune.cc
@@ -17,34 +24,43 @@
 #   away from, and 168 of 712 steady-state decisions now lie within 1% of the crossover instead
 #   of at least 10% away.  Not one of the four accepted metrics moves.
 #
-# Code delta between the two built lines: git diff 31137cc23fb 49cfd0e79e7 in the Mesa
-# repository, 2 files, 8 insertions and 14 deletions -
+#   0006 leaves the release set: patches/0006-turnip-b8g8r8a8-int-compat-type.patch is moved to
+#   patches/dropped/ (record in patches/dropped/README.md).  It added the FD6_UBWC_B8G8R8A8_INT
+#   enum member and mapped B8G8R8A8 UNORM/SRGB/SNORM/UINT/SINT to it in
+#   src/freedreno/common/freedreno_ubwc.h.  The 2026-12-30 review had already taken the row out
+#   of mesa!47708 because no client builds a format list that needs B8G8R8A8_INT, it never had a
+#   GPU probe, and 0011/0012 edit other rows of the same file and apply on 7b0e7e5b942 without
+#   it.  Nothing else in the release set moved for this removal.
+#
+# Code delta between the two built lines: git diff 31137cc23fb 330ef3c6c83 in the Mesa
+# repository, 2 files, 11 insertions and 30 deletions -
+#   src/freedreno/common/freedreno_ubwc.h    +8/-25  0006 removed (enum member and its four
+#                                                     format cases, back to the base code), plus
+#                                                     0012's trimmed comment since p86
 #   src/freedreno/vulkan/tu_autotune.cc     +3/-5   (0095)
-#   src/freedreno/common/freedreno_ubwc.h   +5/-9   comment text only: 0012's comment was
-#                                                   trimmed in e268777 after p86 was built; the
-#                                                   code of fd6_ubwc_compat_mode() is identical.
-# Nothing else in the 45 files moved.
+# Against the withdrawn first build (49cfd0e79e7), the only difference is freedreno_ubwc.h,
+# +3/-16: the removal of 0006.
 #
 # Not executed on a device: no Bionic runtime and no Android attached to the build host.  The
-# release notes say so.  No Linux build and no gate set of this exact 45-patch line either.
+# release notes say so.  No Linux build and no gate set of this exact 44-patch line either.
 #
-# Stack: patches/stacks/android-p87.txt, 45 entries = the 45 of patches/RELEASE-STACK.txt plus
+# Stack: patches/stacks/android-p87.txt, 44 entries = the 44 of patches/RELEASE-STACK.txt plus
 # patches/stacks/extras/android.txt (comments only since 2026-12-27).  Composed by
 # BASE=7b0e7e5b942 scripts/build-line.sh android 87; the composed list
 # (trees/stacks/release-27.0.0-p87-android.txt) hashes to
-# 1105eb8cb5fab6b99b5afdedc0453e39ac9f4e8392536e0e338dcbd7c2f3b7d9, the committed snapshot
-# (comments included) to 057e2d6a52153602725386b37edc8773f61036b4eb5e1f059e20c9f9cd2b94bd, and
-# both list the same 45 files entry-for-entry.  The 45-file patch set RELEASE-STACK.txt hashes
-# to 0108b53cea84e4567b33e43f9823befbb478ffb3e53c008ffc804b0c16cd6ef6.
+# 1cb28f9de33f6d4eaa5bb96b41ec925a15543003198ddaffd4f98eba5bc59771, the committed snapshot
+# (comments included) to 19f90b0c090fe69c8ae310d7623d474606d6cb4f6026cb93a276c1f1e4c44162, and
+# both list the same 44 files entry-for-entry.  The 44-file patch set RELEASE-STACK.txt hashes
+# to 7856e2ab98fadc65857a4d023c24dd8f612b1161754146ac94a59c17a8b0d268.
 #
 # Tree: worktree trees/android-release-27.0.0-p87-android at
-# 49cfd0e79e7173685b028099ea32a363318c6147 (branch android-p87), base 7b0e7e5b942; tree
-# ef1cce03ac3a501f1cf09153eb8d7960262854f5; tree-diff sha256
-# d8ae6925b079555d71c5f3dfb7b103583d7d485dbfb2eb692d9134614511f2ae over 21 files.
+# 330ef3c6c839c2387e7cfab52629a251548bca3a (branch android-p87), base 7b0e7e5b942; tree
+# 4eaca692c5e6baee52f7613ed5ed806fb87b632e; tree-diff sha256
+# b911896aa2abb785967822ba0e89ae8f6a7cbce0746eb51c1e983e2895f218a7 over 21 files.
 #
 # Library: out/android-p87/libvulkan_freedreno.so, sha256
-# 24329e98230429186b13d71502aa27d9e25a10dd91940824c4762efa29198b04, 10 152 248 bytes,
-# identity Mesa 27.0.0-devel (git-49cfd0e79e).  Built 2027-01-01T08:57:55+08:00 by
+# 17d804c72055e04b00c37de965c3c1fec9c16432446c442f917e9145201c5fe2, 10 152 320 bytes,
+# identity Mesa 27.0.0-devel (git-330ef3c6c8).  Built 2027-01-01T09:15:12+08:00 by
 # scripts/build-turnip-android.sh in the mesa-build-fedora44-android-cross container: the
 # container's aarch64 clang against the NDK r29 sysroot, android api 35,
 # platform-sdk-version 35, KGSL, not stripped.  Built once, no second rebuild, so no
@@ -62,18 +78,18 @@
 #   nm -D --defined-only | grep -cw HMI     1         1
 #   __system_property_get + __android_log_write    2  2
 #   strings -a | grep -c kgsl-3d0           1         1
-#   identity string                         git-31137cc23f  git-49cfd0e79e
+#   identity string                         git-31137cc23f  git-330ef3c6c8
 #
-# Bundle: scripts/make-release.sh with --android --line 49cfd0e79e7 and --stack the composed
-# list.  It re-applied the 45 staged files onto 7b0e7e5b942 with plain git apply (no --3way, no
+# Bundle: scripts/make-release.sh with --android --line android-p87 and --stack the composed
+# list.  It re-applied the 44 staged files onto 7b0e7e5b942 with plain git apply (no --3way, no
 # fuzz) and the re-applied tree equalled the line, so the applied-diff sha256 it wrote into
-# HOW-TO-APPLY.txt is the tree-diff hash above: d8ae6925b079555d71c5f3dfb7b103583d7d485dbfb2eb692d9134614511f2ae,
+# HOW-TO-APPLY.txt is the tree-diff hash above: b911896aa2abb785967822ba0e89ae8f6a7cbce0746eb51c1e983e2895f218a7,
 # 21 files.
 #
 # Assets:
-#   Turnip_27.0.0-devel_android-p87.zip        2 971 617 bytes  sha256 b235fd22d17eea4c26d6eccb1cd4fc7b9542d1e9005bce7feca87145471905af
-#   turnip-android-p87-source-bundle.tar.gz      123 869 bytes  sha256 54fc7551204fa49f0aa1774c29c43e87880779d6e4ccd9728cef4408db47d8a2
+#   Turnip_27.0.0-devel_android-p87.zip        2 971 908 bytes  sha256 d648759643eced61bfa730f785ee34d46c0017ab0528b0200e843ebe35c9827f
+#   turnip-android-p87-source-bundle.tar.gz      123 353 bytes  sha256 4376e9a1fe5a6c54a2498f857fe3243f62a13d1a58b85495d80d54572d9d3e76
 #
 # The zip carries libvulkan_freedreno.so and meta.json only (Bionic/KGSL wording, the second
-# case of the make-release.sh template).  The bundle carries the 45 patch files,
+# case of the make-release.sh template).  The bundle carries the 44 patch files,
 # release-27.0.0-p87-android.txt, PATCHES.md, INDEX.md, HOW-TO-APPLY.txt and SHA256SUMS-patches.
