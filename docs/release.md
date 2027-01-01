@@ -1855,3 +1855,13 @@ dynamic `FUNC`/`OBJECT`, 2 177 undefined, `HMI` exported, `__system_property_get
 `__android_log_write` imported, `kgsl-3d0` present). The library was built once, so no
 byte-identity claim is made. Not run: a device load, a Linux build of this exact 45-patch line,
 CTS, timings.
+
+Post-publish re-download into `/tmp/opencode/p87-verify`: both assets came back byte-identical to
+what was uploaded (`b235fd22d17e...` and `54fc7551204f...`); the library inside the downloaded zip
+hashed to `24329e982304...`; `meta.json` inside it is the Android/Bionic case (KGSL wording,
+`minApi` 28, `libraryName` naming the `.so`); `sha256sum -c SHA256SUMS-patches` passed on all 48
+entries; and the 45 sorted `patches/0*.patch` files of the downloaded bundle re-applied with plain
+`git apply --check` + `git apply` onto a clean `7b0e7e5b942` worktree gave diff sha256
+`d8ae6925b079555d71c5f3dfb7b103583d7d485dbfb2eb692d9134614511f2ae` over 21 files with
+`git diff 49cfd0e79e7` empty, identical to the branch the library was built from. This paragraph
+was committed after the tag, so it is not part of the tagged commit.
