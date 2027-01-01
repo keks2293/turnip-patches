@@ -1,32 +1,29 @@
-# Candidate stack: the multi-region / multi-range "hoist the invariant setup out of
-# the loop" family, onto the p67 line (release-27.0.0-p67 @ d06878772ab). Rewritten
-# 2026-12-06, updated after the patch audit 2026-12-19.  Four members of this family
-# left candidacy that day and are in patches/RELEASE-STACK.txt now: 0036, 0041,
-# 0037 and 0068, the last of them a hand merge of 0034 and 0040.  Their prices are in
-# results/region-hoists-p67.log.
+# Candidate stack: the "hoist the invariant setup out of the loop" family that was
+# written against the p67 line (release-27.0.0-p67 @ d06878772ab).  Rewritten
+# 2026-12-06, updated after the patch audit 2026-12-19 and the promotion of
+# 2026-12-20.  Nearly all of it has left candidacy: 0036, 0041, 0037 and 0068
+# (a hand merge of 0034 and 0040) went into patches/RELEASE-STACK.txt on
+# 2026-12-19, and 0039, 0047 and 0069 followed on 2026-12-20 (commit 0d25a44,
+# on the re-gate that qualified them as command-stream reductions with flat
+# time; 0069 only in the PITCH-split form).  Their files were re-exported into
+# patches/ and are no longer in patches/candidate/.
 #
-# What is left here is what a per-command price on the p67 bytes could not find, all
-# of it still packet-counted and byte-exact:
+# What is left of this family in patches/candidate/ is one file:
 #
-#   0039 lrz-clear setup hoist, 0047 clear-range setup combined, 0033 d32s8 clear
-#   common hoist.  These three apply in the order below onto the p67 tree and were
-#   priced as part of the seven-family pairing: the two clear families came out
-#   inside their floor (-51 ns of cclear with a floor of 820, +208 ns of dclear with
-#   a floor of 951, results/region-hoists-p67.log).
+#   0033 d32s8 clear common hoist.  It applies on its own base dc235840b19 and
+#   was not re-exported or re-gated on the current line after the 2026-12-20
+#   promotion, so it is not in the release set yet.  Its numbers are
+#   packets per clear 20->17 and 22->19 with flat time
+#   (results/bench-d32s8-clear.log, results/rd-0033-0034-counts.log).
 #
-#   0069, the CP_BLIT store layer hoist, applies only with none of 0039 0047 0033
-#   applied: 0039's context is the same function.  It has a stream win (store blit IB
-#   452 -> 258 dwords at 16 layers) and no time win, so it stays a candidate; see
-#   its header.
+# The other files in patches/candidate/ are separate and not part of this
+# stack: 0076 (query wait sleep), 0088 (rp identity hash memo) and 0094
+# (small render-pass bandwidth decide, combining the retired 0059, 0060 and
+# 0073).
 #
-#   0030 does not apply onto this tree at all and needs a re-export; it remains a
-#   candidate.  0076, 0078, 0079 and 0088 are separate candidates in
-#   patches/candidate/.
-#
-# The 2026-12-19 audit moved 0045 and 0046 (superseded by combined 0047) and 0034,
-# 0038, 0040 and 0042 (0038 did not apply; 0040 and 0042 superseded by 0068 and
-# 0069) to patches/dropped/; reasons in patches/dropped/README.md.  Do not apply
-# dropped files with this stack.
-candidate/0039-turnip-lrz-clear-setup-hoist.patch
-candidate/0047-turnip-clear-range-setup-combined.patch
+# The 2026-12-19 audit moved 0045 and 0046 (superseded by combined 0047) and
+# 0034, 0038, 0040 and 0042 to patches/dropped/ (0034 and 0038 stale exports,
+# 0040 superseded by 0068, 0042 by 0069); 0030 was retired there too.  Reasons
+# are in patches/dropped/README.md.  Do not apply dropped files with this
+# stack.
 candidate/0033-turnip-d32s8-clear-common-hoist.patch
