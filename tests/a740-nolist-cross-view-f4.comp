@@ -1,0 +1,19 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D src;
+layout(std430, binding = 1) buffer Out { uint v[]; };
+
+void
+main()
+{
+   ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+   if (p.x >= 500 || p.y >= 500)
+      return;
+   uint i = uint(p.y * 500 + p.x);
+   vec2 uv = (vec2(p) + 0.5) / 500.0;
+   vec4 c = texture(src, uv);
+   v[4 * i] = floatBitsToUint(c.r);
+   v[4 * i + 1] = floatBitsToUint(c.g);
+   v[4 * i + 2] = floatBitsToUint(c.b);
+   v[4 * i + 3] = floatBitsToUint(c.a);
+}

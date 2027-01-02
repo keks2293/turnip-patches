@@ -1,0 +1,76 @@
+=== 0014 no-list mutable cross-view probe (2027-01-02) ===
+probe: tests/a740-nolist-cross-view-probe.c (+ a740-nolist-cross-view-*.comp / -spv.h)
+p87 driver: host glibc/MSM build from /var/home/armada/opencode/trees/android-release-27.0.0-p87-android
+  head 330ef3c6c83; diff 7b0e7e5b942..HEAD sha256 b911896aa2abb785967822ba0e89ae8f6a7cbce0746eb51c1e983e2895f218a7 (= release stack p87)
+  scripts/build-candidate.sh -> out/p87/libvulkan_freedreno.so sha256 1b921be4ed1b818f9580fc160ca5be07e3de9194c196149198411400c5b5af24
+  identity: Mesa 27.0.0-devel (git-330ef3c6c8)
+  ICD: /var/home/armada/opencode/out/p87/freedreno_icd.hostout.json
+stock: /usr/share/vulkan/icd.d/freedreno_icd.aarch64.json
+note: host build is the same 44-patch source tree as the release line; it is not the Android artifact.
+note: sparse+mutable+no-list vkCreateImage SUCCEEDS even when the image is linear in release builds
+      (tu_image.cc assert compiled out; shipped 0014 has no early refusal), so memreq decides tiling:
+      tiled 500x500/96x96 opt > lin; linear opt == lin.  Every read run printed 0/N texels differ.
+
+--- p87 (out/p87) ---
+device: Turnip Adreno (TM) 740
+=== 8-bit U8->S8: R8_UINT (base) -> R8_SINT (peer view) ===
+  LAYOUT R8_UINT             500x500 1B/texel  memreq lin=0x3f000 nonmut=0x40000 opt=0x40000 -> tiled  (sparse+mutable+no-list create=SUCCESS, informational: sparse-create is not a layout gate when asserts are compiled out)
+  READ [R8_UINT] fill -> [R8_UINT] view : 0/250000 texels differ -> EXACT
+  READ [R8_UINT] fill -> [R8_SINT] view : 0/250000 texels differ -> EXACT
+=== 8-bit S8->U8: R8_SINT (base) -> R8_UINT (peer view) ===
+  LAYOUT R8_SINT             500x500 1B/texel  memreq lin=0x3f000 nonmut=0x40000 opt=0x40000 -> tiled  (sparse+mutable+no-list create=SUCCESS, informational: sparse-create is not a layout gate when asserts are compiled out)
+  READ [R8_SINT] fill -> [R8_SINT] view : 0/250000 texels differ -> EXACT
+  READ [R8_SINT] fill -> [R8_UINT] view : 0/250000 texels differ -> EXACT
+=== 64-bit R32G32->R16G16B16A16: R32G32_UINT (base) -> R16G16B16A16_UINT (peer view) ===
+  LAYOUT R32G32_UINT         500x500 8B/texel  memreq lin=0x1f4000 nonmut=0x202000 opt=0x200000 -> tiled  (sparse+mutable+no-list create=SUCCESS, informational: sparse-create is not a layout gate when asserts are compiled out)
+  READ [R32G32_UINT] fill -> [R32G32_UINT] view : 0/250000 texels differ -> EXACT
+  READ [R32G32_UINT] fill -> [R16G16B16A16_UINT] view : 0/250000 texels differ -> EXACT
+=== 64-bit R16G16B16A16->R32G32: R16G16B16A16_UINT (base) -> R32G32_UINT (peer view) ===
+  LAYOUT R16G16B16A16_UINT   500x500 8B/texel  memreq lin=0x1f4000 nonmut=0x202000 opt=0x200000 -> tiled  (sparse+mutable+no-list create=SUCCESS, informational: sparse-create is not a layout gate when asserts are compiled out)
+  READ [R16G16B16A16_UINT] fill -> [R16G16B16A16_UINT] view : 0/250000 texels differ -> EXACT
+  READ [R16G16B16A16_UINT] fill -> [R32G32_UINT] view : 0/250000 texels differ -> EXACT
+=== 32-bit control RGBA8->R32: R8G8B8A8_UNORM (base) -> R32_UINT (peer view) ===
+  LAYOUT R8G8B8A8_UNORM      500x500 4B/texel  memreq lin=0xfa000 nonmut=0x102000 opt=0xfa000 -> linear (opt == lin at this padded size)  (sparse+mutable+no-list create=SUCCESS, informational: sparse-create is not a layout gate when asserts are compiled out)
+  READ [R8G8B8A8_UNORM] base format sampled with normalized shader: skipped here (peer read below)
+  READ [R8G8B8A8_UNORM] fill -> [R32_UINT] view : 0/250000 texels differ -> EXACT
+=== BC1 UNORM->SRGB: BC1_RGBA_UNORM (base) -> BC1_RGBA_SRGB (peer view) ===
+  LAYOUT BC1_RGBA_UNORM      96x96 1B/texel  memreq lin=0x3000 nonmut=0x4000 opt=0x4000 -> tiled  (sparse+mutable+no-list create=SUCCESS, informational: sparse-create is not a layout gate when asserts are compiled out)
+  VIEW BC1_RGBA_UNORM (base): 0/1048576 components differ, max err 0.00000 -> EXACT
+  VIEW BC1_RGBA_SRGB (peer): 0/1048576 components differ, max err 0.00363 -> EXACT
+=== BC7 UNORM->SRGB: BC7_UNORM (base) -> BC7_SRGB (peer view) ===
+  LAYOUT BC7_UNORM           96x96 1B/texel  memreq lin=0x6000 nonmut=0x8000 opt=0x8000 -> tiled  (sparse+mutable+no-list create=SUCCESS, informational: sparse-create is not a layout gate when asserts are compiled out)
+  VIEW BC7_UNORM (base): 0/1048576 components differ, max err 0.00000 -> EXACT
+  VIEW BC7_SRGB (peer): 0/1048576 components differ, max err 0.00368 -> EXACT
+RESULT: ALL EXACT (0 mismatching rows)
+
+--- stock (system freedreno) ---
+device: Turnip Adreno (TM) 740
+=== 8-bit U8->S8: R8_UINT (base) -> R8_SINT (peer view) ===
+  LAYOUT R8_UINT             500x500 1B/texel  memreq lin=0x3f000 nonmut=0x40000 opt=0x3f000 -> linear (opt == lin at this padded size)  (sparse+mutable+no-list create=SUCCESS, informational: sparse-create is not a layout gate when asserts are compiled out)
+  READ [R8_UINT] fill -> [R8_UINT] view : 0/250000 texels differ -> EXACT
+  READ [R8_UINT] fill -> [R8_SINT] view : 0/250000 texels differ -> EXACT
+=== 8-bit S8->U8: R8_SINT (base) -> R8_UINT (peer view) ===
+  LAYOUT R8_SINT             500x500 1B/texel  memreq lin=0x3f000 nonmut=0x40000 opt=0x3f000 -> linear (opt == lin at this padded size)  (sparse+mutable+no-list create=SUCCESS, informational: sparse-create is not a layout gate when asserts are compiled out)
+  READ [R8_SINT] fill -> [R8_SINT] view : 0/250000 texels differ -> EXACT
+  READ [R8_SINT] fill -> [R8_UINT] view : 0/250000 texels differ -> EXACT
+=== 64-bit R32G32->R16G16B16A16: R32G32_UINT (base) -> R16G16B16A16_UINT (peer view) ===
+  LAYOUT R32G32_UINT         500x500 8B/texel  memreq lin=0x1f4000 nonmut=0x202000 opt=0x1f4000 -> linear (opt == lin at this padded size)  (sparse+mutable+no-list create=SUCCESS, informational: sparse-create is not a layout gate when asserts are compiled out)
+  READ [R32G32_UINT] fill -> [R32G32_UINT] view : 0/250000 texels differ -> EXACT
+  READ [R32G32_UINT] fill -> [R16G16B16A16_UINT] view : 0/250000 texels differ -> EXACT
+=== 64-bit R16G16B16A16->R32G32: R16G16B16A16_UINT (base) -> R32G32_UINT (peer view) ===
+  LAYOUT R16G16B16A16_UINT   500x500 8B/texel  memreq lin=0x1f4000 nonmut=0x202000 opt=0x1f4000 -> linear (opt == lin at this padded size)  (sparse+mutable+no-list create=SUCCESS, informational: sparse-create is not a layout gate when asserts are compiled out)
+  READ [R16G16B16A16_UINT] fill -> [R16G16B16A16_UINT] view : 0/250000 texels differ -> EXACT
+  READ [R16G16B16A16_UINT] fill -> [R32G32_UINT] view : 0/250000 texels differ -> EXACT
+=== 32-bit control RGBA8->R32: R8G8B8A8_UNORM (base) -> R32_UINT (peer view) ===
+  LAYOUT R8G8B8A8_UNORM      500x500 4B/texel  memreq lin=0xfa000 nonmut=0x102000 opt=0xfa000 -> linear (opt == lin at this padded size)  (sparse+mutable+no-list create=SUCCESS, informational: sparse-create is not a layout gate when asserts are compiled out)
+  READ [R8G8B8A8_UNORM] base format sampled with normalized shader: skipped here (peer read below)
+  READ [R8G8B8A8_UNORM] fill -> [R32_UINT] view : 0/250000 texels differ -> EXACT
+=== BC1 UNORM->SRGB: BC1_RGBA_UNORM (base) -> BC1_RGBA_SRGB (peer view) ===
+  LAYOUT BC1_RGBA_UNORM      96x96 1B/texel  memreq lin=0x3000 nonmut=0x4000 opt=0x3000 -> linear (opt == lin at this padded size)  (sparse+mutable+no-list create=SUCCESS, informational: sparse-create is not a layout gate when asserts are compiled out)
+  VIEW BC1_RGBA_UNORM (base): 0/1048576 components differ, max err 0.00000 -> EXACT
+  VIEW BC1_RGBA_SRGB (peer): 0/1048576 components differ, max err 0.00363 -> EXACT
+=== BC7 UNORM->SRGB: BC7_UNORM (base) -> BC7_SRGB (peer view) ===
+  LAYOUT BC7_UNORM           96x96 1B/texel  memreq lin=0x6000 nonmut=0x8000 opt=0x6000 -> linear (opt == lin at this padded size)  (sparse+mutable+no-list create=SUCCESS, informational: sparse-create is not a layout gate when asserts are compiled out)
+  VIEW BC7_UNORM (base): 0/1048576 components differ, max err 0.00000 -> EXACT
+  VIEW BC7_SRGB (peer): 0/1048576 components differ, max err 0.00368 -> EXACT
+RESULT: ALL EXACT (0 mismatching rows)

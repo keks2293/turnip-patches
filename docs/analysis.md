@@ -3094,13 +3094,42 @@ image would need its own content check (UBWC metadata reinterpretation is what
 patch would make the byte result above unattributable. The 0014 patch header
 states this too.
 
-**Residual risk.** The content was checked in the base format; a read through
-a *different* member of the same class (`R32_FLOAT` over `R8G8B8A8`) was not
-run. The justification for it is the layout argument, not a measurement. For
-the classes the patch actually moves to tiled, the argument is the same one
-0005/0006 use for explicit lists: all members are `WZYX` with the same block,
-so there is nothing to disagree about; but the honest statement is that the
-tiled-no-list cross-view read has not been exercised.
+**Residual risk (measured 2027-01-02).** The content was first checked in the
+base format. The cross-view read was then exercised with
+`tests/a740-nolist-cross-view-probe.c` (`results/test-0014-crossview.log`) on
+two drivers: a host glibc/MSM build of the p87 source tree (`git-330ef3c6c8`,
+diff `b911896aa2ab…` = the 44-patch release stack) and the system stock
+`freedreno_icd.aarch64.json`. A mutable image created without a format list is
+filled through its base format (`buffer->image`) and read with a compute
+shader (`texelFetch`) through peer views of the compatibility class:
+
+- 8-bit: `R8_UINT <-> R8_SINT` (raw byte reconstructed on both sides);
+- 64-bit: `R32G32_UINT <-> R16G16B16A16_UINT` (raw 8-byte block, 2-channel
+  vs 4-channel layouts, both directions);
+- compressed BC: `BC1_RGBA_UNORM -> BC1_RGBA_SRGB` and
+  `BC7_UNORM -> BC7_SRGB` (uniform BC1 and mode-6 BC7 blocks, UNORM value and
+  sRGB-decoded value checked per texel);
+- 32-bit control: `R8G8B8A8_UNORM -> R32_UINT`.
+
+The probe reported the layout from `vkGetImageMemoryRequirements` (tiled sizes
+are padded above linear at 500x500 for uncompressed and 96x96 for BC; linear
+is `opt == lin`). On p87 the 8-bit, 64-bit and BC1/BC7 no-list images are
+tiled (e.g. 8-bit `lin=0x3f000 opt=0x40000`, 64-bit `lin=0x1f4000
+opt=0x200000`, BC1 `lin=0x3000 opt=0x4000`, BC7 `lin=0x6000 opt=0x8000`),
+while the 32-bit control stays linear (`lin=opt=0xfa000`). On stock every one
+of them, including 8/64-bit and BC, is linear (`opt == lin`). In both drivers
+every read was exact: 0/250000 texels differ per uncompressed view, and
+0/1048576 components differ for BC1 and BC7 (max sRGB error 0.0037, within
+the sRGB decode tolerance).
+
+`vkCreateImage(SPARSE_BINDING|SPARSE_RESIDENCY|MUTABLE)` was also tried; on
+release builds it returns `VK_SUCCESS` even for the linear controls because
+the `tu_image.cc` assert is compiled out and shipped 0014 carries no early
+refusal, so it is not a layout detector and the memreq column is the evidence.
+Not covered by this probe: formats whose class members have non-`WZYX` swaps
+(the 32-bit RGBA/BGRA class is demoted to linear by 0014, which the control
+confirms), depth/stencil, multi-planar, and `R8G8`/`R16` reinterpretation
+(also demoted to linear).
 
 ## 21.13. The image's own format is a member of its own format list (0064, 2026-12-04)
 

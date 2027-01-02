@@ -11,6 +11,10 @@ gcc -O2 -Wall -o /out/a740-copy-mutable-probe a740-copy-mutable-probe.c -lvulkan
 # of pViewFormats, so {base} U list must decide the layout.  Its shader comes
 # from a740-format-list-base-spv.h (scripts/gen-format-list-base-spv.sh).
 gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-format-list-base-probe a740-format-list-base-probe.c -lvulkan
+# 0014 residual-risk probe: mutable no-list images read through a peer view of the
+# same format-compatibility class (8-bit, 64-bit, BC1/BC7, 32-bit control).  Shaders
+# from a740-nolist-cross-view-spv.h (scripts/gen-nolist-cross-view-spv.sh).
+gcc -O2 -Wall -Wextra -Wno-unused-parameter -o /out/a740-nolist-cross-view-probe a740-nolist-cross-view-probe.c -lvulkan -lm
 gcc -O2 -Wall -o /out/a740-staged-copy-batch a740-staged-copy-batch.c -lvulkan
 gcc -O2 -Wall -o /out/a740-copy-buffer-regions-probe a740-copy-buffer-regions-probe.c -lvulkan
 gcc -O2 -Wall -o /out/a740-buffer-image-regions-probe a740-buffer-image-regions-probe.c -lvulkan
